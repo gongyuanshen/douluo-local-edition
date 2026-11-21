@@ -1,0 +1,190 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <EmbeddedResource Include="../../vendor/dragon-treasure-v1/SourceRules.json" LogicalName="DragonTreasure.source.json" />
+    <EmbeddedResource Include="../../vendor/timed-dress-v1/SourceRules.json" LogicalName="TimedDress.source.json" />
+    <EmbeddedResource Include="../../vendor/lucky-draw-v1/SourceRules.json" LogicalName="LuckyDraw.source.json" />
+    <EmbeddedResource Include="../../vendor/festival-player-send-v1/SourceRules.json" LogicalName="FestivalPlayerSend.source.json" />
+    <EmbeddedResource Include="../../vendor/temporary-vip-v1/SourceRules.json" LogicalName="TemporaryVip.source.json" />
+    <EmbeddedResource Include="../../vendor/temporary-vip-supply-v1/SourceRules.json" LogicalName="TemporaryVipSupply.source.json" />
+    <EmbeddedResource Include="../../vendor/f02-dress-sources-v1/SourceRules.json" LogicalName="PermanentDressSupply.source.json" />
+    <EmbeddedResource Include="../../vendor/seven-day-rebate-v1/SourceRules.json" LogicalName="SevenDayRebate.source.json" />
+
+    <EmbeddedResource Include="../../vendor/field-fight-v1/SourceRules.json" LogicalName="FieldFight.source.json" />
+    <EmbeddedResource Include="../../vendor/source-mine-v1/SourceRules.json" LogicalName="SourceMine.source.json" />
+
+    <EmbeddedResource Include="../../vendor/zero-purchase-v1/SourceRules.json" LogicalName="ZeroPurchase.source.json" />
+
+    <EmbeddedResource Include="../../vendor/opening-fund-v1/SourceRules.json" LogicalName="OpeningFund.source.json" />
+
+    <EmbeddedResource Include="../../vendor/month-card-v1/SourceRules.json" LogicalName="MonthCard.source.json" />
+
+    <EmbeddedResource Include="../../vendor/privilege-investment-v1/SourceRules.json" LogicalName="PrivilegeInvestment.source.json" />
+
+    <EmbeddedResource Include="../../vendor/night-market-vouchers-v1/SourceRules.json" LogicalName="NightMarketVoucher.source.json" />
+
+    <EmbeddedResource Include="../../vendor/night-market-buffs-v1/SourceRules.json" LogicalName="NightMarketBuff.source.json" />
+
+    <EmbeddedResource Include="../../vendor/night-market-v1/SourceRules.json" LogicalName="NightMarket.source.json" />
+
+    <EmbeddedResource Include="../../vendor/horse-racing-v1/SourceRules.json" LogicalName="HorseRacing.source.json" />
+
+    <EmbeddedResource Include="../../vendor/horse-racing-v2/SourceProof.json" LogicalName="HorseRacing.phase2.json" />
+
+    <EmbeddedResource Include="../../vendor/fun-answer-v1/SourceRules.json" LogicalName="FunAnswer.source.json" />
+
+    <EmbeddedResource Include="../../vendor/group-dup-v1/GroupDupSource.json" LogicalName="GroupDup.source.json" />
+
+    <EmbeddedResource Include="../../vendor/premium-roulette-v1/RoulettePools.json" LogicalName="PremiumRoulette.source.json" />
+    <EmbeddedResource Include="../../vendor/weekend-roulette-v1/WeekendPools.json" LogicalName="WeekendRoulette.source.json" />
+
+    <EmbeddedResource Include="../../vendor/level-gift-exchange-v1/SourceTiers.json" LogicalName="LevelGiftExchange.source.json" />
+    <EmbeddedResource Include="../../vendor/level-gift-diamond-v1/SourceTiers.json" LogicalName="LevelGiftDiamond.source.json" />
+
+    <EmbeddedResource Include="../../vendor/sausage-feast-v1/Source.json" LogicalName="SausageFeast.source.json" />
+    <EmbeddedResource Include="../../vendor/festival-activity-v1/SourceRules.json" LogicalName="FestivalActivity.source.json" />
+
+    <EmbeddedResource Include="../../vendor/guild-war-v1/SourceCatalog.json" LogicalName="Guild.war.source.json" />
+
+    <EmbeddedResource Include="../../vendor/guild-war-v1/ExecutionPolicy.json" LogicalName="Guild.war.policy.json" />
+
+    <EmbeddedResource Include="../../vendor/guild-boss-v1/SourceCatalog.json" LogicalName="Guild.boss.source.json" />
+
+    <EmbeddedResource Include="../../vendor/guild-boss-v1/ExecutionPolicy.json" LogicalName="Guild.boss.policy.json" />
+
+    <EmbeddedResource Include="../../vendor/guild-timed-shop-v1/SourceRules.json" LogicalName="Guild.timed-shop.json" />
+
+    <EmbeddedResource Include="../../vendor/guild-dungeon-v1/GuildDungeonSource.json" LogicalName="Guild.dungeon.json" />
+
+    <EmbeddedResource Include="../../vendor/guild-economy-v1/SourceRules.json" LogicalName="Guild.economy.json" />
+
+    <EmbeddedResource Include="../../vendor/guild-source-v1/SourceRules.json" LogicalName="Guild.source.json" />
+
+    <EmbeddedResource Include="../../vendor/dress-source-v1/DressCatalog.bytes" LogicalName="Dress.original.bytes" />
+
+    <EmbeddedResource Include="../../vendor/dress-source-v1/ExecutionPolicy.json" LogicalName="Dress.policy.json" />
+
+    <EmbeddedResource Include="../../vendor/dress-source-v1/BattleSource.json" LogicalName="Dress.battle.json" />
+
+    <EmbeddedResource Include="../../vendor/dress-source-v1/InventoryBoxRules.json" LogicalName="RemainingInventory.dress.json" />
+
+    <EmbeddedResource Include="../../vendor/soul-weapon-source-v1/SoulWeaponCatalog.json" LogicalName="SoulWeapon.original.json" />
+
+    <EmbeddedResource Include="../../vendor/soul-weapon-source-v1/SourceRules.json" LogicalName="SoulWeapon.source.json" />
+
+    <EmbeddedResource Include="../../vendor/soul-weapon-source-v1/ExecutionPolicy.json" LogicalName="SoulWeapon.policy.json" />
+
+    <EmbeddedResource Include="../../vendor/soul-weapon-source-v1/manifest.json" LogicalName="SoulWeapon.manifest.json" />
+
+    <EmbeddedResource Include="../../vendor/divine-wing-source-v1/DivineWingCatalog.bytes" LogicalName="DivineWing.original.bytes" />
+
+    <EmbeddedResource Include="../../vendor/divine-wing-source-v1/SourceRules.json" LogicalName="DivineWing.source.json" />
+
+    <EmbeddedResource Include="../../vendor/divine-wing-source-v1/ExecutionPolicy.json" LogicalName="DivineWing.policy.json" />
+
+    <EmbeddedResource Include="../../vendor/divine-wing-source-v1/ItemDefinitions.json" LogicalName="DivineWing.items.json" />
+
+    <EmbeddedResource Include="../../vendor/divine-wing-source-v1/InventoryBoxRules.json" LogicalName="RemainingInventory.divine-wing.json" />
+
+    <EmbeddedResource Include="../../vendor/partner-development-catalog.json" LogicalName="PartnerStar.development.json" />
+
+    <EmbeddedResource Include="../../vendor/partner-choice-remainder-v1/InventoryBoxRules.json" LogicalName="RemainingInventory.partner-choice-remainder.json" />
+
+    <EmbeddedResource Include="../../vendor/red-partner-choice-v1/InventoryBoxRules.json" LogicalName="RemainingInventory.red-partner-choice.json" />
+
+    <EmbeddedResource Include="../../vendor/title-source-gifts/InventoryBoxRules.json" LogicalName="RemainingInventory.title-gifts-v1.json" />
+
+    <EmbeddedResource Include="../../vendor/title-source-gifts-v2/InventoryBoxRules.json" LogicalName="RemainingInventory.title-gifts.json" />
+
+    <EmbeddedResource Include="../../vendor/title-local-rules/*" LogicalName="TitleRules.%(Filename)%(Extension)" />
+
+    <EmbeddedResource Include="../../vendor/partner-recovery-v1/RecoveryRules.json" LogicalName="PartnerRecovery.rules.json" />
+
+    <EmbeddedResource Include="../../vendor/source-specific-sales-v1/SaleRules.json" LogicalName="SourceSales.rules.json" />
+
+    <EmbeddedResource Include="../../vendor/soul-spirit-gold-v1/*.json" LogicalName="SoulSpirit.%(Filename)%(Extension)" />
+
+    <EmbeddedResource Include="../../vendor/hidden-weapon-source-v1/BattleSource.json" LogicalName="HiddenWeapon.battle.json" />
+
+    <EmbeddedResource Include="../../vendor/hidden-weapon-source-v1/ExecutionPolicy.json" LogicalName="HiddenWeapon.execution.json" />
+
+    <EmbeddedResource Include="../../vendor/hidden-weapon-source-v1/HiddenWeaponCatalog.bytes" LogicalName="HiddenWeapon.original.bytes" />
+
+    <EmbeddedResource Include="../../vendor/soul-tool-source-v1/SoulToolCatalog.bytes" LogicalName="SoulTool.original.bytes" />
+
+    <EmbeddedResource Include="../../vendor/soul-tool-source-v1/SoulToolCatalogSource.json" LogicalName="SoulTool.original.json" />
+
+    <EmbeddedResource Include="../../vendor/soul-tool-source-v1/policy.json" LogicalName="SoulTool.policy.json" />
+
+    <EmbeddedResource Include="../../vendor/six-box-dependencies-v1/DependencyBoxRules.json" LogicalName="RemainingInventory.six-tools.json" />
+
+    <EmbeddedResource Include="../../vendor/equipment-paid-history-v3/policy.json" LogicalName="EquipmentHistory.paid-policy-v3.json" />
+
+    <EmbeddedResource Include="../../vendor/GameCatalog.bytes" LogicalName="EquipmentHistory.GameCatalog.bytes" />
+
+    <EmbeddedResource Include="../../vendor/equipment-refinement-crystal-v1/manifest.json" LogicalName="EquipmentHistory.crystal-manifest.json" />
+
+    <EmbeddedResource Include="../../vendor/equipment-refinement-crystal-v1/RefineMaterial.json" LogicalName="EquipmentHistory.RefineMaterial.json" />
+
+    <EmbeddedResource Include="../../vendor/historical-equipment-recovery/manifest.json" LogicalName="EquipmentHistory.recovery-manifest.json" />
+
+    <EmbeddedResource Include="../../vendor/equipment-late-v2/manifest.json" LogicalName="EquipmentHistory.late-manifest.json" />
+
+    <EmbeddedResource Include="../../vendor/equipment-late-v2/Policy.json" LogicalName="EquipmentHistory.Policy.json" />
+
+    <EmbeddedResource Include="../../vendor/heart-method/HeartMethodCatalog.json" LogicalName="HeartMethod.approved.json" />
+
+    <EmbeddedResource Include="../../vendor/divinity-source-v1/DivinityCatalog.bytes" LogicalName="Divinity.original.bytes" />
+
+    <EmbeddedResource Include="../../vendor/banxia-random-boxes/RandomBoxRules.json" LogicalName="RandomBox.original.json" />
+
+    <Compile Include="../../vendor/FrameCodec.cs" Link="Imported/FrameCodec.cs" />
+
+    <Compile Include="../../vendor/FrameHeader.cs" Link="Imported/FrameHeader.cs" />
+
+    <EmbeddedResource Include="../../vendor/remaining-inventory-source-boxes/InventoryBoxRules.json" LogicalName="RemainingInventory.source.json" />
+
+    <EmbeddedResource Include="../../vendor/remaining-inventory-activity-boxes/InventoryBoxRules.json" LogicalName="RemainingInventory.activity.json" />
+
+    <EmbeddedResource Include="../../vendor/remaining-inventory-weight-boxes/InventoryBoxRules.json" LogicalName="RemainingInventory.weights.json" />
+
+    <EmbeddedResource Include="../../vendor/remaining-inventory-identity-boxes/InventoryBoxRules.json" LogicalName="RemainingInventory.identity.json" />
+
+    <EmbeddedResource Include="../../vendor/six-box-dependencies-v1/InventoryBoxRules.json" LogicalName="RemainingInventory.six.json" />
+
+    <EmbeddedResource Include="../../vendor/six-box-dependencies-v1/DependencyEconomy.json" LogicalName="SixBox.economy.json" />
+
+  </ItemGroup>
+
+  <ItemGroup>
+
+    <EmbeddedResource Include="../../vendor/daily-dungeon-v1/*.json" LogicalName="DailyDungeon.%(Filename)%(Extension)" />
+
+  </ItemGroup>
+
+  <ItemGroup>
+
+    <EmbeddedResource Include="../../vendor/peak-road-v1/SourceRules.json" LogicalName="PeakRoad.source.json" />
+
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="../../vendor/wonderland-checkpoints-v1/SourceRules.json" LogicalName="Wonderland.checkpoints.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../vendor/wonderland-checkpoints-v2/CheckpointExpansion.json" LogicalName="Wonderland.expansion.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../vendor/wonderland-checkpoints-v3/CheckpointContinuation.json" LogicalName="Wonderland.continuation.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../vendor/wonderland-checkpoints-v4/Region1Completion.json" LogicalName="Wonderland.region1completion.json" />
+    <EmbeddedResource Include="../../vendor/wonderland-checkpoints-v4/medium-resource-pack-v1/MediumResourcePack.json" LogicalName="RemainingInventory.wonderland-medium-pack.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../vendor/wonderland-exploration-v1/ExplorationSource.json" LogicalName="Wonderland.exploration.json" />
+    <EmbeddedResource Include="../../vendor/wonderland-regions-v1/RegionsSource.json" LogicalName="Wonderland.regions.json" />
+    <EmbeddedResource Include="../../vendor/wonderland-protection-items-v1/ProtectionItemDefinitions.json" LogicalName="Wonderland.protection-items.json" />
+  </ItemGroup>
+</Project>
+

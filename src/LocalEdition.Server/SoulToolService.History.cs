@@ -1,0 +1,213 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using DLHH.Protocol.SoulTool.V1;
+using DLHH.Protocol.PartnerDevelopment.V1;
+using DLHH.Protocol.World.V1;
+using Google.Protobuf;
+
+namespace LocalEdition.Server;
+
+public sealed partial class SoulToolService
+{
+    private sealed class PaidState(ulong instanceId,bool pristine)
+    {
+        public ulong InstanceId { get; }=instanceId;
+        public bool Pristine { get; }=pristine;
+        public int Produced { get; set; }
+        public int Consumed { get; set; }
+        public int Current { get; set; }
+        public string[] Inputs { get; set; }=[];
+    }
+    public static void ValidateHistory(SaveData data)
+    {
+        foreach(var account in data.Accounts)
+        {
+            if(account.World is not null)ValidateHistory(data,account,EnterWorldResponse.Parser.ParseFrom(account.World));
+            else if(account.SoulToolInvestments is not null || account.NextSoulToolInstanceId is not null)
+                throw new InvalidDataException("Soul tool allocation or investment exists without an owned role.");
+        }
+    }
+    public static void ValidateHistory(SaveData data,AccountRecord account,EnterWorldResponse world)=>ValidateHistory(data,account,world,null);
+    internal static void ValidateHistory(SaveData data,AccountRecord account,EnterWorldResponse world,SoulCoreBattleRoleInputs.HistorySelection? historyKeys)
+    {
+        var receipts=SelectHistory(data,account.AccountId,historyKeys);
+        // Empty legacy histories never required an activated receipt domain.
+        if(receipts.Length!=0)FormationReceiptPolicy.RequireCurrent(data);
+        ValidateHistoryBody(data,account,world,receipts);
+    }
+    // Only the existing LocalStore.Commit world projection calls this; its final full validation remains mandatory.
+    internal static void ValidateHistoryInTransaction(SaveData data,AccountRecord account,EnterWorldResponse world)
+        =>ValidateHistoryBody(data,account,world,SelectHistory(data,account.AccountId,null));
+    private static void ValidateHistoryBody(SaveData data,AccountRecord account,EnterWorldResponse world,HistoryReceipt[] receipts)
+    {
+        ValidateInvestments(account,world);
+        var states=new Dictionary<string,PaidState>(StringComparer.Ordinal);
+        string State(SoulToolInstance item,SoulToolInvestment investment)
+        {
+            var quality=Catalog.Definition(item.SoulToolDefinitionId).Quality;
+            var experience=investment.Materials.Aggregate(0uL,(sum,m)=>checked(sum+MaterialExperience(m)));
+            if(investment.DefinitionId!=item.SoulToolDefinitionId || experience!=checked(Catalog.CumulativeExperience(quality,item.StrengthenLevel)+item.StrengthenExperience) ||
+                !investment.ExtraDraws.Select(d=>d.Milestone).SequenceEqual(Enumerable.Range(1,(int)item.StrengthenLevel/5).Select(n=>(uint)n*5)) ||
+                investment.ExtraDraws.Any(d=>d.GroupIndex<0 || d.GroupIndex>=Catalog.ExtraPool(quality).Count) ||
+                !BuildExtra(quality,investment.ExtraDraws).Equals(item.ExtraAttributes??new SoulToolAttributes()))
+                throw new InvalidDataException("Soul tool paid-history state differs from its full source experience and draws.");
+            var key=Hash(item.ToByteArray().Concat(JsonSerializer.SerializeToUtf8Bytes(investment)).ToArray());
+            states.TryAdd(key,new PaidState(item.SoulToolInstanceId,investment.Materials.Count==0));
+            return key;
+        }
+        foreach(var (operation,id,command,receipt) in receipts)
+        {
+            ValidateCommittedBody(data,operation,id,account.AccountId,command);
+            if(command==82)continue;
+            var before=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);
+            var investments=JsonSerializer.Deserialize<Dictionary<ulong,SoulToolInvestment>>(receipt.InvestmentBefore)!;
+            if(command==83)
+            {
+                var request=StrengthenSoulToolRequest.Parser.ParseFrom(receipt.Request);
+                var response=StrengthenSoulToolResponse.Parser.ParseFrom(receipt.Response);
+                var inputs=request.MaterialSoulToolInstanceIds.Prepend(request.SoulToolInstanceId)
+                    .Select(tool=>State(Owned(before,tool),investments[tool])).ToArray();
+                foreach(var input in inputs)states[input].Consumed++;
+                var after=JsonSerializer.Deserialize<Dictionary<ulong,SoulToolInvestment>>(receipt.InvestmentAfter)!;
+                var target=response.Mutation.SoulToolUpserts.Single(tool=>tool.SoulToolInstanceId==request.SoulToolInstanceId);
+                var output=State(target,after[request.SoulToolInstanceId]);
+                states[output].Produced++;states[output].Inputs=inputs;
+            }
+            else
+            {
+                var request=ConfirmSoulToolDecomposeRequest.Parser.ParseFrom(receipt.Request);
+                if(request.PreviewToken.Length<=32)throw new InvalidDataException("Committed soul tool preview has no signed payload.");
+                var payload=request.PreviewToken.Span[..^32];
+                if(!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(data.TicketSigningKey,payload),request.PreviewToken.Span[^32..]))
+                    throw new InvalidDataException("Committed soul tool decomposition preview signature differs.");
+                var preview=JsonSerializer.Deserialize<SoulToolPreview>(payload)!;
+                RequireIds(preview.Ids);
+                if(preview.Ids.Length>5 || preview.AccountId!=account.AccountId || preview.Version!=Version ||
+                    preview.SourceSha256!=SoulToolSourceCatalog.SourceSha256 || preview.PolicySha256!=SoulToolSourceCatalog.PolicySha256 ||
+                    operation.CommittedAtMs<0 || (ulong)operation.CommittedAtMs>=preview.ExpiresAtMs ||
+                    !preview.Ids.Select(tool=>Hash(Unworn(before,tool).ToByteArray().Concat(JsonSerializer.SerializeToUtf8Bytes(investments[tool])).ToArray())).SequenceEqual(preview.Fingerprints))
+                    throw new InvalidDataException("Committed soul tool preview identity, expiry or actual paid state differs.");
+                foreach(var tool in preview.Ids)states[State(Unworn(before,tool),investments[tool])].Consumed++;
+            }
+        }
+        foreach(var item in world.SoulTools.SelectMany(block=>block.BaselineChunk.SoulTools))
+            states[State(item,account.SoulToolInvestments![item.SoulToolInstanceId])].Current++;
+        if(states.Values.Any(s=>s.Produced>1 || s.Consumed+s.Current!=1 || s.Produced==0 && !s.Pristine) ||
+            states.Values.Where(s=>s.Pristine).GroupBy(s=>s.InstanceId).Any(group=>group.Count()!=1))
+            throw new InvalidDataException("Soul tool actual cultivation receipts and current investments contain a missing, duplicated or spent state.");
+        var visited=new HashSet<string>();var pending=new HashSet<string>();
+        void Visit(string key)
+        {
+            if(visited.Contains(key))return;
+            if(!pending.Add(key))throw new InvalidDataException("Soul tool cultivation receipts contain a material ancestry cycle.");
+            foreach(var input in states[key].Inputs)Visit(input);
+            pending.Remove(key);visited.Add(key);
+        }
+        foreach(var key in states.Keys)Visit(key);
+    }
+    private readonly record struct HistoryReceipt(OperationRecord Operation,ByteString Id,ushort Command,SoulToolFrozenReceipt Receipt);
+    private static HistoryReceipt[] SelectHistory(SaveData data,ulong accountId,SoulCoreBattleRoleInputs.HistorySelection? historyKeys)
+        =>HistoryReceipts(data,accountId).Where(row=>historyKeys is null||historyKeys.Contains(Key(accountId,row.Command,row.Id))).ToArray();
+    private static IEnumerable<HistoryReceipt> HistoryReceipts(SaveData data,ulong accountId)
+    {
+        foreach(var (key,operation) in data.Operations)
+        {
+            if(!key.StartsWith(accountId+"/",StringComparison.Ordinal) || !IsReceiptFormat(operation.ReceiptFormat))continue;
+            var parts=key.Split('/');var command=ushort.Parse(parts[1],System.Globalization.CultureInfo.InvariantCulture);
+            var id=ByteString.CopyFrom(Convert.FromHexString(parts[2]));
+            var receipt=JsonSerializer.Deserialize<SoulToolFrozenReceipt>(operation.Response)??throw new InvalidDataException("Soul tool paid-history receipt is malformed.");
+            yield return new(operation,id,command,receipt);
+        }
+    }
+    private static void ReconcileReplay(SaveData data,ulong accountId,SoulToolMutation mutation,EnterWorldResponse world)
+    {
+        Reconcile(mutation,world,true);
+        var removed=new HashSet<ulong>();
+        foreach(var (_,_,command,receipt) in HistoryReceipts(data,accountId))
+        {
+            if(command==83)removed.UnionWith(StrengthenSoulToolResponse.Parser.ParseFrom(receipt.Response).Mutation.RemovedSoulToolInstanceIds);
+            if(command==85)removed.UnionWith(ConfirmSoulToolDecomposeResponse.Parser.ParseFrom(receipt.Response).Mutation.RemovedSoulToolInstanceIds);
+        }
+        if(removed.Overlaps(mutation.SoulToolUpserts.Select(item=>item.SoulToolInstanceId)))
+            throw new InvalidDataException("A currently owned soul tool has a committed consumption or decomposition receipt.");
+        mutation.RemovedSoulToolInstanceIds.Clear();mutation.RemovedSoulToolInstanceIds.Add(removed.Order());
+    }
+    public void ValidateSourceReceipts(SaveData data)
+    {
+        FormationReceiptPolicy.Validate(data);
+        foreach(var account in data.Accounts)
+        {
+            var receipts=SelectHistory(data,account.AccountId,null);
+            if(account.World is not null)ValidateHistoryBody(data,account,EnterWorldResponse.Parser.ParseFrom(account.World),receipts);
+            else if(account.SoulToolInvestments is not null || account.NextSoulToolInstanceId is not null)
+                throw new InvalidDataException("Soul tool allocation or investment exists without an owned role.");
+            foreach(var (operation,id,command,receipt) in receipts)
+            {
+                ValidateCommittedBody(data,operation,id,account.AccountId,command);ValidateSourceReceipt(receipt);
+            }
+        }
+    }
+    private void ValidateSourceReceipt(SoulToolFrozenReceipt receipt)
+    {
+        // Legacy v1 has no frozen partner context; retain its existing verified investment contract without inventing historical attributes.
+        if(receipt.FormationContextVersion is null)return;
+        var world=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);
+        var partners=GetPartnerDevelopmentStateResponse.Parser.ParseFrom(receipt.PartnersBefore!);
+        var context=HeartMethodService.Context(receipt.HeartMethodBefore,DateTimeOffset.FromUnixTimeSeconds(receipt.HeartMethodAtSeconds!.Value),receipt.SoulCoreBefore,receipt.TitleBefore);
+        growth.ApplyFormation(world,partners,context);
+        if(!world.ToByteArray().SequenceEqual(receipt.WorldBefore))
+            throw new InvalidDataException("Soul tool frozen predecessor lacks its exact source-derived complete formation attributes.");
+        var mutation=receipt.Command switch
+        {
+            82=>ChangeSoulToolPlacementResponse.Parser.ParseFrom(receipt.Response).Mutation,
+            83=>StrengthenSoulToolResponse.Parser.ParseFrom(receipt.Response).Mutation,
+            85=>ConfirmSoulToolDecomposeResponse.Parser.ParseFrom(receipt.Response).Mutation,
+            _=>throw new InvalidDataException("Unsupported soul tool source replay command.")
+        };
+        var currencies=world.Wallet.Baseline.Currencies.Select(row=>row.Clone()).ToArray();
+        var coins=currencies.Single(row=>row.CurrencyId==2);
+        coins.Balance=receipt.Command switch
+        {
+            82=>coins.Balance,
+            83=>checked(coins.Balance-StrengthenSoulToolResponse.Parser.ParseFrom(receipt.Response).SoulCoinCost),
+            85=>checked(coins.Balance+ConfirmSoulToolDecomposeResponse.Parser.ParseFrom(receipt.Response).Rewards.Single().Quantity),
+            _=>throw new InvalidDataException("Unsupported soul tool frozen wallet command.")
+        };
+        if(!currencies.SequenceEqual(mutation.CurrencyBalances))
+            throw new InvalidDataException("Soul tool frozen response differs from its exact source wallet transition.");
+        world.Wallet.Baseline.Currencies.Clear();world.Wallet.Baseline.Currencies.Add(currencies);
+        var block=world.SoulTools[0];var placements=block.Placements.Select(row=>row.Clone()).ToList();
+        if(receipt.Command==82)
+        {
+            var request=ChangeSoulToolPlacementRequest.Parser.ParseFrom(receipt.Request);
+            var owner=world.Heroes.SelectMany(row=>row.BaselineChunk.Heroes).SingleOrDefault(row=>row.HeroInstanceId==request.HeroInstanceId);
+            if(owner is null || PartnerCatalog.IsWhiteMaterialDefinition(owner.HeroDefinitionId) || request.Position is <1 or >9 ||
+                request.Operation is not (SoulToolPlacementOperation.Equip or SoulToolPlacementOperation.Unequip) ||
+                !block.BaselineChunk.SoulTools.SequenceEqual(mutation.SoulToolUpserts))
+                throw new InvalidDataException("Soul tool frozen placement changed an instance or lacks actual eligible hero/slot parameters.");
+            if(request.Operation==SoulToolPlacementOperation.Equip)
+            {
+                var item=Owned(world,request.SoulToolInstanceId);
+                if(Catalog.Definition(item.SoulToolDefinitionId).Position!=(request.Position-1)/3+1)
+                    throw new InvalidDataException("Soul tool frozen placement has the wrong source type for its slot.");
+                placements.RemoveAll(row=>row.SoulToolInstanceId==request.SoulToolInstanceId || row.HeroInstanceId==request.HeroInstanceId && row.Position==request.Position);
+                placements.Add(new SoulToolPlacement{HeroInstanceId=request.HeroInstanceId,Position=request.Position,SoulToolInstanceId=request.SoulToolInstanceId});
+            }
+            else
+            {
+                var previous=placements.SingleOrDefault(row=>row.HeroInstanceId==request.HeroInstanceId && row.Position==request.Position);
+                if(request.SoulToolInstanceId!=0 || previous is null)
+                    throw new InvalidDataException("Soul tool frozen unequip lacks its exact previously worn slot.");
+                placements.Remove(previous);
+            }
+        }
+        if(!placements.SequenceEqual(mutation.Placements))
+            throw new InvalidDataException("Soul tool frozen placements differ from the actual requested source operation.");
+        block.BaselineChunk.SoulTools.Clear();block.BaselineChunk.SoulTools.Add(mutation.SoulToolUpserts.Select(row=>row.Clone()));
+        block.Placements.Clear();block.Placements.Add(placements);
+        growth.ApplyFormation(world,partners,context);
+        if(!world.Heroes.SelectMany(block=>block.BaselineChunk.Heroes).SequenceEqual(mutation.AffectedHeroes) ||
+            world.Formation.Baseline.CombatPower!=mutation.FormationCombatPower)
+            throw new InvalidDataException("Soul tool frozen output lacks its exact source-derived complete formation attributes.");
+    }
+}

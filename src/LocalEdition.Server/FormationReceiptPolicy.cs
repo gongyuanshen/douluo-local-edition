@@ -1,0 +1,508 @@
+using Google.Protobuf;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace LocalEdition.Server;
+
+public sealed record LegacyFormationReceipt(ulong AccountId, ushort Command, string OperationKey, string RecordSha256);
+public sealed record FormationReceiptAudit(string Version, string StoreIdentity, string? LegacyBackupSha256, string? LegacyBackupPath,
+    long ActivatedAtMs, LegacyFormationReceipt[] LegacyReceipts, LegacyFormationReceipt[] CurrentReceipts, string Signature,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] PartnerRecoveryActivation? PartnerRecovery=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] RecruitU06Activation? RecruitU06=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] TitleActivation? Titles=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] TitleAcquisitionActivation? TitleAcquisition=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] MineActivation? Mine=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] SausageFeastActivation? SausageFeast=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] NightMarketActivation? NightMarket=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] NightMarketBuffActivation? NightMarketBuffs=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] VoucherChainActivation? NightMarketVouchers=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] OpeningFundActivation? OpeningFund=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ZeroPurchaseActivation? ZeroPurchase=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] SourceMineActivation? SourceMine=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? SevenDayRebateActivationSha256=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? WonderlandCheckpointActivationSha256=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? FieldFightActivationSha256=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? TemporaryVipActivationSha256=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] LuckyDrawActivation? LuckyDraw=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] FestivalExchangeActivation? FestivalExchange=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] GuildAutoDissolveActivation? GuildAutoDissolve=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] SoulBoneRobPvpActivation? SoulBonePvp=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] FestivalSendActivation? FestivalSend=null);
+internal sealed record FormationReceiptAuthority(string Version, string StoreIdentity, string RegistrySha256, byte[] SigningKey,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PublicationActivationId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TitleActivationSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TitleAcquisitionActivationSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? MineActivationSha256 = null);
+
+public static class FormationReceiptPolicy
+{
+    public const string Version="formation-receipts-v1";
+    public const string SourceSalesFormat="source-specific-sales-v1";
+    public const string PartnerRefundFormat="personal-partner-actual-refund-v1";
+    public const string AuthoritySuffix=".formation-authority";
+    public static string Identity(SaveData data)=>Hash(data.TicketSigningKey);
+    public static string Hash(byte[] value)=>Convert.ToHexString(SHA256.HashData(value));
+    public static string RecordHash(OperationRecord record)=>Hash(JsonSerializer.SerializeToUtf8Bytes(record));
+    internal static string RegistryHash(LegacyFormationReceipt[] rows)=>Hash(JsonSerializer.SerializeToUtf8Bytes(rows));
+    internal static FormationReceiptAuthority NewAuthority(SaveData data,LegacyFormationReceipt[] rows)=>
+        new(Version,Identity(data),RegistryHash(rows),RandomNumberGenerator.GetBytes(32));
+    internal static FormationReceiptAudit Audit(SaveData data,FormationReceiptAuthority authority,string? backup,long at,LegacyFormationReceipt[] rows,string? backupPath)
+    {
+        var value=new FormationReceiptAudit(Version,Identity(data),backup,backupPath,at,rows,[],"");
+        return value with{Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(value)))};
+    }
+    private static byte[] Payload(FormationReceiptAudit value)=>JsonSerializer.SerializeToUtf8Bytes(value with{Signature=""});
+    internal static FormationReceiptAuthority? LoadAuthority(string path)
+    {
+        var file=Path.GetFullPath(path)+AuthoritySuffix;
+        if(!File.Exists(file))return null; // Absence is only legal for a genuinely unactivated save; Open checks that state explicitly.
+        FormationReceiptAuthority value;
+        try
+        {
+            value=JsonSerializer.Deserialize<FormationReceiptAuthority>(File.ReadAllBytes(file))??throw new InvalidDataException("Formation receipt authority is null.");
+        }
+        catch(JsonException error)
+        {
+            throw new InvalidDataException("Formation receipt authority contains invalid JSON or encoded values: "+file,error);
+        }
+        if((value.Version != Version && value.Version != WorldPublicationPolicy.AuthorityVersion) || value.SigningKey is not {Length:32} || !Hex(value.StoreIdentity) || !Hex(value.RegistrySha256) ||
+            value.Version == Version && value.PublicationActivationId is not null || value.Version == WorldPublicationPolicy.AuthorityVersion && !WorldPublicationPolicy.IsActivationId(value.PublicationActivationId) || value.TitleActivationSha256 is not null && !Hex(value.TitleActivationSha256)||value.TitleAcquisitionActivationSha256 is not null&&!Hex(value.TitleAcquisitionActivationSha256) || value.MineActivationSha256 is not null && !Hex(value.MineActivationSha256))
+            throw new InvalidDataException("Formation receipt authority has an invalid version, identity or registry hash.");
+        return value;
+    }
+    internal static void WriteAuthority(string path,FormationReceiptAuthority authority)
+    {
+        var target=Path.GetFullPath(path)+AuthoritySuffix;var owned=false;var complete=false;
+        try
+        {
+            using var file=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None);owned=true;
+            JsonSerializer.Serialize(file,authority);file.Flush(flushToDisk:true);complete=true;
+        }
+        finally
+        {
+            if(owned && !complete)File.Delete(target);
+        }
+    }
+    internal static bool V1(OperationRecord record)=>record.ReceiptFormat is SoulToolService.Version or HiddenWeaponSourceCatalog.Version;
+    internal static bool V2(OperationRecord record)=>record.ReceiptFormat is BeastService.CoreContextReceiptFormat or SoulBoneRobService.CoreContextReceiptFormat or ArenaService.CoreContextReceiptFormat or DungeonService.CoreContextReceiptFormat or SoulToolService.HeartContextReceiptFormat or HiddenWeaponService.HeartContextReceiptFormat or DivinityService.CoreContextReceiptFormat or SoulToolService.CoreContextReceiptFormat or HiddenWeaponService.CoreContextReceiptFormat or HeartMethodService.CoreContextReceiptFormat or ForbiddenShopCatalog.Version or DungeonService.PrivilegeSweepFormat or ForbiddenCatalog.Version or ForbiddenFriendService.Version or FriendEnergyMigration.Version or ForbiddenService.PatrolEventFormat or ForbiddenService.SweepRequestFormat or ForbiddenService.SweepStepFormat || SoulCoreService.IsReceipt(record);
+    internal static bool V3(OperationRecord record)=>record.PartnerInvestment is not null || record.PartnerRecovery is not null || record.ReceiptFormat is SourceSalesFormat or PartnerRefundFormat or PartnerRecoveryService.Version;
+    private static bool Current(OperationRecord record)=>SoulBoneRobService.IsPvpReceipt(record)||DragonTreasureService.IsReceipt(record)||FestivalActivityService.IsCurrentReceipt(record)||FestivalSendSupplyCatalog.IsReceipt(record)||FestivalPlayerSendService.IsSendReceipt(record)||FestivalPlayerSendService.IsCandyUseReceipt(record)||LuckyDrawSupplyCatalog.IsReceipt(record)||LuckyDrawService.IsReceipt(record)||LuckyDrawService.IsBoxUseReceipt(record)||record.LuckyDrawStageDrop is not null||TimedDressSupplyCatalog.IsReceipt(record)||PermanentDressSupplyCatalog.IsReceipt(record)||TemporaryVipSupplyCatalog.IsReceipt(record)||LevelGiftService.IsDiamondReceipt(record)||PremiumRouletteService.IsWeekendDiamondReceipt(record)||UserBarrageService.IsReceipt(record)||TemporaryVipService.IsReceipt(record)||PremiumRouletteService.IsWeekendReceipt(record)||FieldFightService.IsReceipt(record)||WonderlandCheckpointService.IsReceipt(record)||SevenDayRebateService.IsReceipt(record)||SourceMineService.IsReceipt(record)||ClaimCenterService.IsReceipt(record)||ZeroPurchaseService.IsReceipt(record)||OpeningFundService.IsReceipt(record)||MonthCardService.IsReceipt(record)||PrivilegeInvestmentService.IsReceipt(record)||NightMarketVoucherService.IsReceipt(record)||NightMarketBuffService.IsReceipt(record)||NightMarketService.IsReceipt(record)||FunAnswerService.IsReceipt(record)||HorseRacingService.IsReceipt(record)||HorseRacingService.IsPhase2Receipt(record)||ArenaService.IsPeakRoadReceipt(record)||DailyDungeonService.IsReceipt(record)||SausageFeastService.IsReceipt(record)||LevelGiftService.IsExchangeReceipt(record)||PremiumRouletteService.IsReceipt(record)||SignInAdvancedMigration.IsReceipt(record)||ForbiddenDailyMigration.IsClaimReceipt(record)||DragonLegendService.IsReceipt(record)||GroupDupService.IsReceipt(record)||GuildWarService.IsReceipt(record)||GuildBossRewardService.IsReceipt(record)||GuildBossService.IsReceipt(record)||GuildDungeonResetService.IsReceipt(record)||GuildDungeonTreasureService.IsReceipt(record)||GuildDungeonChapterRewardService.IsReceipt(record)||GuildTimedShopService.IsReceipt(record)||GuildDungeonService.IsReceipt(record)||GuildResearchService.IsReceipt(record)||record.GuildResearchContext is not null||record.GuildResearchIncome is not null||GuildService.IsEconomyReceipt(record)||GuildService.IsReceipt(record)||ChatService.IsReceipt(record)||record.GodKingReceipt is not null||record.ReceiptFormat is ArenaService.GodKingReceiptFormat or ArenaService.GodKingEventFormat||ArenaService.IsRulerReceipt(record)||record.ReceiptFormat==WorldBossService.ReceiptFormat||record.ReceiptFormat is DressService.Version or DressService.TimedUseFormat or DressService.TimedEventFormat||record.DressBattleVersion is not null||record.ReceiptFormat==SoulWeaponService.Version||record.SoulWeaponBattleVersion is not null||record.ReceiptFormat==DivineWingService.Version||record.DivineWingBattleVersion is not null||record.ReceiptFormat==AncientRuinsService.ReceiptFormat||V2(record)||V3(record)||SeaTrialService.IsReceipt(record)||RecruitU06Service.IsReceipt(record)||TitleService.IsReceipt(record)||record.TitleReceipt is not null||record.ReceiptFormat==TitleService.BadgeReceiptFormat||record.TitleBadgeReceipt is not null||record.TitleEconomy is not null||record.TitleContext is not null||record.TitleAcquisitionWin is not null||record.TitleAcquisitionReceipt is not null||record.ReceiptFormat==TitleAcquisitionService.ReceiptFormat||record.ReceiptFormat==MineService.ReceiptFormat||record.MineReceipt is not null||record.ReceiptFormat==MineService.WeeklyFormat||record.MineWeeklyReceipt is not null;
+    public static void RequireCurrent(SaveData data)
+    {
+        Validate(data);
+        if(data.FormationReceiptRulesVersion!=Version && data.FormationReceiptRulesVersion!=WorldPublicationPolicy.FormationRulesVersion)
+            throw new InvalidDataException("Formation receipt consumption requires explicit --migrate-formation-receipts with the complete trusted legacy backup and its SHA256.");
+    }
+    public static void Validate(SaveData data)
+    {
+        WorldPublicationPolicy.Validate(data);
+        FieldFightService.ValidateState(data);
+        TemporaryVipService.ValidateState(data);
+        WonderlandCheckpointService.ValidateState(data);
+        SevenDayRebateService.ValidateState(data);
+        if(data.FormationReceiptAuthority is{} titleAnchor&&titleAnchor.TitleActivationSha256!=(data.FormationReceiptAudit?.Titles is{} titleActivation?TitleMigration.ActivationHash(titleActivation):null))throw new InvalidDataException("Title activation differs from the independently loaded paired authority; restore or reopen the exact complete pair.");
+        if(data.FormationReceiptAuthority is{} acquisitionAnchor&&acquisitionAnchor.TitleAcquisitionActivationSha256!=(data.FormationReceiptAudit?.TitleAcquisition is{} acquisition?TitleAcquisitionMigration.ActivationHash(acquisition):null))throw new InvalidDataException("Title source activation differs from its independently loaded paired authority.");
+        if(data.FormationReceiptRulesVersion is null && data.FormationReceiptAudit is null)
+        {
+            if(data.FormationReceiptAuthority is not null || data.Accounts.Any(account=>account.SoulCore is not null||account.RecruitU06 is not null) || data.Operations.Values.Any(record=>V1(record)||Current(record)))
+                throw new InvalidDataException("Formation receipt version is absent; existing domain history requires explicit backed-up migration.");
+            RecruitU06Service.ValidateState(data);
+            TitleService.ValidateState(data);
+            TitleAcquisitionService.ValidateState(data);
+            MineStorage.ValidateState(data);
+            OpeningFundMigration.ValidateState(data);
+            ZeroPurchaseMigration.ValidateState(data);
+            SourceMineMigration.ValidateState(data);
+            ClaimCenterService.ValidateState(data);
+            DragonTreasureService.ValidateUnactivated(data);
+            LuckyDrawMigration.ValidateState(data);
+            FestivalActivityMigration.ValidateState(data);
+            GuildAutoDissolveMigration.ValidateState(data);
+            SoulBoneRobPvpMigration.ValidateState(data);
+            FestivalPlayerSendMigration.ValidateState(data);
+            return; // Proven no-domain-history legacy login stays unchanged and is not activated here.
+        }
+        if(data.FormationReceiptAuthority is{} mineAnchor&&mineAnchor.MineActivationSha256!=(data.FormationReceiptAudit?.Mine is{} mineActivation?MineMigration.ActivationHash(mineActivation):null))throw new InvalidDataException("Mine activation differs from the independently loaded paired authority.");
+        var audit=data.FormationReceiptAudit;
+        PartnerRecoveryMigration.Validate(audit?.PartnerRecovery);
+        if((data.FormationReceiptRulesVersion!=Version && data.FormationReceiptRulesVersion!=WorldPublicationPolicy.FormationRulesVersion) || audit is null || audit.Version!=Version || audit.StoreIdentity!=Identity(data) ||
+            audit.LegacyReceipts is null || audit.CurrentReceipts is null || audit.ActivatedAtMs<0 || !Hex(audit.Signature) ||
+            audit.LegacyBackupSha256 is not null && (!Hex(audit.LegacyBackupSha256) || string.IsNullOrWhiteSpace(audit.LegacyBackupPath) || !Path.IsPathFullyQualified(audit.LegacyBackupPath)) ||
+            audit.LegacyBackupSha256 is null && audit.LegacyBackupPath is not null ||
+            audit.LegacyReceipts.Length>0 && audit.LegacyBackupSha256 is null ||
+            audit.LegacyReceipts.Concat(audit.CurrentReceipts).Select(row=>row.OperationKey).Distinct(StringComparer.Ordinal).Count()!=audit.LegacyReceipts.Length+audit.CurrentReceipts.Length)
+            throw new InvalidDataException("Formation receipt audit version, identity, backup or legacy registry is invalid.");
+        if(data.FormationReceiptAuthority is { } authority)
+        {
+            var signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(audit)));
+            if(authority.StoreIdentity!=audit.StoreIdentity || authority.RegistrySha256!=RegistryHash(audit.LegacyReceipts) ||
+                !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(signature),Convert.FromHexString(audit.Signature)))
+                throw new InvalidDataException("Formation receipt audit differs from its independent authority anchor.");
+        }
+        else if(audit.LegacyReceipts.Length>0 || audit.CurrentReceipts.Length>0)
+            throw new InvalidDataException("Legacy formation receipts require their independently loaded authority anchor; a save header cannot authorize itself.");
+        foreach(var row in audit.LegacyReceipts)
+        {
+            if(row.AccountId==0 || !Hex(row.RecordSha256) || !data.Operations.TryGetValue(row.OperationKey,out var record) ||
+                !V1(record) || row.OperationKey.Split('/') is not [var owner,var command,_] || owner!=row.AccountId.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+                command!=row.Command.ToString(System.Globalization.CultureInfo.InvariantCulture) || RecordHash(record)!=row.RecordSha256)
+                throw new InvalidDataException("An authorized legacy formation operation was deleted, changed, moved or replaced by a newer receipt.");
+        }
+        foreach(var (key,record) in data.Operations.Where(pair=>V1(pair.Value)))RequireLegacy(data,key,record);
+        foreach(var row in audit.CurrentReceipts)
+        {
+            if(!data.Operations.TryGetValue(row.OperationKey,out var record) || !Current(record) || RecordHash(record)!=row.RecordSha256 ||
+                row.OperationKey.Split('/') is not [var owner,var command,_] || owner!=row.AccountId.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+                command!=(row.Command==0 && record.ReceiptFormat==TemporaryVipService.EventFormat ? TemporaryVipService.EventNamespace : row.Command==0 && record.ReceiptFormat==FieldFightService.EventFormat ? FieldFightService.EventNamespace : row.Command==0 && record.ReceiptFormat==SourceMineService.EventFormat ? SourceMineService.EventNamespace : row.Command==0 && record.ReceiptFormat==ZeroPurchaseService.EventFormat ? ZeroPurchaseService.EventNamespace : row.Command==0 && ArenaService.IsPeakRoadEvent(record) ? ArenaService.PeakRoadEventNamespace : row.Command==0 && record.ReceiptFormat==ArenaService.GodKingEventFormat ? ArenaService.GodKingEventNamespace : row.Command==0 && record.ReceiptFormat==ArenaService.RulerEventFormat ? ArenaService.RulerEventNamespace : row.Command==0 && record.ReceiptFormat==MineService.WeeklyFormat ? MineService.WeeklyNamespace : row.Command==0 && record.ReceiptFormat==ForbiddenService.PatrolEventFormat ? ForbiddenService.PatrolSystemNamespace : row.Command==0 && record.ReceiptFormat==ForbiddenService.SweepStepFormat ? ForbiddenService.SweepStepNamespace : row.Command.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                throw new InvalidDataException("A real v2 formation receipt was deleted, rolled back, moved or relabeled.");
+        }
+        foreach(var (key,record) in data.Operations.Where(pair=>Current(pair.Value)))
+            if(!audit.CurrentReceipts.Any(row=>row.OperationKey==key && row.RecordSha256==RecordHash(record)))
+                throw new InvalidDataException("A v2 formation receipt has no actual committed audit entry.");
+        GuildWarIncome.Validate(data);
+        PartnerInvestmentLedger.Validate(data);
+        SoulCoreService.ValidateState(data);
+        RecruitU06Service.ValidateState(data);
+        TitleService.ValidateState(data);
+        TitleAcquisitionService.ValidateState(data);
+        MineStorage.ValidateState(data);
+        SausageFeastMigration.ValidateState(data);
+        NightMarketMigration.ValidateState(data);
+        NightMarketBuffMigration.ValidateState(data);
+        VoucherChainMigration.ValidateState(data);
+        TemporaryVipSupplyCatalog.ValidateHistory(data);
+        PermanentDressSupplyCatalog.ValidateHistory(data);
+        LuckyDrawSupplyCatalog.ValidateHistory(data);
+        FestivalSendSupplyCatalog.ValidateHistory(data);
+        OpeningFundMigration.ValidateState(data);
+        ZeroPurchaseMigration.ValidateState(data);
+        SourceMineMigration.ValidateState(data);
+        ClaimCenterService.ValidateState(data);
+        DragonTreasureService.ValidateShape(data);
+        LuckyDrawMigration.ValidateState(data);
+        FestivalActivityMigration.ValidateState(data);
+        GuildAutoDissolveMigration.ValidateState(data);
+        SoulBoneRobPvpMigration.ValidateState(data);
+        FestivalPlayerSendMigration.ValidateState(data);
+    }
+    internal static void ActivateGuildAutoDissolve(SaveData data, GuildAutoDissolveActivation activation)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.GuildAutoDissolve is not null) throw new InvalidDataException("Guild auto-dissolve activation cannot replace an existing signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Guild auto-dissolve activation requires the independent authority.");
+        var next = audit with { GuildAutoDissolve = activation, Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateSoulBonePvp(SaveData data, SoulBoneRobPvpActivation activation)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.SoulBonePvp is not null || data.SoulBoneRob?.PvpActivation is not null)
+            throw new InvalidDataException("Soul-bone PvP activation cannot replace an existing signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Soul-bone PvP activation requires the independent authority.");
+        data.SoulBoneRob!.PvpActivation = activation;
+        var next = audit with { SoulBonePvp = activation, Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateFestivalSend(SaveData data, FestivalSendActivation activation)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.FestivalSend is not null) throw new InvalidDataException("Festival player-send activation cannot replace an existing signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Festival player-send activation requires independent authority.");
+        var next = audit with { FestivalSend = activation, Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateLuckyDraw(SaveData data, LuckyDrawActivation activation)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.LuckyDraw is not null) throw new InvalidDataException("LuckyDraw activation cannot replace a signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("LuckyDraw activation requires independent authority.");
+        var next = audit with { LuckyDraw = activation, Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateFestivalExchange(SaveData data, FestivalExchangeActivation activation)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.FestivalExchange is not null) throw new InvalidDataException("Festival exchange activation cannot replace an existing signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Festival exchange activation requires the independent authority.");
+        var next = audit with { FestivalExchange = activation, Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateTemporaryVip(SaveData data, TemporaryVipActivation activation)
+    {
+        RequireOpenAuthority(data);
+        var audit = data.FormationReceiptAudit ?? throw new InvalidDataException("Temporary-VIP requires the original receipt audit.");
+        var authority = data.FormationReceiptAuthority!;
+        if (data.TemporaryVipActivation is not null || audit.TemporaryVipActivationSha256 is not null || data.Accounts.Any(account => account.TemporaryVip is not null))
+            throw new InvalidDataException("Temporary-VIP activation cannot overwrite existing state.");
+        data.TemporaryVipActivation = activation;
+        foreach (var baseline in activation.Baselines) WorldService.RequireAccount(data, baseline.AccountId).TemporaryVip = baseline;
+        var next = audit with { TemporaryVipActivationSha256 = Hash(JsonSerializer.SerializeToUtf8Bytes(activation)), Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+    }
+    internal static void ActivateFieldFight(SaveData data, FieldFightState state)
+    {
+        RequireOpenAuthority(data);
+        var audit = data.FormationReceiptAudit ?? throw new InvalidDataException("Field-fight activation needs the existing receipt audit.");
+        if (audit.FieldFightActivationSha256 is not null || data.FieldFight is not null)
+            throw new InvalidDataException("Field fight cannot replace an existing signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Field-fight activation needs paired authority.");
+        var next = audit with { FieldFightActivationSha256 = FieldFightService.ActivationHash(state), Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        data.FieldFight = FieldFightService.Seal(data, state);
+    }
+
+    internal static void ActivateWonderlandCheckpoints(SaveData data, WonderlandCheckpointState state)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.WonderlandCheckpointActivationSha256 is not null || data.WonderlandCheckpoints is not null)
+            throw new InvalidDataException("Wonderland cannot replace an existing signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Wonderland activation needs paired authority.");
+        var next = audit with { WonderlandCheckpointActivationSha256 = WonderlandCheckpointService.ActivationHash(state), Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        data.WonderlandCheckpoints = WonderlandCheckpointService.Seal(data, state);
+        Validate(data);
+    }
+    internal static void ActivateSevenDayRebate(SaveData data, SevenDayRebateState state)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.SevenDayRebateActivationSha256 is not null || data.SevenDayRebate is not null)
+            throw new InvalidDataException("Seven-day rebate cannot replace an existing signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Seven-day rebate activation needs independent authority.");
+        var next = audit with { SevenDayRebateActivationSha256 = SevenDayRebateService.ActivationHash(state), Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        data.SevenDayRebate = SevenDayRebateService.Seal(data, state);
+        foreach (var account in data.Accounts.Where(row => row.World is not null))
+        {
+            var world = WorldService.ReadSavedWorld(account);
+            SevenDayRebateService.RefreshHome(data, world, DateTimeOffset.FromUnixTimeMilliseconds(state.ActivatedAtMs));
+            account.World = world.ToByteArray();
+        }
+        Validate(data);
+    }
+    internal static void ActivateSourceMine(SaveData data, SourceMineActivation activation)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.SourceMine is not null) throw new InvalidDataException("Source-mine activation cannot replace an existing signed window.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Source-mine activation needs independent authority.");
+        var next = audit with { SourceMine = activation, Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        foreach (var account in data.Accounts.Where(row => activation.ExistingRoleIds.Contains(row.AccountId)))
+        {
+            account.SourceMine = SourceMineService.InitialState();
+            var world = WorldService.ReadSavedWorld(account);
+            SourceMineService.RefreshHome(data, world, DateTimeOffset.FromUnixTimeMilliseconds(activation.AtMs));
+            account.World = world.ToByteArray();
+        }
+        Validate(data);
+    }
+    internal static void ActivateZeroPurchase(SaveData data, ZeroPurchaseActivation activation)
+    {
+        RequireCurrent(data);
+        var audit=data.FormationReceiptAudit!;
+        if(audit.ZeroPurchase is not null)throw new InvalidDataException("Zero-purchase activation cannot replace an existing signed opening.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("Zero-purchase activation needs independent authority.");
+        foreach(var account in data.Accounts.Where(row=>activation.ExistingRoleIds.Contains(row.AccountId)))
+            account.ZeroPurchase=new(ZeroPurchaseCatalog.SourceSha256,activation.AtMs,[]);
+        var next=audit with{ZeroPurchase=activation,Signature=""};
+        data.FormationReceiptAudit=next with{Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next)))};
+        Validate(data);
+    }
+    internal static void ActivateOpeningFund(SaveData data, OpeningFundActivation activation)
+    {
+        RequireCurrent(data);
+        var audit=data.FormationReceiptAudit!;
+        if(audit.OpeningFund is not null) throw new InvalidDataException("Opening-fund activation cannot replace a signed activation.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("Opening-fund activation requires independent authority.");
+        var next=audit with { OpeningFund=activation, Signature="" };
+        data.FormationReceiptAudit=next with { Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateNightMarketVouchers(SaveData data, VoucherChainActivation activation)
+    {
+        RequireCurrent(data);
+        var audit=data.FormationReceiptAudit!;
+        if(audit.NightMarketVouchers is not null) throw new InvalidDataException("Voucher activation cannot replace a signed activation.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("Voucher activation requires independent authority.");
+        var next=audit with { NightMarketVouchers=activation, Signature="" };
+        data.FormationReceiptAudit=next with { Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateNightMarketBuffs(SaveData data, NightMarketBuffActivation activation)
+    {
+        RequireCurrent(data);
+        var audit=data.FormationReceiptAudit!;
+        if (audit.NightMarketBuffs is not null) throw new InvalidDataException("Night-market Buff activation cannot replace a signed activation.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("Night-market Buff requires independent authority.");
+        var next=audit with { NightMarketBuffs=activation, Signature="" };
+        data.FormationReceiptAudit=next with { Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateNightMarket(SaveData data, NightMarketActivation activation)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.NightMarket is not null) throw new InvalidDataException("Night market activation cannot replace signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Night market requires the independent authority.");
+        var next = audit with { NightMarket = activation, Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateSausageFeast(SaveData data, SausageFeastActivation activation)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.SausageFeast is not null) throw new InvalidDataException("Copper pavilion activation cannot replace signed activation.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Copper pavilion activation requires the independent authority.");
+        var next = audit with { SausageFeast = activation, Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey, Payload(next))) };
+        Validate(data);
+    }
+    internal static void ActivateMine(SaveData data,MineActivation activation)
+    {
+        MineMigration.ValidateActivation(activation);
+        var audit=data.FormationReceiptAudit??throw new InvalidDataException("Mine activation needs existing signed audit.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("Mine activation needs existing paired authority.");
+        if(audit.Mine is not null||authority.StoreIdentity!=Identity(data)||authority.RegistrySha256!=RegistryHash(audit.LegacyReceipts)||!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(authority.SigningKey,Payload(audit)),Convert.FromHexString(audit.Signature)))throw new InvalidDataException("Mine activation cannot replace prior activation or change signed history.");
+        var next=audit with{Mine=activation,Signature=""};data.FormationReceiptAudit=next with{Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next)))};Validate(data);
+    }
+    internal static void ActivateTitleAcquisition(SaveData data,TitleAcquisitionActivation activation)
+    {
+        TitleAcquisitionMigration.ValidateActivation(activation);
+        var audit=data.FormationReceiptAudit??throw new InvalidDataException("Title source activation needs the existing signed audit.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("Title source activation needs the independent paired authority.");
+        if(audit.TitleAcquisition is not null||authority.StoreIdentity!=Identity(data)||authority.RegistrySha256!=RegistryHash(audit.LegacyReceipts)||!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(authority.SigningKey,Payload(audit)),Convert.FromHexString(audit.Signature)))throw new InvalidDataException("Title source activation cannot replace activation or prior signed history.");
+        var next=audit with{TitleAcquisition=activation,Signature=""};data.FormationReceiptAudit=next with{Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next)))};Validate(data);
+    }
+    internal static void ActivateTitles(SaveData data,TitleActivation activation)
+    {
+        TitleMigration.ValidateActivation(activation);
+        var audit=data.FormationReceiptAudit??throw new InvalidDataException("Title activation needs the existing signed audit.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("Title activation needs the existing independent authority.");
+        if(audit.Titles is not null||authority.StoreIdentity!=Identity(data)||authority.RegistrySha256!=RegistryHash(audit.LegacyReceipts)||!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(authority.SigningKey,Payload(audit)),Convert.FromHexString(audit.Signature)))throw new InvalidDataException("Title activation cannot replace existing activation or alter signed history.");
+        var next=audit with{Titles=activation,Signature=""};data.FormationReceiptAudit=next with{Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next)))};Validate(data);
+    }
+    internal static void ActivateRecruitU06(SaveData data,RecruitU06Activation activation)
+    {
+        RecruitU06Migration.ValidateActivation(activation);
+        var audit=data.FormationReceiptAudit??throw new InvalidDataException("U06 activation needs the existing signed audit.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("U06 activation needs the existing independent authority.");
+        if(audit.RecruitU06 is not null||authority.StoreIdentity!=Identity(data)||authority.RegistrySha256!=RegistryHash(audit.LegacyReceipts)||!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(authority.SigningKey,Payload(audit)),Convert.FromHexString(audit.Signature)))
+            throw new InvalidDataException("U06 activation cannot replace an existing activation or change prior signed history.");
+        var next=audit with{RecruitU06=activation,Signature=""};
+        data.FormationReceiptAudit=next with{Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next)))};
+        Validate(data);
+    }
+    internal static void ActivatePartnerRecovery(SaveData data,PartnerRecoveryActivation activation)
+    {
+        RequireCurrent(data);PartnerRecoveryMigration.Validate(activation);
+        var audit=data.FormationReceiptAudit!;
+        if(audit.PartnerRecovery is not null)throw new InvalidDataException("Partner recovery activation cannot replace an existing signed activation.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("Partner recovery activation requires the existing independent authority.");
+        var next=audit with{PartnerRecovery=activation,Signature=""};
+        data.FormationReceiptAudit=next with{Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next)))};
+        Validate(data);
+    }
+    public static void RequireLegacy(SaveData data,string key,OperationRecord record)
+    {
+        var audit=data.FormationReceiptAudit;
+        if((data.FormationReceiptRulesVersion!=Version && data.FormationReceiptRulesVersion!=WorldPublicationPolicy.FormationRulesVersion) || data.FormationReceiptAuthority is null || audit is null ||
+            !audit.LegacyReceipts.Any(row=>row.OperationKey==key && row.RecordSha256==RecordHash(record)))
+            throw new InvalidDataException("This v1 formation receipt has no independently frozen genuine-legacy authorization.");
+        var authority=data.FormationReceiptAuthority;
+        if(authority.StoreIdentity!=Identity(data) || authority.RegistrySha256!=RegistryHash(audit.LegacyReceipts) ||
+            !CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(authority.SigningKey,Payload(audit)),Convert.FromHexString(audit.Signature)))
+            throw new InvalidDataException("Legacy formation receipt authorization was modified or replayed from another store.");
+    }
+    internal static void AddCurrent(SaveData data, string key, OperationRecord record)
+    {
+        RegisterCurrent(data, key, record);
+        Validate(data);
+    }
+    internal static void AddFieldFightTransfer(SaveData data, string actionKey, OperationRecord action,
+        Func<(string Key, OperationRecord Record)> createTerminal)
+    {
+        FieldFightService.ValidateOperation(action, actionKey, 259);
+        if (action.ReceiptFormat != FieldFightService.Version || action.FieldFightTransaction is not { Battle: { } battle } transaction ||
+            Dlhh.FeatureView.V1.ExecuteFeatureActionRequest.Parser.ParseFrom(transaction.Request).Action != "challenge" ||
+            DLHH.Protocol.Battle.V1.BattleResult.Parser.ParseFrom(battle.Result).Settlement.Completion != DLHH.Protocol.Battle.V1.BattleCompletionReason.Victory)
+            throw new InvalidDataException("Atomic field transfer accepts only an actual protected PVP victory.");
+        // Both dependent receipts are signed in append order, then their complete transaction is validated before the store can commit.
+        RegisterCurrent(data, actionKey, action);
+        var terminal = createTerminal();
+        var audit = data.FormationReceiptAudit!;
+        FieldFightService.ValidateOperation(terminal.Record, terminal.Key, 0);
+        if (terminal.Record.FieldFightEvent is not { Kind: "displaced" } fact || fact.CauseOperationKey != actionKey ||
+            terminal.Record.CommittedAtMs != action.CommittedAtMs || fact.EndedSlot.OwnerId == transaction.Owner ||
+            transaction.BeforeState.Slots.Single(row => row.AreaType == fact.EndedSlot.AreaType && row.Index == fact.EndedSlot.Index) != fact.EndedSlot ||
+            fact.BeforeReceiptCount != audit.CurrentReceipts.Length || fact.BeforeReceiptSha256 != RegistryHash(audit.CurrentReceipts))
+            throw new InvalidDataException("Atomic field transfer lost its unique defeated-owner debt or exact signed prefix.");
+        RegisterCurrent(data, terminal.Key, terminal.Record);
+        Validate(data);
+    }
+    internal static void AddRoleCreationCurrent(SaveData data, string key, OperationRecord record)
+    {
+        byte[] before;
+        byte[] cause;
+        if (record.TemporaryVipFact is { Kind: "open" } temporaryVip && record.ReceiptFormat == TemporaryVipService.EventFormat)
+        {
+            TemporaryVipService.ValidateOperation(record, key, 0);
+            before = temporaryVip.BeforeAccount;
+            cause = temporaryVip.Request;
+        }
+        else if (record.ZeroPurchaseEvent is { Kind: "open" } zero && record.SourceMineEvent is null && record.ReceiptFormat == ZeroPurchaseService.EventFormat)
+        {
+            ZeroPurchaseService.ValidateOperation(record, key, 0);
+            before = zero.BeforeAccount;
+            cause = zero.Cause;
+        }
+        else if (record.SourceMineEvent is { Kind: "open" } mine && record.ZeroPurchaseEvent is null && record.ReceiptFormat == SourceMineService.EventFormat)
+        {
+            SourceMineService.ValidateOperation(record, key, 0);
+            before = mine.BeforeAccount;
+            cause = mine.Cause;
+        }
+        else throw new InvalidDataException("Atomic role-creation registration accepts only genuine domain-opening events.");
+        var snapshot = JsonSerializer.Deserialize<AccountRecord>(before) ?? throw new InvalidDataException("Role-creation opening snapshot is null.");
+        var account = WorldService.RequireAccount(data, snapshot.AccountId);
+        var request = DLHH.Protocol.Profile.V1.CreateRoleRequest.Parser.ParseFrom(cause);
+        if (account.World is null || account.CreationId is not { Length: 16 } || !account.CreationId.AsSpan().SequenceEqual(request.CreationId.Span) ||
+            account.CreationRequestHash != Hash(cause) || snapshot.CreationRequestHash != account.CreationRequestHash)
+            throw new InvalidDataException("Role-creation opening is not the exact current CreateRole transaction.");
+        // All domain openings share one creation transaction; its caller validates them together before commit.
+        RegisterCurrent(data, key, record);
+    }
+    private static void RegisterCurrent(SaveData data,string key,OperationRecord record)
+    {
+        var audit=data.FormationReceiptAudit??throw new InvalidDataException("New formation receipt has no activated audit.");
+        var authority=data.FormationReceiptAuthority??throw new InvalidDataException("New formation receipt has no independent authority.");
+        if(!Current(record) || authority.StoreIdentity!=Identity(data) || authority.RegistrySha256!=RegistryHash(audit.LegacyReceipts) ||
+            !CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(authority.SigningKey,Payload(audit)),Convert.FromHexString(audit.Signature)) ||
+            audit.CurrentReceipts.Any(row=>row.OperationKey==key) || !data.Operations.TryGetValue(key,out var current) || RecordHash(current)!=RecordHash(record))
+            throw new InvalidDataException("New formation receipt cannot replace or reconstruct an existing audited operation.");
+        GuildWarIncome.Capture(data,record);
+        var parts=key.Split('/');
+        var command=parts[1]==TemporaryVipService.EventNamespace && record.ReceiptFormat==TemporaryVipService.EventFormat || parts[1]==FieldFightService.EventNamespace && record.ReceiptFormat==FieldFightService.EventFormat || parts[1]==SourceMineService.EventNamespace && record.ReceiptFormat==SourceMineService.EventFormat || parts[1]==ZeroPurchaseService.EventNamespace && record.ReceiptFormat==ZeroPurchaseService.EventFormat || parts[1]==ArenaService.PeakRoadEventNamespace && ArenaService.IsPeakRoadEvent(record) || parts[1]==ArenaService.GodKingEventNamespace && record.ReceiptFormat==ArenaService.GodKingEventFormat || parts[1]==ArenaService.RulerEventNamespace && record.ReceiptFormat==ArenaService.RulerEventFormat || parts[1]==MineService.WeeklyNamespace && record.ReceiptFormat==MineService.WeeklyFormat || parts[1]==ForbiddenService.PatrolSystemNamespace && record.ReceiptFormat==ForbiddenService.PatrolEventFormat || parts[1]==ForbiddenService.SweepStepNamespace && record.ReceiptFormat==ForbiddenService.SweepStepFormat ? (ushort)0 : ushort.Parse(parts[1]);
+        var next=audit with{CurrentReceipts=[..audit.CurrentReceipts,new(ulong.Parse(parts[0]),command,key,RecordHash(record))],Signature=""};
+        data.FormationReceiptAudit=next with{Signature=Convert.ToHexString(HMACSHA256.HashData(authority.SigningKey,Payload(next)))};
+    }
+    internal static void RequireOpenAuthority(SaveData data)
+    {
+        if((data.FormationReceiptRulesVersion==Version || data.FormationReceiptRulesVersion==WorldPublicationPolicy.FormationRulesVersion) && data.FormationReceiptAuthority is null)
+            throw new InvalidDataException("The explicit formation authority file is missing; import the save together with its original authority anchor.");
+    }
+    private static bool Hex(string? text)=>text is {Length:64} && text.All(char.IsAsciiHexDigit);
+}

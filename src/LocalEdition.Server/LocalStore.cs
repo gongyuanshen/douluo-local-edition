@@ -1,0 +1,1584 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Globalization;
+using DLHH.Protocol.PartnerDevelopment.V1;
+using DLHH.Protocol.World.V1;
+using Google.Protobuf;
+
+namespace LocalEdition.Server;
+
+public sealed class SaveData
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AdminNoticeState? AdminNotices { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TemporaryVipActivation? TemporaryVipActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FieldFightState? FieldFight { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WonderlandCheckpointState? WonderlandCheckpoints { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SevenDayRebateState? SevenDayRebate { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HorseRacingState? HorseRacing { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HorseRacingPhase2State? HorseRacingPhase2 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FunAnswerState? FunAnswer { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GroupDupWorldState? GroupDup { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GroupDupMatchWorldState? GroupDupMatch { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GroupDupWeekMailWorldState? GroupDupWeekMail { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GroupDupPurchaseActivation? GroupDupPurchaseActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GroupDupTitleActivation? GroupDupTitleActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonLegendWorldState? DragonLegend { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonLegendPurchaseActivation? DragonLegendPurchaseActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonLegendShopActivation? DragonLegendShopActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonLegendWeekMailWorldState? DragonLegendWeekMail { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonLegendTitleActivation? DragonLegendTitleActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonLegendTeamP2bActivation? DragonLegendTeamP2bActivation { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildWarWorldState? GuildWar {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildBossRewardWorldState? GuildBossRewards { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public WorldBossGuildWorldState? WorldBossGuild { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildBossWorldState? GuildBoss { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildDungeonResetWorldState? GuildDungeonReset { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildDungeonTreasureWorldState? GuildDungeonTreasure { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildDungeonChapterRewardWorldState? GuildDungeonChapterRewards { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildTimedShopWorldState? GuildTimedShop { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildDungeonWorldState? GuildDungeon { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenDailyActivation? ForbiddenDailyActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SignInAdvancedActivation? SignInAdvancedActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PremiumRouletteActivation? PremiumRouletteActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PremiumRouletteActivation? WeekendRouletteActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PremiumRouletteActivation? WeekendDiamondRouletteActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelGiftExchangeState? LevelGiftExchange { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PremiumRouletteActivation? LevelGiftDiamondActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DailyDungeonActivation? DailyDungeon { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PeakRoadActivation? PeakRoad { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildResearchWorldState? GuildResearch { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildEconomyWorldState? GuildEconomy { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildWorldState? Guilds { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ChatWorldState? Chat { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public UserBarrageWorldState? UserBarrages { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GodKingWorldState? GodKing { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ArenaRulerWorld? Ruler { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public WorldBossWorldState? WorldBosses { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public FriendEnergyState? FriendEnergy { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SeaTrialRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorldPublicationState? PublicationState { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenWorldState? Forbidden {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? FormationReceiptRulesVersion {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public FormationReceiptAudit? FormationReceiptAudit {get;set;}
+    [JsonIgnore]
+    internal FormationReceiptAuthority? FormationReceiptAuthority {get;set;}
+
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? DependencyRuleVersion{get;set;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ArenaWorldState? Arena { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MidasRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SoulBoneRobSaveState? SoulBoneRob { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BeastWorldState? Beasts { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BeastActivationAudit? BeastActivation { get; set; }
+    public required int SchemaVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ResourceRulesVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ResourceMigrationAudit? ResourceMigration { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecoveryRulesVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RecoveryActivationAudit? RecoveryActivation { get; set; }
+    public required ulong NextAccountId { get; set; }
+    public required byte[] TicketSigningKey { get; set; }
+    public required List<AccountRecord> Accounts { get; set; }
+    public required Dictionary<string, OperationRecord> Operations { get; set; }
+}
+
+public sealed class AccountRecord
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonTreasureAccountState? DragonTreasure { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TemporaryVipAccountState? TemporaryVip { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SourceMineAccountState? SourceMine { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClaimCenterAccountState? ClaimCenter { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ZeroPurchaseAccountState? ZeroPurchase { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OpeningFundAccountState? OpeningFund { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MonthCardAccountState? MonthCard { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PrivilegeInvestmentAccountState? PrivilegeInvestment { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GroupDupRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GroupDupMatchRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GroupDupWeekMailRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GroupDupPurchaseRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GroupDupTitleRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DragonLegendRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DragonLegendPurchaseRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DragonLegendShopRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DragonLegendWeekMailRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DragonLegendTitleRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DragonLegendTeamP2bRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildBossRewardRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorldBossGuildRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildBossRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildWarRuleVersion {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildDungeonResetRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildDungeonTreasureRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildDungeonChapterRewardRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildTimedShopRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildDungeonRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ForbiddenDailyRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildResearchRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? GuildEconomyRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public MineAccountState? Mine {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public TitleAcquisitionProgress? TitleAcquisition {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public TitleState? Titles {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? FriendEnergyRuleVersion { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public RecruitU06Progress? RecruitU06 {get;set;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SeaTrialProgress? SeaTrial { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public SoulCoreProgress? SoulCore {get;set;}
+    // Observed only by this authenticated role's actual world interaction.
+    // Absent historical observations stay unknown until that role connects.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? ObservedWorldInteractionAtMs { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenAccountState? Forbidden {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public SixBoxDependencyProgress? Dependencies{get;set;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HiddenWeaponAccountState? HiddenWeaponState { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? NextSoulToolInstanceId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<ulong,SoulToolInvestment>? SoulToolInvestments { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DivineWingState? DivineWingState { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SoulWeaponState? SoulWeaponState { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DressState? DressState { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HeartMethodProgress? HeartMethods { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ArenaEnrollment? Arena { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MidasProgress? Midas { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SoulBoneRobAccountState? SoulBoneRob { get; set; }
+    public required ulong AccountId { get; set; }
+    public required string Username { get; set; }
+    public required byte[] PasswordSalt { get; set; }
+    public required byte[] PasswordHash { get; set; }
+    public required byte[] ResumeCredential { get; set; }
+    public required byte[] RegistrationId { get; set; }
+    public required string RegistrationRequestHash { get; set; }
+    public byte[]? CreationId { get; set; }
+    public string? CreationRequestHash { get; set; }
+    public byte[]? World { get; set; }
+    public byte[]? PartnerState { get; set; }
+    // Created in the first ordinary-partner transaction; legacy single-protagonist saves retain their exact JSON shape.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? NextHeroInstanceId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? NextEquipmentInstanceId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? NextSoulBoneInstanceId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<ulong, SoulBoneInvestment>? SoulBoneInvestments { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AncientRuinsAccountState? AncientRuins { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<uint, PrivateShopState>? PrivateShops { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BeastDayState? BeastDay { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<ulong, EquipmentInvestment>? EquipmentInvestments { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<ulong,ulong>? EquipmentPaidCursors { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<ulong, TrainingInvestment>? TrainingInvestments { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<ulong, PromotionInvestment>? PromotionInvestments { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? LevelGiftClaimedMask { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SignInProgress? SignInState { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SignInProgress? AdvancedSignInState { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DailyTaskState? DailyTasks { get; set; }
+}
+
+public sealed class OperationRecord
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonTreasureReceipt? DragonTreasureReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TemporaryVipFact? TemporaryVipFact { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SevenDayRebateClaim? SevenDayRebateClaim { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FieldFightTransaction? FieldFightTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FieldFightEvent? FieldFightEvent { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WonderlandCheckpointTransaction? WonderlandCheckpointTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HorseRacingBet? HorseRacingBet { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HorseRacingExtra? HorseRacingExtra { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FunAnswerReceipt? FunAnswerReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GroupDupReceipt? GroupDupReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonLegendReceipt? DragonLegendReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildWarIncomePrefix? GuildWarIncomePrefix {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildBossRewardReceipt? GuildBossRewardReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildBossReceipt? GuildBossReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildWarReceipt? GuildWarReceipt {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildDungeonResetReceipt? GuildDungeonResetReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildDungeonTreasureReceipt? GuildDungeonTreasureReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildDungeonChapterRewardReceipt? GuildDungeonChapterRewardReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildTimedShopReceipt? GuildTimedShopReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildDungeonReceipt? GuildDungeonReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public MineWeeklyReceipt? MineWeeklyReceipt {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public MineReceipt? MineReceipt {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public TitleAcquisitionReceipt? TitleAcquisitionReceipt {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public TitleAcquisitionWin? TitleAcquisitionWin {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public TitleReceipt? TitleReceipt {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public FriendEnergyReceipt? FriendEnergyReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public TitleBadgeReceipt? TitleBadgeReceipt {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public TitleEconomicAudit? TitleEconomy {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public TitleCombatContext? TitleContext {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public RecruitU06Receipt? RecruitU06Receipt {get;set;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SeaTrialReceipt? SeaTrialReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DailyDungeonReceipt? DailyDungeonReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PeakRoadReceipt? PeakRoadReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public PartnerRecoveryReceipt? PartnerRecovery {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public PartnerInvestmentProof? PartnerInvestment {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public SoulCoreReceipt? SoulCoreReceipt {get;set;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenSweepPlan? ForbiddenSweepPlan { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenSweepStep? ForbiddenSweepStep { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenPrivilegeSweepAudit? PrivilegeSweepAudit { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenPatrolEventReceipt? ForbiddenPatrolEvent { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenFriendReceipt? ForbiddenFriendReceipt {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? ForbiddenRuleVersion {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? ForbiddenSourceSha256 {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenReceipt? ForbiddenReceipt {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? DependencyRuleVersion{get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? DependencySourceSha256{get;set;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HiddenWeaponRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HiddenWeaponSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HiddenWeaponBattleSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HiddenWeaponPolicySha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArenaRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArenaSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ArenaReceipt? ArenaReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MidasRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MidasSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MidasDrawAudit? MidasDraw { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MemoryRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MemorySourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DivinityRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DivinitySourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SoulBoneRobRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SoulBoneRobSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EliteRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EliteSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SoulBoneRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SoulBoneSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PrivateShopRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PrivateShopSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PrivateShopAudit? PrivateShopAudit { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BeastRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BeastSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BeastDiscoveryReceipt? BeastDiscovery { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EquipmentRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EquipmentSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DropRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DropSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public byte[]? DropAudit { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NormalShopRuleVersion { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TemporaryVipSupplyPurchase? TemporaryVipSupplyPurchase { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PermanentDressSupplyPurchase? PermanentDressSupplyPurchase { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TimedDressSupplyPurchase? TimedDressSupplyPurchase { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LuckyDrawSupplyPurchase? LuckyDrawSupplyPurchase { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FestivalSendSupplyPurchase? FestivalSendSupplyPurchase { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FestivalSendUseReceipt? FestivalSendUseReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FestivalCandyUseReceipt? FestivalCandyUseReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LuckyDrawTransaction? LuckyDrawTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LuckyDrawBoxUseReceipt? LuckyDrawBoxUseReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LuckyDrawStageDropAudit? LuckyDrawStageDrop { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NormalShopSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TaskRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TaskSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecruitRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RecruitSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SignInRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SignInSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SignInAdvancedClaim? SignInAdvancedClaim { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PremiumRouletteDraw? PremiumRouletteDraw { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WeekendRouletteDraw? WeekendRouletteDraw { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WeekendDiamondRouletteDraw? WeekendDiamondRouletteDraw { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelGiftExchangePurchase? LevelGiftExchangePurchase { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LevelGiftDiamondPurchase? LevelGiftDiamondPurchase { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SausageFeastClaim? SausageFeastClaim { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FestivalExchangeTransaction? FestivalExchangeTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FestivalSpecialRewardAudit? FestivalDrop { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NightMarketTransaction? NightMarketTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NightMarketBuffTransaction? NightMarketBuffTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MonthCardTransaction? MonthCardTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PrivilegeInvestmentTransaction? PrivilegeInvestmentTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NightMarketVoucherTransaction? NightMarketVoucherTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OpeningFundTransaction? OpeningFundTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SourceMineTransaction? SourceMineTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SourceMineEvent? SourceMineEvent { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClaimCenterTransaction? ClaimCenterTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ZeroPurchaseTransaction? ZeroPurchaseTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ZeroPurchaseEvent? ZeroPurchaseEvent { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ZeroPurchaseMailClaim? ZeroPurchaseMailClaim { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MailRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MailSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MapBoxRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MapBoxSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ShopRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ShopSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LevelGiftRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LevelGiftSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InventoryRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InventorySourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RandomBoxDrawAudit? RandomBoxDraw { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ResourceRuleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ResourceSourceSha256 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReceiptFormat { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DivineWingBattleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SoulWeaponBattleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DressBattleVersion { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AncientRuinsReceipt? AncientRuinsReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChatReceipt? ChatReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public UserBarrageReceipt? UserBarrageReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GuildReceipt? GuildReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildEconomyReceipt? GuildEconomyReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildResearchReceipt? GuildResearchReceipt { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildResearchEffectContext? GuildResearchContext { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GuildResearchIncomeAudit? GuildResearchIncome { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GodKingReceipt? GodKingReceipt { get; set; }
+    public required string RequestSha256 { get; set; }
+    public required byte[] Response { get; set; }
+    public required long CommittedAtMs { get; set; }
+}
+
+public sealed class LocalStore
+{
+    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    private readonly object _gate = new();
+    private readonly CloneByteArrayConverter _cloneConverter = new();
+    private readonly JsonSerializerOptions _cloneJson;
+    private bool _mutationOrCaptureActive;
+    private readonly string _path;
+    private SaveData _data;
+    private DateTimeOffset? _timedDressAcceptedAt;
+    private DateTimeOffset? _timedDressBoundaryAt;
+    private DateTimeOffset? _timedDressPreparedAt;
+    private DateTimeOffset? _timedDressCaptureAt;
+    internal DateTimeOffset TimedDressPublicationTime() => _mutationOrCaptureActive && _timedDressCaptureAt is { } at ? at : throw new InvalidOperationException("Timed dress capture time requires its active publication.");
+    private DateTimeOffset? _lastTimedDressBusinessAt;
+    internal DateTimeOffset TimedDressMutationTime() => _mutationOrCaptureActive && _timedDressAcceptedAt is { } at ? at : throw new InvalidOperationException("Timed dress accepted time requires its active store transaction.");
+    private DateTimeOffset TimedDressBusinessTime()
+    {
+        var at = (_timedDressClock ?? throw new InvalidOperationException("Timed dress business requires explicitly bound clock.")).GetUtcNow();
+        if (_data.Accounts.Any(x => x.DressState?.Timed is not null))
+        {
+            if (_lastTimedDressBusinessAt is { } previous && at < previous) throw new InvalidDataException("Timed dress business observation clock moved backwards.");
+            _lastTimedDressBusinessAt = at;
+        }
+        return at;
+    }
+    private TimeProvider? _timedDressClock;
+    private Action<SaveData, DateTimeOffset>? _timedDressSettlement;
+    internal bool BindTimedDressClock(TimeProvider clock, Action<SaveData, DateTimeOffset> settlement)
+    {
+        lock (_gate)
+        {
+            if (_timedDressClock is not null && !ReferenceEquals(_timedDressClock, clock)) throw new InvalidOperationException("Conflicting timed dress business clock.");
+            _timedDressClock = clock; _timedDressSettlement = settlement; return true;
+        }
+    }
+    internal void SettleTimedDressBeforeBusiness()
+    {
+        lock (_gate)
+        {
+            if (_timedDressClock is null)
+            {
+                if (_data.Accounts.Any(x => x.DressState?.Timed is not null)) throw new InvalidOperationException("Timed dress business requires explicit bound clock.");
+                return;
+            }
+            if (_mutationOrCaptureActive) throw new InvalidOperationException("Timed dress preparation cannot reenter mutation.");
+            var at = TimedDressBusinessTime();
+            DressService.ValidateTimedTime(_data, at);
+            if (DressService.HasTimedDue(_data, at))
+            {
+                _timedDressBoundaryAt = at;
+                try { CommitCore(_ => true); }
+                finally { _timedDressBoundaryAt = null; }
+            }
+            _timedDressPreparedAt = at;
+        }
+    }
+    private TimeProvider? _temporaryVipClock;
+    private DateTimeOffset? _temporaryVipAcceptedAt;
+
+    internal DateTimeOffset TemporaryVipMutationTime()
+    {
+        lock (_gate)
+        {
+            if (!_mutationOrCaptureActive || _temporaryVipAcceptedAt is not { } accepted)
+                throw new InvalidOperationException("Temporary-VIP accepted time is available only inside its active store mutation.");
+            return accepted;
+        }
+    }
+
+    internal void BindTemporaryVipClock(TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        lock (_gate)
+        {
+            if (_temporaryVipClock is not null && !ReferenceEquals(_temporaryVipClock, clock))
+                throw new InvalidOperationException("A store cannot bind conflicting temporary-VIP business clocks.");
+            _temporaryVipClock = clock;
+        }
+    }
+    private DateTimeOffset TemporaryVipBusinessTime() => (_temporaryVipClock ?? throw new InvalidOperationException("Activated temporary-VIP business access requires an explicitly bound TimeProvider.")).GetUtcNow();
+    internal void SettleTemporaryVipBeforeBusiness()
+    {
+        lock (_gate)
+        {
+            if (_data.TemporaryVipActivation is null) return;
+            if (_mutationOrCaptureActive) throw new InvalidOperationException("Temporary-VIP business preparation cannot reenter an active mutation/capture.");
+            ValidateAuthorityOnDisk();
+            var now = TemporaryVipBusinessTime();
+            TemporaryVipService.ValidateBusinessTime(_data, now);
+            if (TemporaryVipService.HasDue(_data, now)) CommitCore(_ => true);
+        }
+    }
+
+    private LocalStore(string path, SaveData data)
+    {
+        _path = Path.GetFullPath(path);
+        _data = data;
+        _cloneJson = new JsonSerializerOptions(Json);
+        _cloneJson.Converters.Insert(0, _cloneConverter);
+    }
+
+    public static LocalStore Create(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        var data = new SaveData
+        {
+            SchemaVersion = 1,
+            Forbidden=ForbiddenService.NewWorld(),
+            DependencyRuleVersion=SixBoxDependencyCatalog.Version,
+            MidasRuleVersion = MidasCatalog.Version,
+            Arena = ArenaService.NewWorld(),
+            Beasts = BeastService.NewWorld(),
+            WorldBosses = WorldBossService.NewWorld(0, new string('0',64)),
+            SoulBoneRob = SoulBoneRobService.NewWorld(),
+            ResourceRulesVersion = BanxiaResourceCatalog.Version,
+            RecoveryRulesVersion = ResourceRecovery.Version,
+            NextAccountId = 1,
+            TicketSigningKey = RandomNumberGenerator.GetBytes(32),
+            Accounts = [],
+            Operations = []
+        };
+        if(File.Exists(fullPath))throw new IOException("The save already exists; initialization cannot replace it.");
+        var authority=FormationReceiptPolicy.NewAuthority(data,[]);
+        data.FormationReceiptRulesVersion=FormationReceiptPolicy.Version;
+        data.FormationReceiptAudit=FormationReceiptPolicy.Audit(data,authority,null,0,[],null);
+        data.FormationReceiptAuthority=authority;
+        FormationReceiptPolicy.ActivatePartnerRecovery(data,new(PartnerRecoveryService.Version,"NewStore",0,null,null,null));
+        FormationReceiptPolicy.ActivateRecruitU06(data,new(RecruitU06Catalog.Version,"NewStore",0,null,null,null));
+        FormationReceiptPolicy.WriteAuthority(fullPath,authority);
+        var complete=false;
+        try
+        {
+            WriteSnapshot(fullPath, data, create: true);complete=true;
+            return new LocalStore(fullPath, data);
+        }
+        finally
+        {
+            if(!complete)File.Delete(fullPath+FormationReceiptPolicy.AuthoritySuffix);
+        }
+    }
+
+    public static LocalStore Open(string path)
+    {
+        return new LocalStore(path, ValidateSnapshot(File.ReadAllBytes(path),FormationReceiptPolicy.LoadAuthority(path),true));
+    }
+
+    public static SaveData ValidateSnapshot(byte[] snapshot)=>ValidateSnapshot(snapshot,null,false);
+    public SaveData ValidateOwnedSnapshot(byte[] snapshot)=>ValidateSnapshot(snapshot,_data.FormationReceiptAuthority,true);
+    internal static SaveData ValidateSnapshot(byte[] snapshot,FormationReceiptAuthority? authority,bool requireAuthority)
+    {
+        var data = JsonSerializer.Deserialize<SaveData>(snapshot, Json)
+            ?? throw new InvalidDataException("Save file contains null instead of a snapshot.");
+        if (data.SchemaVersion != 1 || data.NextAccountId == 0 || data.TicketSigningKey is not { Length: 32 } ||
+            data.Accounts is null || data.Operations is null ||
+            data.Accounts.Any(account => account is null) || data.Operations.Values.Any(operation => operation is null))
+            throw new InvalidDataException("Save header, schema version or account collections are invalid.");
+        data.FormationReceiptAuthority=authority;
+        var ids = new HashSet<ulong>();
+        var usernames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var account in data.Accounts)
+        {
+            if (account.ObservedWorldInteractionAtMs is { } observed &&
+                (account.World is null || observed == 0 || observed > long.MaxValue))
+                throw new InvalidDataException("Observed authenticated world interaction requires an actual role and a positive timestamp; unknown history must remain absent.");
+            if (account.AccountId == 0 || account.AccountId >= data.NextAccountId ||
+                !ids.Add(account.AccountId) || string.IsNullOrWhiteSpace(account.Username) || !usernames.Add(account.Username) ||
+                account.PasswordSalt is not { Length: 16 } || account.PasswordHash is not { Length: 32 } ||
+                account.ResumeCredential is not { Length: 32 } || account.RegistrationId is not { Length: 16 } ||
+                !IsHex(account.RegistrationRequestHash, 64))
+                throw new InvalidDataException($"Saved account {account.AccountId} has invalid identity or credential data.");
+            if ((account.World is null) != (account.PartnerState is null) ||
+                (account.World is null) != (account.CreationId is null) ||
+                (account.World is null) != (account.CreationRequestHash is null))
+                throw new InvalidDataException($"Saved account {account.AccountId} has an incomplete role transaction.");
+            if (account.World is null && account.LevelGiftClaimedMask is not null)
+                throw new InvalidDataException($"Saved account {account.AccountId} has level-gift state without a role.");
+            if (account.World is null && account.SignInState is not null)
+                throw new InvalidDataException($"Saved account {account.AccountId} has sign-in state without a role.");
+            if (account.World is null && (account.EquipmentInvestments is not null || account.EquipmentPaidCursors is not null))
+                throw new InvalidDataException($"Saved account {account.AccountId} has equipment investments without a role.");
+            if (account.World is null && (account.NextSoulBoneInstanceId is not null || account.SoulBoneInvestments is not null || account.PrivateShops is not null))
+                throw new InvalidDataException($"Saved account {account.AccountId} has soul-bone or private-shop state without a role.");
+            PrivateShopService.ValidateShape(account.PrivateShops);
+            if (account.World is null && (account.TrainingInvestments is not null || account.PromotionInvestments is not null))
+                throw new InvalidDataException($"Saved account {account.AccountId} has partner investments without a role.");
+            SignInService.ValidateProgress(account.SignInState);
+            if (account.DailyTasks is not null)
+            {
+                if (account.World is null) throw new InvalidDataException($"Saved account {account.AccountId} has daily-task state without a role.");
+                DailyTaskService.ValidateState(account.DailyTasks);
+            }
+            if (account.World is not null)
+            {
+                if (account.LevelGiftClaimedMask is > 511)
+                    throw new InvalidDataException($"Saved account {account.AccountId} has an invalid nine-tier level-gift mask.");
+                if (account.CreationId is not { Length: 16 } || !IsHex(account.CreationRequestHash!, 64))
+                    throw new InvalidDataException($"Saved account {account.AccountId} has an invalid role creation record.");
+                ValidateWorld(account, data.RecoveryRulesVersion == ResourceRecovery.Version);
+            }
+        }
+        // Domain audits consume parsed role state; validate that input before
+        // following any protected cultivation history or derived projection.
+        FormationReceiptPolicy.Validate(data);
+        if (requireAuthority) AdminNoticeService.ValidateState(data);
+        else AdminNoticeService.ValidateShape(data);
+        if(requireAuthority)FormationReceiptPolicy.RequireOpenAuthority(data);
+        foreach (var account in data.Accounts.Where(account => account.World is not null))
+        {
+            SoulSpiritService.ValidateState(data, account.AccountId, EnterWorldResponse.Parser.ParseFrom(account.World));
+            PartnerStarService.ValidateState(data,account.AccountId,EnterWorldResponse.Parser.ParseFrom(account.World));
+            PartnerDevelopmentService.ValidateFengshenResetState(data,account.AccountId,EnterWorldResponse.Parser.ParseFrom(account.World));
+        }
+        ResourceMigration.ValidateMetadata(data);
+        SixBoxDependencyService.ValidateShape(data);
+        MidasService.ValidateShape(data);
+        ArenaService.ValidateShape(data);
+        ArenaService.ValidateRulerShape(data);
+        GuildService.ValidateState(data);
+        GuildBossRewardService.ValidateState(data);
+        GuildBossService.ValidateState(data);
+        GuildWarService.ValidateState(data);
+        GroupDupService.ValidateState(data);
+        GroupDupWeekMailService.ValidateState(data);
+        HorseRacingMigration.Validate(data);
+        HorseRacingPhase2Migration.Validate(data);
+        FunAnswerMigration.Validate(data);
+        GroupDupTitleService.ValidateState(data);
+        DragonLegendService.ValidateState(data);
+        DragonLegendWeekMailService.ValidateState(data);
+        GuildDungeonResetService.ValidateState(data);
+        GuildDungeonService.ValidateState(data);
+        GuildTimedShopService.ValidateState(data);
+        GuildDungeonChapterRewardService.ValidateState(data);
+        GuildDungeonTreasureService.ValidateState(data);
+        GuildService.ValidateEconomyState(data);
+        GuildResearchService.ValidateState(data);
+        ChatService.ValidateState(data);
+        UserBarrageService.ValidateState(data);
+        ArenaService.ValidateGodKingState(data);
+        AncientRuinsService.ValidateShape(data);
+        DragonTreasureService.ValidateShape(data);
+        BeastService.ValidateShape(data);
+        WorldBossService.ValidateShape(data);
+        WorldBossGuildService.Validate(data);
+        ForbiddenService.ValidateShape(data);
+        ForbiddenDailyMigration.Validate(data);
+        SignInAdvancedMigration.ValidateState(data);
+        PremiumRouletteMigration.ValidateState(data);
+        WeekendRouletteMigration.ValidateState(data);
+        WeekendDiamondRouletteMigration.ValidateState(data);
+        LevelGiftExchangeMigration.ValidateState(data);
+        LevelGiftDiamondMigration.ValidateState(data);
+        FieldFightService.ValidateState(data);
+        WonderlandCheckpointService.ValidateState(data);
+        SevenDayRebateService.ValidateCoverage(data);
+        FriendEnergyMigration.Validate(data);
+        SoulBoneRobService.ValidateShape(data);
+        SeaTrialService.ValidateShape(data);
+        DailyDungeonMigration.Validate(data);
+        PeakRoadMigration.Validate(data);
+        BeastMigration.ValidateMetadata(data);
+        foreach (var (key, operation) in data.Operations)
+        {
+            var parts = key.Split('/');
+            if (parts.Length != 3 || !ulong.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var owner) ||
+                !ids.Contains(owner) || !(ushort.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var command) && command != 0 ||
+                    parts[1].StartsWith("admin.", StringComparison.Ordinal) && parts[1].Length > 6 || parts[1] == ForbiddenService.PatrolSystemNamespace || parts[1] == ForbiddenService.SweepStepNamespace || parts[1] == MineService.WeeklyNamespace || parts[1] == ArenaService.RulerEventNamespace || parts[1] == ArenaService.GodKingEventNamespace || parts[1] == ArenaService.PeakRoadEventNamespace || parts[1] == ZeroPurchaseService.EventNamespace || parts[1] == SourceMineService.EventNamespace || parts[1] == FieldFightService.EventNamespace || parts[1] == TemporaryVipService.EventNamespace) ||
+                !IsHex(parts[2], 32) || operation is null || !IsHex(operation.RequestSha256, 64) ||
+                operation.Response is not { Length: > 0 } || operation.CommittedAtMs < 0)
+                throw new InvalidDataException("Saved operation ledger contains an invalid owner, operation ID or receipt header.");
+            if ((parts[1] == TemporaryVipService.EventNamespace) != (operation.ReceiptFormat == TemporaryVipService.EventFormat))
+                throw new InvalidDataException("Temporary-VIP namespace and protected system format disagree.");
+            if (TemporaryVipService.IsReceipt(operation))
+            {
+                TemporaryVipService.ValidateOperation(operation, key, command);
+                continue;
+            }
+            if ((parts[1] == FieldFightService.EventNamespace) != (operation.ReceiptFormat == FieldFightService.EventFormat))
+                throw new InvalidDataException("Field-fight namespace and exact terminal format disagree.");
+            if (FieldFightService.IsReceipt(operation))
+            {
+                FieldFightService.ValidateOperation(operation, key, command);
+                continue;
+            }
+            if (WonderlandCheckpointService.IsReceipt(operation))
+            {
+                WonderlandCheckpointService.ValidateOperation(operation, key, command);
+                continue;
+            }
+            if (command == 155 || SevenDayRebateService.IsReceipt(operation))
+            {
+                SevenDayRebateService.ValidateOperation(operation, key, command);
+                continue;
+            }
+            SourceMineService.ValidateOperation(operation, key, command);
+            ClaimCenterService.ValidateOperation(operation, key, command);
+            if (command == 257 && !ClaimCenterService.IsReceipt(operation))
+                throw new InvalidDataException("Claim-center257 requires its exact protected source receipt.");
+            ZeroPurchaseService.ValidateOperation(operation, key, command);
+            OpeningFundService.ValidateOperation(operation, key, command);
+            if ((parts[1] == ArenaService.PeakRoadEventNamespace) != ArenaService.IsPeakRoadEvent(operation))
+                throw new InvalidDataException("PeakRoad system namespace and protected event format disagree.");
+            if (ArenaService.IsPeakRoadReceipt(operation)) { ArenaService.ValidatePeakRoadOperation(key, operation, command); continue; }
+            if ((command == 221) != GroupDupService.IsReceipt(operation))
+                throw new InvalidDataException("GroupDup operation and protected command 221 disagree.");
+            if ((command == 203) != DragonLegendService.IsReceipt(operation))
+                throw new InvalidDataException("Dragon Legend operation and protected command 203 disagree.");
+            if (command is 203 or 221) continue;
+            if ((parts[1] == ForbiddenService.PatrolSystemNamespace) != (operation.ForbiddenPatrolEvent is not null) ||
+                operation.ForbiddenPatrolEvent is { } patrolEvent && key != ForbiddenService.PatrolEventOperationKey(patrolEvent.Identity))
+                throw new InvalidDataException("Patrol system event namespace or deterministic account/job/event/source identity is invalid.");
+            if ((parts[1] == ForbiddenService.SweepStepNamespace) != (operation.ForbiddenSweepStep is not null) ||
+                operation.ForbiddenSweepStep is { } sweepStep && key != ForbiddenService.SweepStepKey(owner, sweepStep))
+                throw new InvalidDataException("Request-driven forbidden sweep step has another exact parent/run/source/step namespace or key.");
+            if ((parts[1] == MineService.WeeklyNamespace) != (operation.MineWeeklyReceipt is not null)) throw new InvalidDataException("Mine weekly namespace and receipt disagree.");
+            if(operation.MineWeeklyReceipt is not null) { MineService.ValidateWeeklyReceipt(key,operation);continue; }
+            if ((parts[1] == ArenaService.RulerEventNamespace) != (operation.ReceiptFormat == ArenaService.RulerEventFormat)) throw new InvalidDataException("Ruler system namespace and protected event format disagree.");
+            if (ArenaService.IsRulerReceipt(operation)) { ArenaService.ValidateRulerOperation(key,operation); continue; }
+            if (command == 64) throw new InvalidDataException("Ruler battle has no complete protected source receipt.");
+            if ((parts[1] == ArenaService.GodKingEventNamespace) != (operation.ReceiptFormat == ArenaService.GodKingEventFormat)) throw new InvalidDataException("God-king system namespace and protected event format disagree.");
+            if (operation.GodKingReceipt is not null || operation.ReceiptFormat is ArenaService.GodKingReceiptFormat or ArenaService.GodKingEventFormat)
+            { ArenaService.ValidateGodKingOperation(key, operation); continue; }
+            if (command is 208 or 209 or 210) throw new InvalidDataException("God-king mutation has no complete protected source receipt.");
+            GuildBossRewardService.ValidateOperationSource(operation,command);
+            if(GuildBossRewardService.IsReceipt(operation))
+            { GuildBossRewardService.ValidateCommitted(data,key,operation);continue; }
+            GuildWarService.ValidateOperationSource(operation,command);
+            if(GuildWarService.IsReceipt(operation))
+            { GuildWarService.ValidateCommitted(data,key,operation);continue; }
+            GuildBossService.ValidateOperationSource(operation,command);
+            if(GuildBossService.IsReceipt(operation))
+            { GuildBossService.ValidateCommitted(data,key,operation);continue; }
+            GuildDungeonResetService.ValidateOperationSource(operation,command);
+            if(GuildDungeonResetService.IsReceipt(operation))
+            { GuildDungeonResetService.ValidateCommitted(data,key,operation);continue; }
+            GuildDungeonTreasureService.ValidateOperationSource(operation,command);
+            if(GuildDungeonTreasureService.IsReceipt(operation))
+            { GuildDungeonTreasureService.ValidateCommitted(data,key,operation);continue; }
+            GuildDungeonChapterRewardService.ValidateOperationSource(operation,command);
+            if(GuildDungeonChapterRewardService.IsReceipt(operation))
+            { GuildDungeonChapterRewardService.ValidateCommitted(data,key,operation);continue; }
+            GuildTimedShopService.ValidateOperationSource(operation,command);
+            if(GuildTimedShopService.IsReceipt(operation))
+            { GuildTimedShopService.ValidateCommitted(data,key,operation);continue; }
+            if (GuildDungeonService.IsReceipt(operation))
+            { GuildDungeonService.ValidateCommitted(data,key,operation); continue; }
+            if(command==235) throw new InvalidDataException("Guild dungeon235 has no complete protected source receipt.");
+            GuildService.ValidateOperationSource(operation, command);
+            GuildService.ValidateEconomyOperationSource(operation, command);
+            GuildResearchService.ValidateOperationSource(operation, command);
+            if (GuildResearchService.IsReceipt(operation))
+            { GuildResearchService.ValidateCommitted(data, key, operation); continue; }
+            if (GuildService.IsEconomyReceipt(operation))
+            { GuildService.ValidateEconomyCommitted(data, key, operation); continue; }
+            if (GuildService.IsReceipt(operation))
+            { GuildService.ValidateCommitted(data, key, operation); continue; }
+            ChatService.ValidateOperationSource(operation, command);
+            UserBarrageService.ValidateOperationSource(operation, command);
+            if (SeaTrialService.IsReceipt(operation))
+            {
+                SeaTrialService.ValidateOperationSource(operation,key,command);
+                continue;
+            }
+            if (DailyDungeonService.IsReceipt(operation))
+            {
+                DailyDungeonService.ValidateOperationSource(key, operation, command);
+                continue;
+            }
+            ResourceMigration.ValidateOperationResources(operation);
+            ArenaService.ValidateOperationSource(operation, command);
+            AncientRuinsService.ValidateOperationSource(operation);
+            if ((command == 271) != (operation.AncientRuinsReceipt is not null))
+                throw new InvalidDataException("Ancient-ruins canonical receipt must belong only to command271.");
+            DragonTreasureService.ValidateOperationSource(operation);
+            if ((command == 195) != (operation.DragonTreasureReceipt is not null))
+                throw new InvalidDataException("Dragon-treasure canonical receipt must belong only to command195.");
+            ForbiddenService.ValidateOperationSource(operation, command);
+            MidasCatalog.ValidateOperation(operation,command);
+            HiddenWeaponService.ValidateOperationSource(operation,command);
+            InventoryService.ValidateOperationSource(operation,command,key);
+            if (command == (ushort)DLHH.Protocol.Boot.V1.CommandId.AdvanceRandomItemBox &&
+                ((operation.InventoryRuleVersion is not (RandomBoxCatalog.Version or SoulBoneFragmentBoxCatalog.Version or
+                    HistoricalInventoryBoxCatalog.AwakeningVersion or HistoricalInventoryBoxCatalog.SupplyVersion or HistoricalRewardBoxCatalog.CurrencyVersion or
+                    HistoricalRewardBoxCatalog.PartnerVersion) && !RemainingInventoryCatalog.IsVersion(operation.InventoryRuleVersion)) || operation.RandomBoxDraw is null))
+                throw new InvalidDataException("A native random-box receipt is missing its published source and sampling evidence.");
+            if (operation.InventoryRuleVersion == SoulBoneFragmentBoxCatalog.Version && command is not (55 or 56))
+                throw new InvalidDataException("Soul-bone fragment-box provenance is attached to another command.");
+            if (operation.RandomBoxDraw is not null && command != (ushort)DLHH.Protocol.Boot.V1.CommandId.AdvanceRandomItemBox)
+                throw new InvalidDataException("Random-box sampling evidence is attached to a different command.");
+            DungeonCatalog.ValidateMapBoxOperationSource(operation);
+            EliteDungeonCatalog.ValidateOperationSource(operation, command);
+            MemoryDungeonCatalog.ValidateOperationSource(operation, command);
+            BanxiaShopCatalog.ValidateOperationSource(operation.ShopRuleVersion, operation.ShopSourceSha256);
+            NormalShopCatalog.ValidateOperationSource(operation.NormalShopRuleVersion, operation.NormalShopSourceSha256);
+            TemporaryVipSupplyCatalog.ValidateOperation(operation, key, command);
+            PermanentDressSupplyCatalog.ValidateOperation(operation, key, command);
+            TimedDressSupplyCatalog.ValidateOperation(operation, key, command);
+            LuckyDrawSupplyCatalog.ValidateOperation(operation, key, command);
+            FestivalSendSupplyCatalog.ValidateOperation(operation, key, command);
+            FestivalPlayerSendService.ValidateSendOperation(operation, key, command);
+            FestivalPlayerSendService.ValidateCandyOperation(operation, key, command);
+            NormalDropCatalog.ValidateOperationSource(operation);
+            LevelGiftCatalog.ValidateOperationSource(operation);
+            RecruitCatalog.ValidateOperationSource(operation.RecruitRuleVersion, operation.RecruitSourceSha256);
+            SignInCatalog.ValidateOperationSource(operation);
+            SignInAdvancedMigration.ValidateOperation(operation, key, command);
+            PremiumRouletteService.ValidateOperation(operation, key, command);
+            PremiumRouletteService.ValidateWeekendOperation(operation, key, command);
+            PremiumRouletteService.ValidateWeekendDiamondOperation(operation, key, command);
+            LevelGiftService.ValidateExchangeOperation(operation, key, command);
+            LevelGiftService.ValidateDiamondOperation(operation, key, command);
+            SausageFeastService.ValidateOperation(operation, key, command);
+            FestivalActivityService.ValidateOperation(operation, key, command);
+            FestivalActivityService.ValidateDungeonDropOperation(operation, key, command);
+            NightMarketService.ValidateOperation(operation, key, command);
+            NightMarketBuffService.ValidateOperation(operation, key, command);
+            MonthCardService.ValidateOperation(operation, key, command);
+            PrivilegeInvestmentService.ValidateOperation(operation, key, command);
+            NightMarketVoucherService.ValidateOperation(operation, key, command);
+            HorseRacingService.ValidateOperation(operation, key, owner, command);
+            HorseRacingService.ValidateExtraOperation(operation, key, owner, command);
+            FunAnswerService.ValidateOperation(operation, key, owner, command);
+            MailService.ValidateOperationSource(operation);
+            TaskCatalog.ValidateOperationSource(operation, command);
+            EquipmentService.ValidateOperationSource(operation);
+            SoulBoneService.ValidateOperationSource(operation);
+            SoulBoneRobService.ValidateOperationSource(operation);
+            DivinityService.ValidateOperationSource(operation, command);
+            DungeonService.ValidateCoreOperation(operation,command);
+            TitleEffects.ValidateEconomicOperation(key,operation,command);
+            GuildResearchEffects.ValidateEconomicOperation(key,operation,command);
+            SoulToolService.ValidateOperationSource(operation,command);
+            DivineWingService.ValidateOperationSource(operation,command);
+            SoulWeaponService.ValidateOperationSource(operation,command);
+            DressService.ValidateOperationSource(operation,command);
+            PrivateShopService.ValidateOperationSource(operation);
+            BeastService.ValidateOperationSource(operation);
+            BeastDiscoveryEvidence.Validate(operation, command);
+            DungeonService.ValidatePrivilegeSweepOperation(operation, command, key);
+            if (operation.InventoryRuleVersion == BeastCatalog.Version && command != 53)
+                throw new InvalidDataException("Beast-token inventory provenance is attached to another command.");
+            if (command == 53 && DLHH.Protocol.ItemUse.V1.ItemUseMutation.Parser.ParseFrom(operation.Response).Rewards.Any(row => row.RewardType == 9) &&
+                operation.InventoryRuleVersion != BeastCatalog.Version)
+                throw new InvalidDataException("A beast-token use receipt lost its source policy.");
+            if (command == 259 && operation.ReceiptFormat!=ZeroPurchaseService.Version && operation.ReceiptFormat!=WorldBossService.ReceiptFormat && operation.BeastRuleVersion != BeastCatalog.Version && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version && operation.ReceiptFormat!=SourceSalesService.Version&&operation.ReceiptFormat!=TitleAcquisitionService.ReceiptFormat&&operation.ReceiptFormat!=PartnerStarService.Version&&operation.ReceiptFormat!=FunAnswerRules.Version&&operation.ReceiptFormat!=LuckyDrawCatalog.Version)
+                throw new InvalidDataException("A beast mutation lacks its published source and policy receipt.");
+            if(operation.DependencyRuleVersion is not null && command is not(158 or 259) || operation.DependencySourceSha256 is not null && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version)
+                throw new InvalidDataException("Dependency provenance is attached to another command or lacks its exact version.");
+            if (operation.BeastRuleVersion is not null && command != 259)
+                throw new InvalidDataException("Beast action provenance is attached to another command.");
+            if (command is >= 41 and <= 46 or 52 && operation.SoulBoneRuleVersion != SoulBoneCatalog.Version)
+                throw new InvalidDataException("A committed soul-bone operation lacks its source and policy receipt.");
+            if (command is >= 48 and <= 50 && operation.SoulBoneRobRuleVersion != SoulBoneRobCatalog.Version)
+                throw new InvalidDataException("A committed soul-bone robbery operation lacks its source and policy receipt.");
+            if (operation.SoulBoneRobRuleVersion is not null && command is not (>= 48 and <= 50))
+                throw new InvalidDataException("Soul-bone robbery provenance is attached to another command.");
+            if (operation.SoulBoneRuleVersion is not null && command is not (>= 41 and <= 46 or 52))
+                throw new InvalidDataException("Soul-bone source provenance is attached to another command.");
+            if (command is 199 or 200 && (operation.PrivateShopRuleVersion is null || operation.PrivateShopAudit is null))
+                throw new InvalidDataException("A private-shop mutation lacks its published source and policy receipt.");
+            if ((operation.PrivateShopRuleVersion is not null || operation.PrivateShopAudit is not null) && command is not (199 or 200))
+                throw new InvalidDataException("Private-shop provenance is attached to another command.");
+            if (command is 199 or 200)
+                PrivateShopService.ValidateCommitted(operation, ByteString.CopyFrom(Convert.FromHexString(parts[2])), command);
+            if (operation.EquipmentRuleVersion == EquipmentCatalog.RecoveryVersion && command is not (37 or 119))
+                throw new InvalidDataException("Equipment recovery provenance is attached to a different command.");
+            if (operation.EquipmentRuleVersion == EquipmentRefinementSource.Version && command != 120)
+                throw new InvalidDataException("Extended refinement-material provenance is attached to a different command.");
+            if(operation.EquipmentRuleVersion==EquipmentCatalog.LateVersion && command is not (37 or 39 or 119))
+                throw new InvalidDataException("Late-equipment provenance is attached to a different command.");
+            if (operation.ReceiptFormat is not null)
+            {
+                var operationId = ByteString.CopyFrom(Convert.FromHexString(parts[2]));
+                switch (operation.ReceiptFormat)
+                {
+                    case SignInAdvancedMigration.QualifierFormat when command == 237:
+                    case SignInAdvancedMigration.ClaimFormat when command == 179:
+                    case PremiumRouletteService.Version when command == 179:
+                    case PremiumRouletteService.WeekendVersion when command == 179:
+                    case PremiumRouletteService.WeekendDiamondVersion when command == 179:
+                    case LevelGiftService.ExchangeReceiptFormat when command == 179:
+                    case LevelGiftService.DiamondReceiptFormat when command == 179:
+                    case SausageFeastService.Version when command == 179:
+                    case FestivalActivityCatalog.Version when command == 158:
+                    case NightMarketService.Version when command == 179:
+                    case NightMarketBuffService.Version when command == 179:
+                    case MonthCardService.Version when command is 53 or 152:
+                    case PrivilegeInvestmentService.Version when command == 179:
+                    case NightMarketVoucherService.Version when command == 179:
+                    case OpeningFundService.Version when command is 245 or 246 or 247:
+                    case SourceMineService.Version when command == 179:
+                    case SourceMineService.EventFormat when command == 0:
+                    case ClaimCenterService.FieldFightVersion when command == 257:
+                    case ClaimCenterService.Version when command == 257:
+                    case ZeroPurchaseService.Version when command == 259:
+                    case ZeroPurchaseService.EventFormat when command == 0:
+                    case ZeroPurchaseService.ClaimFormat when command is 123 or 157:
+                        break;
+                    case TimedDressSupplyCatalog.Version when command == 68:
+                    case PermanentDressSupplyCatalog.Version when command == 68:
+                    case TemporaryVipSupplyCatalog.Version when command == 68:
+                    case LuckyDrawSupplyCatalog.Version when command == 68:
+                    case LuckyDrawCatalog.Version when command == 259:
+                    case LuckyDrawService.BoxUseReceiptFormat when command == 53:
+                    case FestivalSendSupplyCatalog.Version when command == 68:
+                    case FestivalPlayerSendService.Version when command == 53:
+                    case FestivalPlayerSendService.CandyUseReceiptFormat when command == 53:
+                        break;
+                    case UserBarrageService.Version when command == 135:
+                        UserBarrageService.ValidateCommitted(data, key, operation);
+                        break;
+                    case ChatService.Version when command == 133:
+                    case ChatService.GuildVersion when command == 133:
+                    case ChatService.TeamVersion when command == 133:
+                        ChatService.ValidateCommitted(data, key, operation);
+                        break;
+                    case DivineWingService.Version when command is >=86 and <=96 and not 94:
+                        DivineWingService.ValidateCommitted(data,operation,operationId,owner,command);
+                        break;
+                    case SoulWeaponService.Version when command is >=97 and <=108 and not 107 or 188:
+                        SoulWeaponService.ValidateCommitted(data,operation,operationId,owner,command);
+                        break;
+                    case DressService.TimedEventFormat when command == 148:
+                    case DressService.TimedUseFormat when command == 148:
+                    case DressService.Version when command == 148:
+                        DressService.ValidateCommitted(data,operation,operationId,owner,command);
+                        break;
+                    case WorldBossService.ReceiptFormat when command==259:
+                        WorldBossService.ValidateOperation(key,operation);
+                        break;
+                    case PartnerStarService.Version when command==259:
+                        PartnerStarService.ValidateOperation(key,operation);
+                        break;
+                    case AncientRuinsService.ReceiptFormat when command==271:
+                        AncientRuinsService.ValidateCommitted(operation,operationId,command);
+                        break;
+                    case DragonTreasureCatalog.Version when command == 195:
+                        DragonTreasureService.ValidateCommitted(operation, operationId, command);
+                        break;
+                    case MineService.ReceiptFormat when command==142:
+                        MineService.ValidateReceipt(key,operation);
+                        break;
+                    case TitleAcquisitionService.ReceiptFormat when command==259:
+                        TitleAcquisitionService.ValidateReceipt(key,operation);
+                        break;
+                    case TitleService.BadgeReceiptFormat when command==266:
+                        TitleService.ValidateBadgeReceipt(key,operation);
+                        break;
+                    case TitleService.ReceiptFormat when command==72:
+                    case TitleService.LegacyReceiptFormat when command==72:
+                        TitleService.ValidateReceipt(key,operation);
+                        break;
+                    case RecruitU06Catalog.Version when command is 70 or 250 or 251:
+                        RecruitU06Service.ValidateCommitted(operation,key);
+                        break;
+                    case DungeonService.PrivilegeSweepFormat when command == (ushort)DLHH.Protocol.Boot.V1.CommandId.AdvanceDungeonSweep:
+                        DungeonService.ValidatePrivilegeSweepOperation(operation, command, key);
+                        break;
+                    case HiddenWeaponSourceCatalog.Version when command is 74 or 75 or 76 or 77 or 80 or 81:
+                    case HiddenWeaponService.HeartContextReceiptFormat when command is 74 or 75 or 76 or 77 or 80 or 81:
+                    case HiddenWeaponService.CoreContextReceiptFormat when command is 74 or 75 or 76 or 77 or 80 or 81:
+                        HiddenWeaponService.ValidateCommitted(data,operation, operationId, command, owner, data.TicketSigningKey);
+                        break;
+                    case EquipmentService.PaidHistoryFormat when command is 37 or 39 or 119 or 120:
+                        EquipmentService.ValidatePaidOperation(data,key,operation,EquipmentCatalog.HistorySource.Value);
+                        break;
+                    case HeartMethodCatalog.Version when command is 223 or 224:
+                    case HeartMethodService.CoreContextReceiptFormat when command is 223 or 224:
+                        HeartMethodService.ValidateCommitted(operation, owner, command, operationId);
+                        break;
+                    case ArenaCatalog.Version when command is 61 or 62 or 71:
+                    case ArenaService.CoreContextReceiptFormat when command is 61 or 62 or 71:
+                        // Complete source replay is performed by ArenaService before hosting or replaying gameplay.
+                        break;
+                    case DivinitySourceCatalog.Version when command == 15:
+                    case DivinityService.CoreContextReceiptFormat when command == 15:
+                        DivinityService.ValidateCommitted(operation, operationId, ulong.Parse(parts[0], CultureInfo.InvariantCulture));
+                        break;
+                    case RemainingInventoryCatalog.ReceiptFormat when command is 54 or 55 or 56:
+                        RemainingInventoryCatalog.Validate(operation,command,key);
+                        break;
+                    case PartnerDevelopmentService.RuleVersion when command is 73 or 228:
+                    case PartnerDevelopmentService.MaterialRuleVersion when command is 73 or 228:
+                    case PartnerDevelopmentService.RefundRuleVersion when command == 228:
+                        PartnerDevelopmentService.ValidateReceipt(operation, operationId, command);
+                        break;
+                    case PartnerDevelopmentService.FengshenResetFormat when command == 228:
+                        PartnerDevelopmentService.ValidateFengshenResetCommitted(data,operation,operationId,ulong.Parse(parts[0],System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                    case SoulSpiritService.Format when command == 228:
+                        SoulSpiritService.ValidateOperation(operation, operationId);
+                        break;
+                    case SourceSalesService.Version when command is 107 or 259:
+                        SourceSalesService.ValidateCommitted(operation,operationId,command);
+                        break;
+                    case PartnerRecoveryService.Version when command == 185:
+                        PartnerRecoveryService.ValidateCommitted(data,operation,operationId,owner);
+                        break;
+                    case TrainingService.Format when command == 228:
+                        TrainingService.ValidateCommitted(operation, operationId);
+                        break;
+                    case PromotionService.Format when command == 228:
+                        PromotionService.ValidateCommitted(operation, operationId);
+                        break;
+                    case SoulBoneCatalog.Version when command is >= 41 and <= 46 or 52:
+                        SoulBoneService.ValidateCommitted(operation, operationId, command);
+                        break;
+                    case SoulBoneRobCatalog.Version when command is >= 48 and <= 50:
+                    case SoulBoneRobService.CoreContextReceiptFormat when command==48:
+                    case SoulBoneRobService.PvpReceiptFormat when command==48:
+                        SoulBoneRobService.ValidateCommitted(operation, operationId, command);
+                        break;
+                    case SoulToolService.Version when command is 82 or 83 or 85:
+                    case SoulToolService.HeartContextReceiptFormat when command is 82 or 83 or 85:
+                    case SoulToolService.CoreContextReceiptFormat when command is 82 or 83 or 85:
+                        SoulToolService.ValidateCommitted(data,operation,operationId,owner,command);
+                        break;
+                    case BeastCatalog.Version when command == 259:
+                    case BeastService.CoreContextReceiptFormat when command==259:
+                        BeastService.ValidateCommitted(operation, operationId, command);
+                        break;
+                    case FriendEnergyMigration.Version when command is 125 or 126 or 127 or 129 or 130:
+                        ForbiddenFriendService.ValidateEnergyOperation(operation,command);
+                        break;
+                    case ForbiddenFriendService.Version when command is 125 or 126 or 127:
+                        ForbiddenFriendService.ValidateOperationSource(operation,command);
+                        break;
+                    case ForbiddenService.PatrolEventFormat when command == 0:
+                    case ForbiddenService.SweepStepFormat when command == 0:
+                    case ForbiddenService.SweepRequestFormat when command == 138:
+                        ForbiddenService.ValidateOperationSource(operation,command);
+                        break;
+                    case ForbiddenCatalog.Version when command is 138 or 139:
+                    case ForbiddenShopCatalog.Version when command == 68:
+                        ForbiddenService.ValidateOperationSource(operation,command);
+                        break;
+                    case SixBoxDependencyCatalog.Version when command is 158 or 259:
+                        SixBoxDependencyService.ValidateCommitted(operation,operationId,command);
+                        break;
+                    case HorseRacingRules.Version when command == 219:
+                    case HorseRacingPhase2Migration.ItemsVersion when command == 219:
+                    case HorseRacingPhase2Migration.ChatVersion when command == 219:
+                    case FunAnswerRules.Version when command == 259:
+                        break;
+                    case SoulCoreService.ReceiptFormat when command is 68 or 201 or 223 or 224:
+                    case SoulCoreService.BattleReceiptFormat when command==261:
+                    case DungeonService.CoreContextReceiptFormat when command==33:
+                        SoulCoreService.ValidateState(data);
+                        break;
+                    default:
+                        throw new InvalidDataException("Saved operation declares an unknown receipt format or incompatible command.");
+                }
+                continue;
+            }
+            if (parts[1] == "73")
+                HeroDevelopmentService.ValidateBreakthroughReceipt(operation.Response, ByteString.CopyFrom(Convert.FromHexString(parts[2])));
+            if (parts[1] == "35")
+                HeroDestinyService.ValidateReceipt(operation.Response, ByteString.CopyFrom(Convert.FromHexString(parts[2])));
+            if (parts[1] == "228")
+                SoulDevelopmentService.ValidateReceipt(operation.Response, ByteString.CopyFrom(Convert.FromHexString(parts[2])));
+            if (command is >= 111 and <= 115)
+                HeroAwakeningService.ValidateReceipt(operation.Response, ByteString.CopyFrom(Convert.FromHexString(parts[2])), command);
+        }
+        DivinityService.ValidateState(data);
+        HiddenWeaponService.ValidateHistory(data);
+        SoulToolService.ValidateHistory(data);
+        DivineWingService.ValidateHistory(data);
+        SoulWeaponService.ValidateHistory(data);
+        DressService.ValidateHistory(data);
+        TimedDressSupplyCatalog.ValidateHistory(data);
+        LuckyDrawSupplyCatalog.ValidateHistory(data);
+        FestivalSendSupplyCatalog.ValidateHistory(data);
+        WorldBossService.ValidateHistory(data);
+        EquipmentService.ValidatePaidHistory(data);
+        HeartMethodService.ValidateState(data);
+        return data;
+    }
+
+    public static IDisposable AcquireWriterLease(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        // The stable adjacent file protects ownership across atomic save replacement.
+        return new FileStream(fullPath + ".writer-lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    public WorldPublicationCapture ReadPublished(ulong accountId, Func<SaveData, WorldPublicationStamp, byte[]> serialize)
+    {
+        lock (_gate)
+        {
+            if (_mutationOrCaptureActive) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
+            SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness();
+            _timedDressCaptureAt = _timedDressPreparedAt;
+            _mutationOrCaptureActive = true;
+            try
+            {
+                ValidateAuthorityOnDisk();
+                var frozen = Clone(_data);
+                var stamp = WorldPublicationPolicy.ForAccount(frozen, accountId);
+                return new(stamp, serialize(frozen, stamp).ToArray());
+            }
+            finally { _timedDressCaptureAt = null; _mutationOrCaptureActive = false; }
+        }
+    }
+
+    public WorldPublicationCapture CommitPublished<T>(ulong accountId, Func<SaveData, T> mutation, Func<SaveData, T, WorldPublicationStamp, byte[]> serialize) =>
+        CommitCore(data =>
+        {
+            var stamp = WorldPublicationPolicy.ForAccount(data, accountId);
+            var result = mutation(data);
+            FormationReceiptPolicy.Validate(data);
+            return new WorldPublicationCapture(stamp, serialize(data, result, stamp).ToArray());
+        });
+
+    public byte[] ExportSnapshot()
+    {
+        lock (_gate) {ValidateAuthorityOnDisk();return JsonSerializer.SerializeToUtf8Bytes(_data, Json);}
+    }
+
+    internal byte[] ExportBackupSnapshot()
+    {
+        lock (_gate) {ValidateAuthorityOnDisk();return File.ReadAllBytes(_path);}
+    }
+
+    // Reusing a validated detached startup snapshot still checks its independently owned authority.
+    internal void ValidateOwnedAuthority()
+    {
+        lock (_gate) { ValidateAuthorityOnDisk(); }
+    }
+
+    public SaveData ReadBusiness()
+    {
+        lock (_gate) { ValidateAuthorityOnDisk(); SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness(); return Clone(_data); }
+    }
+
+    public SaveData Read()
+    {
+        lock (_gate) {ValidateAuthorityOnDisk();return Clone(_data);}
+    }
+
+    // Notice polling is strictly read-only, including when unrelated temporary VIP expiry is due.
+    internal T ReadAdminNoticeProjection<T>(Func<SaveData, T> projection)
+    {
+        lock (_gate) { ValidateAuthorityOnDisk(); return projection(_data); }
+    }
+
+    // Activity polling returns detached projections without cloning unrelated battle history.
+    internal T ReadActivityProjection<T>(Func<SaveData, T> projection)
+    {
+        lock (_gate) { ValidateAuthorityOnDisk(); SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness(); return projection(_data); }
+    }
+
+    internal (uint Rank, uint HighestRank)? ReadArenaRanks(ulong accountId)
+    {
+        lock (_gate)
+        {
+            ValidateAuthorityOnDisk();
+            var state = _data.Accounts.SingleOrDefault(row => row.AccountId == accountId)?.Arena;
+            return state is null ? null : (state.Rank, state.HighestRank);
+        }
+    }
+
+    // Pure internal scheduling predicates only: observe the current store under its
+    // authority/lock boundary and return a bool, never a mutable saved-state reference.
+    internal bool ReadSettlementDecision(Func<SaveData, bool> isDue)
+    {
+        lock (_gate) { ValidateAuthorityOnDisk(); return isDue(_data); }
+    }
+
+    public T Commit<T>(Func<SaveData, T> mutation) => CommitCore(mutation);
+
+    // Resolve exact idempotent receipts under the same lock as the first writer without advancing publication.
+    internal T ResolveOrCommit<T>(Func<SaveData, T?> resolve, Func<SaveData, T> mutation) where T : class
+    {
+        lock (_gate)
+        {
+            if (_mutationOrCaptureActive) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
+            ValidateAuthorityOnDisk();
+            SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness();
+            return resolve(_data) ?? CommitCore(mutation);
+        }
+    }
+
+    private T CommitCore<T>(Func<SaveData, T> mutation)
+    {
+        lock (_gate)
+        {
+            if (_mutationOrCaptureActive) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
+            _mutationOrCaptureActive = true;
+            try
+            {
+                ValidateAuthorityOnDisk();
+                var pending = Clone(_data);
+                WorldPublicationPolicy.Advance(pending);
+                var publication = pending.PublicationState;
+                if (pending.TemporaryVipActivation is not null)
+                {
+                    _temporaryVipAcceptedAt = TemporaryVipBusinessTime();
+                    TemporaryVipService.SettleDue(pending, _temporaryVipAcceptedAt.Value);
+                }
+                if (_timedDressClock is not null) _timedDressAcceptedAt = _timedDressBoundaryAt ?? TimedDressBusinessTime();
+                if (pending.Accounts.Any(x => x.DressState?.Timed is not null))
+                {
+                    var timedAt = _timedDressAcceptedAt ?? throw new InvalidOperationException("Timed dress mutation requires explicit bound clock.");
+                    DressService.ValidateTimedTime(pending, timedAt); _timedDressSettlement!(pending, timedAt);
+                }
+                var result = mutation(pending);
+                if (pending.PublicationState != publication)
+                    throw new InvalidDataException("Business mutation/capture cannot replace or roll back the store-owned publication clock.");
+                LevelGiftExchangeMigration.ObserveProgress(_data, pending);
+                SevenDayRebateService.ObserveProgress(_data, pending);
+                SevenDayRebateService.ValidateCoverage(pending);
+                FormationReceiptPolicy.Validate(pending);
+                AdminNoticeService.ValidateState(pending);
+                WriteSnapshot(_path, pending, create: false);
+                _data = pending;
+                return result;
+            }
+            finally { _temporaryVipAcceptedAt = null; _timedDressAcceptedAt = null; _mutationOrCaptureActive = false; }
+        }
+    }
+
+    private void ValidateAuthorityOnDisk()
+    {
+        var actual=FormationReceiptPolicy.LoadAuthority(_path);var expected=_data.FormationReceiptAuthority;
+        if(expected is null)
+        {
+            if(actual is not null)throw new InvalidDataException("Formation authority appeared outside this open store; close and explicitly reopen the validated pair.");
+            return;
+        }
+        if(actual is null || actual.Version!=expected.Version || actual.StoreIdentity!=expected.StoreIdentity || actual.RegistrySha256!=expected.RegistrySha256 ||
+            !CryptographicOperations.FixedTimeEquals(actual.SigningKey,expected.SigningKey) || actual.PublicationActivationId != expected.PublicationActivationId || actual.TitleActivationSha256!=expected.TitleActivationSha256||actual.TitleAcquisitionActivationSha256!=expected.TitleAcquisitionActivationSha256 || actual.MineActivationSha256!=expected.MineActivationSha256)
+            throw new InvalidDataException("The open store's independent formation authority was removed or changed.");
+    }
+    private SaveData Clone(SaveData data)
+    {
+        _cloneConverter.Begin();
+        try
+        {
+            var copy=JsonSerializer.Deserialize<SaveData>(JsonSerializer.SerializeToUtf8Bytes(data, _cloneJson), _cloneJson)!;
+            copy.FormationReceiptAuthority=data.FormationReceiptAuthority;return copy;
+        }
+        finally { _cloneConverter.End(); }
+    }
+    // The store gate owns each temporary table; only serializer metadata survives a clone.
+    private sealed class CloneByteArrayConverter : JsonConverter<byte[]>
+    {
+        private readonly List<byte[]> _buffers = [];
+        private bool _active;
+        public void Begin()
+        {
+            if (_active) throw new InvalidOperationException("A detached clone cannot reenter its active buffer table.");
+            _active = true;
+        }
+        public void End() { _buffers.Clear(); _active = false; }
+        public override void Write(Utf8JsonWriter writer, byte[] value, JsonSerializerOptions options)
+        {
+            writer.WriteNumberValue(_buffers.Count);
+            _buffers.Add(value);
+        }
+        public override byte[] Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            var index = reader.GetInt32();
+            if (index < 0 || index >= _buffers.Count)
+                throw new JsonException("Internal clone buffer index is outside this clone.");
+            return _buffers[index].ToArray();
+        }
+    }
+    internal void CopyFormationAuthorityTo(string path)
+    {
+        lock (_gate)
+        {
+            ValidateAuthorityOnDisk();
+            if (_data.FormationReceiptAuthority is null) return;
+            var bytes = File.ReadAllBytes(_path + FormationReceiptPolicy.AuthoritySuffix);
+            var target = Path.GetFullPath(path) + FormationReceiptPolicy.AuthoritySuffix;
+            var owned = false; var complete = false;
+            try
+            {
+                using var file = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None); owned = true;
+                file.Write(bytes); file.Flush(flushToDisk: true); complete = true;
+            }
+            finally { if (owned && !complete) File.Delete(target); }
+        }
+    }
+    internal static void WriteFormationMigration(string path,SaveData data)=>WriteSnapshot(path,data,create:false);
+
+    private static bool IsHex(string value, int length) =>
+        value is not null && value.Length == length && value.All(char.IsAsciiHexDigit);
+
+    private static void ValidateWorld(AccountRecord account, bool recoveryEnabled)
+    {
+        EnterWorldResponse world;
+        GetPartnerDevelopmentStateResponse partners;
+        try
+        {
+            world = EnterWorldResponse.Parser.ParseFrom(account.World!);
+            partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState!);
+        }
+        catch (InvalidProtocolBufferException error)
+        {
+            throw new InvalidDataException($"Saved account {account.AccountId} contains invalid world or partner protobuf.", error);
+        }
+        if (world.Profile?.Baseline?.Role?.PlayerId != account.AccountId || world.Ready?.Cursor is null ||
+            world.Profile.Baseline.Role.Level is < 1 or > 180 ||
+            world.Inventory?.Baseline is null || world.Wallet?.Baseline is null || world.Formation?.Baseline is null ||
+            world.Title?.Baseline is null || world.Divinity?.Baseline is null || world.Home?.Baseline is null ||
+            world.Dress?.Baseline is null || world.Shop?.Baseline is null || world.Mailbox?.Baseline is null ||
+            world.Social?.ChatAccess is null || world.Guild?.Snapshot?.Membership is null ||
+            world.Guild.Snapshot.BaseRules is null || world.Mine?.Baseline is null ||
+            world.ForbiddenLand?.Baseline is null ||
+            world.Heroes.Count == 0 || world.Heroes.Any(block => block.BaselineChunk is null) ||
+            world.Equipment.Count == 0 || world.Equipment.Any(block => block.BaselineChunk is null) ||
+            world.HiddenWeapons.Count == 0 || world.HiddenWeapons.Any(block => block.BaselineChunk is null) ||
+            world.SoulTools.Count == 0 || world.SoulTools.Any(block => block.BaselineChunk is null) ||
+            world.DivineWings.Count == 0 || world.DivineWings.Any(block => block.BaselineChunk is null) ||
+            world.SoulBones.Count == 0 || world.SoulBones.Any(block => block.BaselineChunk is null) ||
+            world.SoulWeapons.Count == 0 || world.SoulWeapons.Any(block => block.BaselineChunk is null) ||
+            world.StageProgress.Count == 0 || world.StageProgress.Any(block => block.BaselineChunk is null || block.StoryAttempts is null))
+            throw new InvalidDataException($"Saved account {account.AccountId} has an invalid role identity or incomplete world domains.");
+        var levelGifts = world.Home.Baseline.Activities.Where(entry => entry.DefinitionId == LevelGiftService.DefinitionId).ToArray();
+        if (levelGifts.Length > 1 || levelGifts.Any(entry => entry.ActivityId != LevelGiftService.ActivityId || entry.WindowId != LevelGiftService.WindowId))
+            throw new InvalidDataException($"Saved account {account.AccountId} has an invalid level-gift activity identity.");
+        var signIn = world.Home.Baseline.Activities.Where(entry => entry.DefinitionId == SignInService.DefinitionId).ToArray();
+        if (signIn.Length > 1 || signIn.Any(entry => entry.ActivityId != SignInService.ActivityId || entry.WindowId != SignInService.WindowId))
+            throw new InvalidDataException($"Saved account {account.AccountId} has an invalid ordinary sign-in activity identity.");
+        var heroes = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).ToArray();
+        // HeroDomainProjector.ReadHero requires definition, level and exactly four awakening slots.
+        // The local edition's approved common level range is 1..180.
+        if (heroes.Any(hero => hero.HeroDefinitionId == 0 || hero.Level is < 1 or > 180 || hero.AwakeningItemIds.Count != 4))
+            throw new InvalidDataException($"Saved account {account.AccountId} contains an invalid hero definition, level or awakening slot shape.");
+        var heroIds = heroes.Select(hero => hero.HeroInstanceId).ToArray();
+        if (heroIds.Length == 0 || heroIds.Any(id => id == 0) || heroIds.Distinct().Count() != heroIds.Length ||
+            partners.States.Count != heroIds.Length || partners.States.Select(state => state.HeroInstanceId).Distinct().Count() != heroIds.Length ||
+            partners.States.Any(state => !heroIds.Contains(state.HeroInstanceId)))
+            throw new InvalidDataException($"Saved account {account.AccountId} has inconsistent hero and partner identities.");
+        if (heroes.Length > PartnerCatalog.MaximumOwnedCount || (account.NextHeroInstanceId is null ? heroIds.Length != 1 || heroIds[0] != 1 :
+            account.NextHeroInstanceId < 2 || heroIds.Any(id => id >= account.NextHeroInstanceId)))
+            throw new InvalidDataException($"Saved account {account.AccountId} has invalid partner capacity or allocation cursor.");
+        foreach (var hero in heroes)
+        {
+            CultivationCatalog.ValidateShape(partners.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId), hero);
+            TrainingCatalog.ValidateShape(partners.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId));
+            AwakeningCatalog.ValidateShape(hero);
+            PartnerCatalog.ValidateMaterialShape(hero, partners.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId));
+        }
+        InventoryRewards.ValidateEquipment(account, world);
+        SoulBoneService.ValidateShape(account, world);
+        SoulToolService.ValidateInvestments(account,world);
+        DivineWingService.ValidateInvestments(account,world);
+        SoulWeaponService.ValidateInvestments(account,world);
+        DressService.ValidateInvestments(account,world);
+        TrainingService.ValidateInvestmentShape(account, world, partners);
+        PromotionService.ValidateInvestmentShape(account, world);
+        HiddenWeaponService.ValidateState(account, world, new HiddenWeaponSourceCatalog());
+        RecruitService.Validate(world.Shop.Baseline);
+        MailService.ValidateMailbox(world.Mailbox);
+
+        // FormationDomainProjector.Project/ReadLineup is the login transport contract.
+        var formation = world.Formation.Baseline;
+        if (formation.Heroes.Count != 0 || formation.Formations.Count != 1 || formation.CombatPower == 0)
+            throw new InvalidDataException($"Saved account {account.AccountId} has an invalid login formation baseline.");
+        var lineup = formation.Formations[0];
+        var formationError = FormationRules.Error(lineup, heroes, world.Profile.Baseline.Role.Level);
+        if (formationError is not null)
+            throw new InvalidDataException($"Saved account {account.AccountId}: {formationError}");
+
+        var items = world.Inventory.Baseline.Items;
+        var currencies = world.Wallet.Baseline.Currencies;
+        var chapters = world.StageProgress.SelectMany(block => block.BaselineChunk.Chapters).ToArray();
+        // Original InventorySnapshot, WalletSnapshot and DungeonProgressSnapshot reject duplicate IDs.
+        if (items.Select(item => item.ItemId).Distinct().Count() != items.Count ||
+            currencies.Select(currency => currency.CurrencyId).Distinct().Count() != currencies.Count ||
+            chapters.Select(chapter => chapter.ChapterId).Distinct().Count() != chapters.Length ||
+            chapters.Any(chapter => chapter.Checkpoints.Select(stage => stage.StageId).Distinct().Count() != chapter.Checkpoints.Count))
+            throw new InvalidDataException($"Saved account {account.AccountId} has duplicate inventory, currency, chapter or checkpoint IDs.");
+        if (recoveryEnabled) ResourceRecovery.Validate(world);
+    }
+
+    private static void WriteSnapshot(string path, SaveData data, bool create)
+    {
+        var pendingPath = path + ".pending-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var file = new FileStream(pendingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(file, data, Json);
+                file.Flush(flushToDisk: true);
+            }
+            if (create) File.Move(pendingPath, path, overwrite: false);
+            else File.Replace(pendingPath, path, destinationBackupFileName: null);
+        }
+        finally
+        {
+            if (File.Exists(pendingPath)) File.Delete(pendingPath);
+        }
+    }
+}
