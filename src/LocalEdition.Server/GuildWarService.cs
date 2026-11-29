@@ -35,7 +35,14 @@ public sealed partial class GuildWarService(LocalStore store,TimeProvider clock,
     {
         var s=Require(data);GuildProtocol.Require(data,account.AccountId,expected);
         if(account.GuildWarRuleVersion!=Version||data.Guilds is null||data.GuildEconomy is null||data.GuildResearch is null||data.GuildDungeon is null)throw new InvalidDataException("War role/source domains are not activated.");
-        if(at<s.ObservedAtMs||at<data.Guilds.ObservedAtMs||at<data.GuildEconomy.ObservedAtMs||at<data.GuildResearch.ObservedAtMs||at<data.GuildDungeon.ObservedAtMs||(ulong)at<world.Ready.ServerTimeMs||account.ObservedWorldInteractionAtMs>(ulong)at)throw new InvalidDataException("War clock precedes a durable observation.");
+        DurableClockBehindException.ThrowIfBehind("GuildWar",at,s.ObservedAtMs);
+        DurableClockBehindException.ThrowIfBehind("GuildWar organization",at,data.Guilds.ObservedAtMs);
+        DurableClockBehindException.ThrowIfBehind("GuildWar economy",at,data.GuildEconomy.ObservedAtMs);
+        DurableClockBehindException.ThrowIfBehind("GuildWar research",at,data.GuildResearch.ObservedAtMs);
+        DurableClockBehindException.ThrowIfBehind("GuildWar dungeon",at,data.GuildDungeon.ObservedAtMs);
+        DurableClockBehindException.ThrowIfBehind("GuildWar saved world",at,checked((long)world.Ready.ServerTimeMs));
+        if(account.ObservedWorldInteractionAtMs is {} roleObserved)
+            DurableClockBehindException.ThrowIfBehind("GuildWar role",at,checked((long)roleObserved));
         if(expected.GuildId==0||!data.Guilds.Guilds.TryGetValue(expected.GuildId,out var g)||g.DisbandedAtMs is not null||!g.Members.ContainsKey(account.AccountId))throw Reject((ResultCode)34,"War requires current real guild membership.");
         if(world.Profile.Baseline.Role.Level<60)throw Reject((ResultCode)29,"War requires actual role level60.");
     }
@@ -55,15 +62,16 @@ public sealed partial class GuildWarService(LocalStore store,TimeProvider clock,
         }
         if(!q.Equals(canonical))throw Reject(ResultCode.BadPayload,"War request has unknown or irrelevant fields.");return e;
     }
-    private GuildWarMemberSnapshot Capture(SaveData data,ulong id,DateTimeOffset now,bool combat,string operationKey)
+    private GuildWarMemberSnapshot Capture(SaveData data,ulong id,DateTimeOffset now,bool combat,string operationKey,
+        Func<ulong,IReadOnlyList<string>> equipmentKeys,SoulCoreBattleRoleInputs.BeforeCurrentAction? sourceInputs)
     {
         var a=WorldService.RequireAccount(data,id);var w=WorldService.ReadSavedWorld(a);var m=GuildService.CurrentMembership(data,id);var role=w.Profile.Baseline.Role;
-        var actors=combat?DungeonBattleSimulation.CaptureActors((dungeon??throw new InvalidOperationException("War snapshot requires the actual battle engine.")).PrepareCurrentBattlePlayers(data,a,w,now,dressPvp:true)):[];
+        var actors=combat?DungeonBattleSimulation.CaptureActors((dungeon??throw new InvalidOperationException("War snapshot requires the actual battle engine.")).PrepareCurrentBattlePlayersWithEquipmentKeys(data,a,w,now,equipmentKeys(id),dressPvp:true)):[];
         byte[]? baseAccount=null;SoulCoreBattleRoleInputs? inputs=null;
-        if(combat&&data.FormationReceiptAudit?.NightMarketBuffs is not null)
+        if(combat&&sourceInputs is not null)
         {
             var frozen=JsonSerializer.Deserialize<AccountRecord>(JsonSerializer.SerializeToUtf8Bytes(a))!;frozen.World=w.ToByteArray();
-            baseAccount=JsonSerializer.SerializeToUtf8Bytes(frozen);inputs=SoulCoreBattleRoleInputs.Capture(data,a);
+            baseAccount=JsonSerializer.SerializeToUtf8Bytes(frozen);inputs=sourceInputs.Capture(a);
         }
         return new(id,m.GuildId,m.Generation,m.JoinedAtMs,data.Guilds!.Guilds[m.GuildId].Members[id].Role,role.Name,role.Level,role.AvatarId,w.Profile.Baseline.VipLevel,w.Formation.Baseline.CombatPower,actors,
             baseAccount,inputs,baseAccount is null?null:operationKey);
@@ -83,7 +91,7 @@ public sealed partial class GuildWarService(LocalStore store,TimeProvider clock,
     {
         var expected=Request(q,cmd);var raw=q.ToByteArray();var hash=FormationReceiptPolicy.Hash(raw);var key=Key(id,cmd,q.Context.OpId);
         new GuildService(store,clock,catalogRoot).SettleNow();
-        return store.Commit<IMessage>(data=>
+        return store.CommitWithBattleEquipmentOwners<IMessage>((data,equipmentKeys)=>
         {
             var s=Require(data);var a=WorldService.RequireAccount(data,id);var w=WorldService.ReadSavedWorld(a);var now=clock.GetUtcNow();var at=now.ToUnixTimeMilliseconds();Gate(data,a,w,expected,at);
             foreach(var other in Enumerable.Range(171,7).Where(x=>x!=cmd))if(data.Operations.ContainsKey(Key(id,(ushort)other,q.Context.OpId)))throw Reject(ResultCode.RequestConflict,"War op_id already belongs to another War command.");
@@ -106,7 +114,8 @@ public sealed partial class GuildWarService(LocalStore store,TimeProvider clock,
             {
                 Manager();if(phase!="registration"||ev.Signups.ContainsKey(expected.GuildId))throw Reject(ResultCode.ActivityUnavailable,"Signup requires its registration window and an unsigned real guild.");
                 if(GuildService.EconomyLevel(data,expected.GuildId).Level<4)throw Reject((ResultCode)29,"War signup requires actual guild level4.");
-                roster=guild.Members.Keys.Order().Select(member=>Capture(data,member,now,WorldService.ReadSavedWorld(WorldService.RequireAccount(data,member)).Profile.Baseline.Role.Level>=60,key)).ToArray();
+                var sourceInputs=data.FormationReceiptAudit?.NightMarketBuffs is not null?new SoulCoreBattleRoleInputs.BeforeCurrentAction(data):null;
+                roster=guild.Members.Keys.Order().Select(member=>Capture(data,member,now,WorldService.ReadSavedWorld(WorldService.RequireAccount(data,member)).Profile.Baseline.Role.Level>=60,key,equipmentKeys,sourceInputs)).ToArray();
                 if(roster.Count(x=>x.Level>=60)<16)throw Reject((ResultCode)29,"War signup requires16 real level60 members.");
             }
             else if(!ev.Signups.TryGetValue(expected.GuildId,out var signup))throw Reject(ResultCode.ActivityUnavailable,"This guild did not register for this War.");
@@ -114,7 +123,8 @@ public sealed partial class GuildWarService(LocalStore store,TimeProvider clock,
             {
                 Manager();if(phase is not ("registration" or "reset"))throw Reject(ResultCode.ActivityUnavailable,"Defense changes require registration or preparation.");
                 if(q.PlayerIds.Any(member=>!signup.Eligible.Any(x=>x.AccountId==member))||signup.Deployments.Where(x=>x.Key!=q.TowerId).SelectMany(x=>x.Value).Any(x=>q.PlayerIds.Contains(x.AccountId)))throw Reject(ResultCode.BadPayload,"Defense members must be unique frozen eligible members.");
-                deployment=q.PlayerIds.Select(member=>Capture(data,member,now,true,key)).ToArray();
+                var sourceInputs=data.FormationReceiptAudit?.NightMarketBuffs is not null?new SoulCoreBattleRoleInputs.BeforeCurrentAction(data):null;
+                deployment=q.PlayerIds.Select(member=>Capture(data,member,now,true,key,equipmentKeys,sourceInputs)).ToArray();
             }
             else if(cmd==174){}
             else if(cmd==175){Manager();if(!ev.Comments.Any(x=>x.Id==q.CommentId&&x.GuildId==expected.GuildId))throw Reject(ResultCode.BadPayload,"Pinned comment does not belong to this guild/event.");}
@@ -130,7 +140,7 @@ public sealed partial class GuildWarService(LocalStore store,TimeProvider clock,
                     var group=ev.Groups.SingleOrDefault(x=>x.Contains(expected.GuildId));if(group is null||!group.Contains(q.TargetGuildId)||!days.TryGetValue(q.TargetGuildId,out var target))throw Reject(ResultCode.BadPayload,"Attack target is outside the real matched group.");
                     var tower=target.Towers[q.TowerId];if(tower.Hp==0||q.TowerId==4&&!target.Towers.Where(x=>x.Key<=3).Any(x=>x.Value.Hp==0))throw Reject(ResultCode.ActivityUnavailable,"Tower is destroyed or inner tower requires an actual outer breach.");
                     var defender=tower.Defenders.FirstOrDefault(x=>tower.Losses[x.AccountId]<5)??throw Reject(ResultCode.ActivityUnavailable,"Tower has no real defender with remaining defense opportunities.");
-                    battle=Run(data,a,w,now,seq,q,defender,tower.Hp);grants=[new(){RewardType=57,Quantity=battle.Contribution}];
+                    battle=Run(data,a,w,now,seq,q,defender,tower.Hp,equipmentKeys(id));grants=[new(){RewardType=57,Quantity=battle.Contribution}];
                 }
                 else
                 {var rule=catalog.AttackRewards.Single(x=>x.Id==q.RewardId);if(s.Claims.Contains($"{id}/{GuildDungeonService.Day(now)}/{q.RewardId}")||Destructions(data,expected.GuildId,GuildDungeonService.Day(now),rule.TowerId)<rule.RequiredDestructions)throw Reject(ResultCode.ActivityUnavailable,"Daily tower reward is already claimed or lacks a real positive-to-zero attack.");grants=rule.Rewards;}
@@ -150,7 +160,10 @@ public sealed partial class GuildWarService(LocalStore store,TimeProvider clock,
                 var script=BattleFrozenScript.Parser.ParseFrom(battle.Script);response=new BattleResult{BattleId=seq,Compression=BattleScriptCompression.Gzip,FrozenScript=ByteString.CopyFrom(output.ToArray()),FrozenScriptUncompressedSize=(uint)battle.Script.Length,FrozenScriptSha256=ByteString.CopyFrom(SHA256.HashData(battle.Script)),StateOps=commit.ToByteString(),Settlement=new(){Completion=script.Completion,Rounds=script.Rounds,Damage=battle.Damage}};
             }
             else response=Bind(new GuildWarMutationResponse{State=projected,City=city,Grant=grant},id,expected,q.EventId);
-            op.Response=response.ToByteArray();op.GuildWarReceipt=receipt with{Response=op.Response};FormationReceiptPolicy.AddCurrent(data,key,op);return response;
+            op.Response=response.ToByteArray();op.GuildWarReceipt=receipt with{Response=op.Response};
+            if(cmd is 172 or 176)store.RegisterFinalReceipt(data,key,op);
+            else FormationReceiptPolicy.AddCurrent(data,key,op);
+            return response;
         });
     }
     private static void Apply(GuildWarWorldState s,ulong id,ushort cmd,GuildWarTargetRequest q,GuildExpectation e,DateTimeOffset now,ulong seq,GuildWarMemberSnapshot[]? roster,GuildWarMemberSnapshot[]? deployment,GuildWarBattleFact? battle,AccountRecord account,EnterWorldResponse world)

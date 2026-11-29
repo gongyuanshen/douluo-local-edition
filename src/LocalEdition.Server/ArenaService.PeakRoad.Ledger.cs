@@ -18,27 +18,30 @@ public sealed partial class ArenaService
     private static bool PeakRoadOpenDue(SaveData data, DateTimeOffset now)
     {
         if (data.PeakRoad is not { } activation || PeakRoadRules.Active(now) is not { } period) return false;
-        if (now.ToUnixTimeMilliseconds() < activation.AtMs) throw new InvalidDataException("PeakRoad clock precedes signed activation.");
-        return !data.Operations.ContainsKey(PeakRoadMigration.EventKey(activation.SystemOwner, period.Id, "open"));
+        DurableClockBehindException.ThrowIfBehind("PeakRoad activation", now.ToUnixTimeMilliseconds(), activation.AtMs);
+        if (PeakRoadMigration.Owner(data) is not { } owner) return false;
+        return !data.Operations.ContainsKey(PeakRoadMigration.EventKey(owner, period.Id, "open"));
     }
 
     private void OpenPeakRoad(SaveData data, DateTimeOffset now)
     {
         if (!PeakRoadOpenDue(data, now)) return;
-        var activation = data.PeakRoad!;
+        var owner = PeakRoadMigration.Owner(data)!.Value;
         var period = PeakRoadRules.Active(now)!;
         var at = now.ToUnixTimeMilliseconds();
         var audit = data.FormationReceiptAudit!;
-        if (at < data.Arena!.ObservedAtMs || data.Accounts.Any(account => account.ObservedWorldInteractionAtMs > (ulong)at))
-            throw new InvalidDataException("PeakRoad opening clock precedes actual ordinary Arena or role observation.");
+        DurableClockBehindException.ThrowIfBehind("PeakRoad opening Arena", at, data.Arena!.ObservedAtMs);
+        if (data.Accounts.FirstOrDefault(account => account.ObservedWorldInteractionAtMs > (ulong)at) is
+            { ObservedWorldInteractionAtMs: { } observed } future)
+            throw new DurableClockBehindException($"PeakRoad opening role {future.AccountId}", at, checked((long)observed));
         var roles = data.Accounts.Where(account => account.World is not null).OrderBy(account => account.AccountId)
             .Select(account => (Account: account, World: World(account))).Where(row => row.World.Profile.Baseline.Role.Level >= PeakRoadRules.OpenLevel)
             .Select(row => FreezePeakRole(data, row.Account, row.World, now)).ToArray();
         var opening = new PeakRoadOpening(period, at, audit.CurrentReceipts.Length, FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts),
             data.Arena.NextRank, data.Arena.NextBattleSequence, roles);
         var raw = PeakBytes(opening);
-        var key = PeakRoadMigration.EventKey(activation.SystemOwner, period.Id, "open");
-        SavePeak(data, key, Hash(raw), raw, new("open", period.Id, activation.SystemOwner, at, raw, Opening: opening));
+        var key = PeakRoadMigration.EventKey(owner, period.Id, "open");
+        SavePeak(data, key, Hash(raw), raw, new("open", period.Id, owner, at, raw, Opening: opening));
     }
 
     private PeakRoadRole FreezePeakRole(SaveData data, AccountRecord owner, EnterWorldResponse world, DateTimeOffset now)
@@ -46,8 +49,8 @@ public sealed partial class ArenaService
         var rank = owner.Arena?.Rank;
         if (rank is { } actualRank && (!data.Arena!.Ranks.TryGetValue(actualRank, out var seat) || seat != new ArenaSeat(false, owner.AccountId)))
             throw new InvalidDataException("PeakRoad initial bounty source is not an actual ordinary Arena seat.");
-        if (world.Ready.ServerTimeMs > (ulong)now.ToUnixTimeMilliseconds())
-            throw new InvalidDataException("PeakRoad opening precedes the actual saved role clock.");
+        DurableClockBehindException.ThrowIfBehind($"PeakRoad saved role {owner.AccountId}", now.ToUnixTimeMilliseconds(),
+            checked((long)world.Ready.ServerTimeMs));
         var actual = PlayerForWorld(data, owner, world, rank ?? 0, false, now);
         return new(owner.AccountId, actual.Name, actual.Level, world.Profile.Baseline.VipLevel, actual.ModelId, actual.Quality, actual.AvatarId,
             0, checked((int)actual.Sex), actual.CombatPower, rank);
@@ -55,10 +58,10 @@ public sealed partial class ArenaService
 
     private static PeakRoadPeriodState? CurrentPeak(SaveData data, DateTimeOffset now)
     {
-        if (PeakRoadRules.Active(now) is not { } period || data.PeakRoad is not { } activation) return null;
-        var key = PeakRoadMigration.EventKey(activation.SystemOwner, period.Id, "open");
+        if (PeakRoadRules.Active(now) is not { } period || PeakRoadMigration.Owner(data) is not { } owner) return null;
+        var key = PeakRoadMigration.EventKey(owner, period.Id, "open");
         if (!data.Operations.TryGetValue(key, out var open)) return null;
-        if (data.Operations.ContainsKey(PeakRoadMigration.EventKey(activation.SystemOwner, period.Id, "close")))
+        if (data.Operations.ContainsKey(PeakRoadMigration.EventKey(owner, period.Id, "close")))
             throw new InvalidDataException("PeakRoad activity clock moved before an already settled cutoff.");
         var state = BuildPeak(data, open.PeakRoadReceipt!.Opening!);
         if (now.ToUnixTimeMilliseconds() < state.LastAtMs) throw new InvalidDataException("PeakRoad read clock precedes a committed action.");

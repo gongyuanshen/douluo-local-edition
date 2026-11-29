@@ -67,7 +67,7 @@ public sealed class DivinityService(LocalStore store, TimeProvider clock, HeroDe
             ValidateCommitted(operation, request.OpId, accountId); ValidateSourceReceipt(audit);
             account.World = world.ToByteArray(); account.PartnerState = partners.ToByteArray();
             data.Operations.Add(key, operation);
-            if(account.SoulCore is not null||heartMethods?.Title is not null)FormationReceiptPolicy.AddCurrent(data,key,operation);
+            if(account.SoulCore is not null||heartMethods?.Title is not null)store.RegisterFinalReceipt(data,key,operation);
             return response;
         });
     }

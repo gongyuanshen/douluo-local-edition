@@ -8,27 +8,40 @@ namespace LocalEdition.Server;
 
 public sealed partial class SoulBoneRobService
 {
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        _catalog.ValidateSource();FormationReceiptPolicy.Validate(data);
+        _catalog.ValidateSource();FormationReceiptPolicy.Validate(data, startupAudit);
         SoulBoneRobPvpMigration.ValidateState(data);
+        var victimMails = new List<SoulBoneRobPvpEvidence>();
         foreach (var (key, operation) in data.Operations.Where(pair => pair.Value.ReceiptFormat is SoulBoneRobCatalog.Version or CoreContextReceiptFormat or PvpReceiptFormat))
         {
             var parts = key.Split('/');
             ValidateCommitted(operation, ByteString.CopyFrom(Convert.FromHexString(parts[2])), ushort.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture));
             var receipt = JsonSerializer.Deserialize<SoulBoneRobReceipt>(operation.Response)!;
             if (operation.ReceiptFormat == PvpReceiptFormat)
+            {
                 ValidatePvpSourceReceipt(data, key, receipt, operation.CommittedAtMs);
+                if (receipt.Pvp is { } pvp && HasPvpVictimMailEvidence(pvp)) victimMails.Add(pvp);
+            }
             else
                 ValidateSourceReceipt(receipt, operation.CommittedAtMs);
         }
+        var sources = victimMails.ToLookup(row => row.VictimMailId);
+        var validatedAuthority = false;
         foreach (var account in data.Accounts.Where(a => a.World is not null))
         {
             var world = DLHH.Protocol.World.V1.EnterWorldResponse.Parser.ParseFrom(account.World);
             foreach (var mail in world.Mailbox.Baseline.Mails)
             {
-                if (IsPvpVictimMail(data, mail))
-                    RequirePvpVictimMail(data, account.AccountId, mail);
+                if (!HasPvpVictimMailAction(mail) && !(data.SoulBoneRob?.PvpActivation is not null && sources.Contains(mail.MailId))) continue;
+                if (!validatedAuthority)
+                {
+                    FormationReceiptPolicy.RequireCurrent(data, startupAudit);
+                    validatedAuthority = true;
+                }
+                VerifyPvpVictimMail(account.AccountId, mail, sources[mail.MailId]);
             }
         }
     }

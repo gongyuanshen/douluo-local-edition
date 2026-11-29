@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using DLHH.Protocol.Battle.V1;
 using Google.Protobuf;
@@ -33,9 +32,19 @@ public static class DragonLegendBattleRules
                 return draws[cursor++].Value;
             };
         });
-        if (!JsonSerializer.SerializeToUtf8Bytes(replay).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(expected)))
+        if (replay.FirstWon != expected.FirstWon || replay.Rounds.Length != expected.Rounds.Length ||
+            !replay.Rounds.Zip(expected.Rounds).All(pair => SameRound(pair.First, pair.Second)))
             throw new InvalidDataException("Dragon Legend round outcomes, retirements, HP, script or RNG differ from source replay.");
     }
+
+    // The old proof compared serialized JSON, including dictionary order and every draw field.
+    private static bool SameRound(DragonLegendRound actual, DragonLegendRound expected) =>
+        actual.FirstPosition == expected.FirstPosition && actual.SecondPosition == expected.SecondPosition &&
+        actual.FirstWon == expected.FirstWon && actual.FirstRetired == expected.FirstRetired && actual.SecondRetired == expected.SecondRetired &&
+        expected.FirstHp is not null && actual.FirstHp.SequenceEqual(expected.FirstHp) &&
+        expected.SecondHp is not null && actual.SecondHp.SequenceEqual(expected.SecondHp) &&
+        expected.Script is not null && actual.Script.AsSpan().SequenceEqual(expected.Script) &&
+        expected.Draws is not null && actual.Draws.AsSpan().SequenceEqual(expected.Draws);
 
     private static DragonLegendFight Resolve(ulong sequence, DragonLegendFighter[] first, DragonLegendFighter[] second,
         Func<int, Func<int, int>> draw)
@@ -47,6 +56,8 @@ public static class DragonLegendBattleRules
         var secondSeat = 0;
         var firstBouts = 0;
         var secondBouts = 0;
+        BattleCombatant[]? firstPrepared = null;
+        BattleCombatant[]? secondPrepared = null;
         Dictionary<uint, ulong>? firstHp = null;
         Dictionary<uint, ulong>? secondHp = null;
         var rounds = new List<DragonLegendRound>();
@@ -54,8 +65,9 @@ public static class DragonLegendBattleRules
         {
             var left = first[firstSeat];
             var right = second[secondSeat];
-            var leftActors = Actors(left, firstHp, false);
-            var rightActors = Actors(right, secondHp, true);
+            // A survivor's frozen inputs are identical across bouts; only its starting HP changes.
+            var leftActors = WithCarry(firstPrepared ??= Prepare(left, false), firstHp, false);
+            var rightActors = WithCarry(secondPrepared ??= Prepare(right, true), secondHp, true);
             var run = DungeonBattleSimulation.Simulate(checked(sequence * 32 + (ulong)rounds.Count + 1),
                 new BattleScenario(1, DragonLegendService.Version) { BattleType = 8 },
                 leftActors.Concat(rightActors).ToArray(), draw(rounds.Count));
@@ -73,8 +85,8 @@ public static class DragonLegendBattleRules
             var retireSecond = ++secondBouts == 3 || firstWon || rightRemaining == 0;
             rounds.Add(new(left.Position, right.Position, firstWon, retireFirst, retireSecond,
                 firstHp, secondHp, run.Script.ToByteArray(), run.RandomDraws.ToArray()));
-            if (retireFirst) { firstSeat++; firstBouts = 0; firstHp = null; }
-            if (retireSecond) { secondSeat++; secondBouts = 0; secondHp = null; }
+            if (retireFirst) { firstSeat++; firstBouts = 0; firstHp = null; firstPrepared = null; }
+            if (retireSecond) { secondSeat++; secondBouts = 0; secondHp = null; secondPrepared = null; }
         }
         return new(secondSeat == 5 && (firstSeat < 5 || rounds[^1].FirstWon), rounds.ToArray());
     }
@@ -121,12 +133,18 @@ public static class DragonLegendBattleRules
 
     internal static ulong Total(IEnumerable<ulong> hp) => hp.Aggregate(0UL, (sum, value) => checked(sum + value));
 
-    private static BattleCombatant[] Actors(DragonLegendFighter fighter, Dictionary<uint, ulong>? carry, bool enemy) =>
+    private static BattleCombatant[] Prepare(DragonLegendFighter fighter, bool enemy) =>
         fighter.Actors.Select(WorldBossService.RestoreActor).Select(actor => actor with
         {
             Position = enemy ? actor.HiddenWeapon is null ? checked(actor.Position + 6) : 14u : actor.Position,
-            InitialCurrentHp = carry is not null && actor.HiddenWeapon is null ? carry[actor.Position] : null,
+            InitialCurrentHp = null,
             DragonLegendTitle = actor.HiddenWeapon is null ? fighter.Title : null,
             GroupDupTitle = actor.HiddenWeapon is null ? fighter.GroupTitle : null
+        }).ToArray();
+
+    private static BattleCombatant[] WithCarry(BattleCombatant[] prepared, Dictionary<uint, ulong>? carry, bool enemy) =>
+        carry is null ? prepared : prepared.Select(actor => actor.HiddenWeapon is not null ? actor : actor with
+        {
+            InitialCurrentHp = carry[enemy ? actor.Position - 6 : actor.Position]
         }).ToArray();
 }

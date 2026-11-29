@@ -55,7 +55,7 @@ public sealed partial class MineService
    var timingNow=MineTitleTiming.CaptureInTransaction(data,account,before.Meters.Values.Min(x=>x.SettledAtMs),now.ToUnixTimeMilliseconds());
    var role=request.Action==MineCommandAction.Battle?SoulCoreBattleRoleInputs.Capture(data,account):null;
    var heart=account.HeartMethods is null?null:Copy(account.HeartMethods);var core=account.SoulCore is null?null:SoulCoreService.Copy(account.SoulCore);
-   var result=Apply(data,account,world,request,context,now,timingNow,null,null,null);account.World=world.ToByteArray();
+   var result=Apply(data,account,world,request,context,now,timingNow,null,null,null,useHomeEquipmentIndex:true);account.World=world.ToByteArray();
    var receipt=new MineReceipt(ReceiptFormat,Catalog.SourceSha256,accountId,now.ToUnixTimeMilliseconds(),request.ToByteArray(),result.Response.ToByteArray(),before,Copy(account.Mine),beforeWorld,account.World,beforePartners,account.PartnerState!,timingNow,result.Maps,result.Battle,heart,core,role);
    var record=new OperationRecord{ReceiptFormat=ReceiptFormat,RequestSha256=hash,CommittedAtMs=receipt.AtMs,Response=receipt.Response,MineReceipt=receipt};
    data.Operations.Add(key,record);FormationReceiptPolicy.AddCurrent(data,key,record);return (Response:result.Response,At:now);
@@ -68,7 +68,7 @@ public sealed partial class MineService
   });
   return BattleResult.Parser.ParseFrom(captured.Payload.Span);
  }
- private (BattleResult Response,IReadOnlyList<MineMapState> Maps,SeaTrialBattleEvidence? Battle) Apply(SaveData history,AccountRecord account,EnterWorldResponse world,ExecuteMineCommandRequest request,MineRequestContext context,DateTimeOffset now,MineTitleTimingCapture timing,IReadOnlyList<MineMapState>? frozenMaps,SeaTrialBattleEvidence? frozenBattle,SoulCoreBattleRoleInputs.HistorySelection? roleHistory)
+ private (BattleResult Response,IReadOnlyList<MineMapState> Maps,SeaTrialBattleEvidence? Battle) Apply(SaveData history,AccountRecord account,EnterWorldResponse world,ExecuteMineCommandRequest request,MineRequestContext context,DateTimeOffset now,MineTitleTimingCapture timing,IReadOnlyList<MineMapState>? frozenMaps,SeaTrialBattleEvidence? frozenBattle,SoulCoreBattleRoleInputs.HistorySelection? roleHistory,bool useHomeEquipmentIndex=false)
  {
   var state=account.Mine!;Settle(state,now,timing);ResourceRecovery.Settle(world,now);
   var maps=new List<MineMapState>();var rewards=new List<MineReward>();SeaTrialBattleEvidence? battle=null;var won=false;
@@ -117,7 +117,7 @@ public sealed partial class MineService
    else if(request.Action==MineCommandAction.Battle)
    {
     var cell=Cell(map,request.Position,MineCellKind.Monster);if(!cell.Revealed||cell.Dead)throw Reject("当前格没有已揭示的存活怪物。");var meter=Meter(kind,false);if(state.Meters[meter].Balance<1)throw Reject("战斗次数不足。");
-    battle=Play(history,account,world,request,now,cell.FormationId,frozenBattle,roleHistory);won=BattleFrozenScript.Parser.ParseFrom(battle.Script).Completion==BattleCompletionReason.Victory;state.Meters[meter]=MineRules.Spend(state.Meters[meter],1);
+    battle=Play(history,account,world,request,now,cell.FormationId,frozenBattle,roleHistory,useHomeEquipmentIndex);won=BattleFrozenScript.Parser.ParseFrom(battle.Script).Completion==BattleCompletionReason.Victory;state.Meters[meter]=MineRules.Spend(state.Meters[meter],1);
     if(won){rewards.AddRange(cell.Rewards);cells[cell.Position-1]=cell with{Dead=true,Used=true,RewardClaimed=true};map=map with{Cells=cells};}
    }
    else if(request.Action==MineCommandAction.NextFloor)

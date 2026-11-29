@@ -33,8 +33,8 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
     private readonly Lazy<AcquisitionRewards> rewards=new(()=>new(growth.CatalogRoot));
     public const string Version="personal-partner-recovery-v1";
     public PreviewHeroRecoveryResponse Preview(ulong accountId,PreviewHeroRecoveryRequest request)
-    =>PreviewCore(store.Read(),accountId,request);
-    private PreviewHeroRecoveryResponse PreviewCore(SaveData data,ulong accountId,PreviewHeroRecoveryRequest request)
+    =>PreviewCore(store.Read(),accountId,request).Response;
+    private (PreviewHeroRecoveryResponse Response,PartnerRecoveryPlan Plan) PreviewCore(SaveData data,ulong accountId,PreviewHeroRecoveryRequest request)
     {
         var expected=new PreviewHeroRecoveryRequest{Mode=request.Mode,HeroInstanceIds={request.HeroInstanceIds}};
         if(!expected.Equals(request))throw Reject(ResultCode.BadPayload,"Recovery preview contains fields outside its mode and instance selection.");
@@ -45,8 +45,8 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
         var expiry=checked((ulong)clock.GetUtcNow().AddMinutes(5).ToUnixTimeMilliseconds());
         var quote=new PartnerRecoveryPreview(Version,accountId,request.Mode,request.HeroInstanceIds.ToArray(),expiry,Fingerprint(account,world,partners,plan,OperationKeys(data,accountId)));
         var payload=JsonSerializer.SerializeToUtf8Bytes(quote);
-        return new(){PreviewToken=ByteString.CopyFrom([..payload,..HMACSHA256.HashData(data.TicketSigningKey,payload)]),ExpiresAtMs=expiry,
-            Costs={Reward(95,0,plan.Cost)},Refunds={plan.Refunds.GroupBy(x=>(x.RewardType,x.DefinitionId)).Select(x=>Reward(x.Key.RewardType,x.Key.DefinitionId,x.Aggregate(0uL,(sum,y)=>checked(sum+y.Quantity))))}};
+        return (new(){PreviewToken=ByteString.CopyFrom([..payload,..HMACSHA256.HashData(data.TicketSigningKey,payload)]),ExpiresAtMs=expiry,
+            Costs={Reward(95,0,plan.Cost)},Refunds={plan.Refunds.GroupBy(x=>(x.RewardType,x.DefinitionId)).Select(x=>Reward(x.Key.RewardType,x.Key.DefinitionId,x.Aggregate(0uL,(sum,y)=>checked(sum+y.Quantity))))}},plan);
     }
     public ConfirmHeroRecoveryResponse Confirm(ulong accountId,ConfirmHeroRecoveryRequest request)
     {
@@ -63,8 +63,10 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
                 if(existing.RequestSha256!=FormationReceiptPolicy.Hash(request.ToByteArray())||existing.PartnerRecovery is null)throw Reject(ResultCode.RequestConflict,"Operation ID already belongs to a different recovery.");
                 return Replay(data,existing.PartnerRecovery);
             }
-            var prior=data.Operations.Values.SingleOrDefault(x=>x.PartnerRecovery is {} r&&r.AccountId==accountId&&r.TokenSha256==tokenHash);
-            if(prior is not null)return Replay(data,prior.PartnerRecovery!);
+            var byToken=ActivityReceiptReadIndex.PartnerRecovery(data)
+                ??throw new InvalidDataException("Current partner recovery audit did not publish its exact preview identities.");
+            if(byToken.TryGetValue((accountId,tokenHash),out var priorKey))
+                return Replay(data,data.Operations[priorKey].PartnerRecovery!);
             var now=clock.GetUtcNow();var quote=ReadQuote(data,accountId,request.PreviewToken,now);
             var(account,world,_,partners,_)=heroes.ReadRole(data,accountId,projectionTime:now);
             var plan=Plan(PartnerInvestmentLedger.CurrentHistory(data),account,world,partners,quote.Mode,quote.HeroIds);
@@ -119,14 +121,15 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
             if(mode==HeroRecoveryMode.Rebirth&&definition.Color is not(5 or 6)&&PartnerDevelopmentService.Pristine(hero,partners.States.Single(x=>x.HeroInstanceId==id),account))
                 throw Reject(ResultCode.UnsupportedCommand,"This source partner has no cultivation to reset.");
         }
-        var paid=PartnerInvestmentLedger.PrepareHistory(history,account,world,partners,ids);
+        var prefix=new PartnerInvestmentLedger.HistoryPrefix(history);
+        var paid=PartnerInvestmentLedger.PrepareHistory(prefix,account,world,partners,ids);
         if(paid.Consumed.Any(x=>x.UnknownHistory.Length!=0))throw Reject(ResultCode.RequestConflict,"Recovery history is unproved: "+string.Join(";",paid.Consumed.SelectMany(x=>x.UnknownHistory)));
         var refunds=paid.Refunds.ToList();var claims=paid.Claims.ToList();var materialReturns=new List<PartnerLevelMaterialReturn>();
         var created=refunds.Where(x=>x.RewardType==1).Select(x=>x.Hero!).ToList();var states=refunds.Where(x=>x.RewardType==1).Select(x=>x.Partner!).ToList();
         foreach(var id in ids)
         {
             var hero=All(world).Single(x=>x.HeroInstanceId==id);var definition=growth.Partners.ByDefinition(hero.HeroDefinitionId);
-            AddLevelRefunds(history,account,hero,refunds,claims,created,states,materialReturns);
+            AddLevelRefunds(prefix,account,hero,refunds,claims,created,states,materialReturns);
             if(mode==HeroRecoveryMode.Decompose)
             {
                 var value=PartnerRecoveryCatalog.Source.Value.Bodies[definition.Color];
@@ -145,32 +148,43 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
         if(All(world).Length-ids.Length+restored.Length>PartnerCatalog.MaximumOwnedCount)throw Reject(ResultCode.ItemResourceAtLimit,$"All exact recovery returns exceed{PartnerCatalog.MaximumOwnedCount} partner slots; nothing was consumed.");
         return new(ids,claims.ToArray(),refunds.ToArray(),created.ToArray(),states.ToArray(),mode==HeroRecoveryMode.Rebirth?PartnerRecoveryCatalog.Source.Value.RebirthCost:PartnerRecoveryCatalog.Source.Value.DecomposeCost,materialReturns.ToArray());
     }
-    private void AddLevelRefunds(KeyValuePair<string,OperationRecord>[] history,AccountRecord account,HeroSummary target,List<PartnerPaidCost> refunds,List<PartnerInvestmentClaim> claims,List<byte[]> created,List<byte[]> states,List<PartnerLevelMaterialReturn> materialReturns)
+    private void AddLevelRefunds(PartnerInvestmentLedger.HistoryPrefix history,AccountRecord account,HeroSummary target,List<PartnerPaidCost> refunds,List<PartnerInvestmentClaim> claims,List<byte[]> created,List<byte[]> states,List<PartnerLevelMaterialReturn> materialReturns)
     {
         var initial=growth.Partners.CreateHero(target.HeroDefinitionId,target.HeroInstanceId);uint level=initial.Level;ulong experience=initial.Experience;
-        foreach(var row in history)
+        for(var position=0;position<history.Rows.Length;position++)
         {
-            var operation=row.Value;
+            var row=history.Rows[position];var operation=row.Value;
             if(operation.PartnerRecovery is {} recovery&&recovery.AccountId==account.AccountId&&recovery.Plan.CreatedHeroes.Select(HeroSummary.Parser.ParseFrom).SingleOrDefault(x=>x.HeroInstanceId==target.HeroInstanceId) is{} restored)
             {level=restored.Level;experience=restored.Experience;continue;}
             if(operation.PartnerInvestment is not{} proof||proof.AccountId!=account.AccountId||proof.HeroInstanceId!=target.HeroInstanceId||proof.Kind!="Upgrade")continue;
-            var before=All(EnterWorldResponse.Parser.ParseFrom(proof.WorldBefore)).Single(x=>x.HeroInstanceId==target.HeroInstanceId);
+            var predecessor=EnterWorldResponse.Parser.ParseFrom(proof.WorldBefore);
+            var before=All(predecessor).Single(x=>x.HeroInstanceId==target.HeroInstanceId);
             var after=All(EnterWorldResponse.Parser.ParseFrom(proof.WorldAfter)).Single(x=>x.HeroInstanceId==target.HeroInstanceId);
             if(before.Level!=level||before.Experience!=experience)throw Reject(ResultCode.RequestConflict,"Level history has an unproved transition.");
             level=after.Level;experience=after.Experience;
-            var cost=proof.Costs.Single();var used=PartnerInvestmentLedger.ClaimedHistory(history,row.Key,0);
+            var cost=proof.Costs.Single();var used=history.Claimed(row.Key,0);
             if(used==cost.Quantity)continue;
             if(used!=0)throw new InvalidDataException("A level operation was partially settled without a source rule.");
             claims.Add(new(row.Key,0,cost.Quantity,"Refunded"));refunds.Add(cost);
+            PartnerInvestmentLedger.HistoryPrefix? materialPrefix=null;
+            GetPartnerDevelopmentStateResponse? predecessorPartners=null;
+            ILookup<ulong,PartnerInvestmentClaim>? claimsByMaterial=null;
             foreach(var material in proof.Consumed)
             {
                 if(material.UnknownHistory.Length!=0)throw Reject(ResultCode.RequestConflict,"Consumed upgrade material has unknown cultivation history.");
                 var old=HeroSummary.Parser.ParseFrom(material.Hero);var returned=growth.Partners.CreateHero(old.HeroDefinitionId,old.HeroInstanceId);
-                var prefix=history.TakeWhile(x=>x.Key!=row.Key).ToArray();ValidateMaterialLevelHistory(prefix,account.AccountId,old);
+                materialPrefix??=new(history.Rows[..position]);
+                ValidateMaterialLevelHistory(materialPrefix.Rows,account.AccountId,old);
                 var atConsumption=new AccountRecord{AccountId=account.AccountId,Username="frozen-original-material",PasswordSalt=[],PasswordHash=[],ResumeCredential=[],RegistrationId=[],RegistrationRequestHash="",
                     TrainingInvestments=material.Training is null?null:new(){[material.HeroInstanceId]=material.Training},PromotionInvestments=material.Promotion is null?null:new(){[material.HeroInstanceId]=material.Promotion},HeartMethods=material.HeartMethods};
-                var settled=PartnerInvestmentLedger.PrepareHistory(prefix,atConsumption,EnterWorldResponse.Parser.ParseFrom(proof.WorldBefore),GetPartnerDevelopmentStateResponse.Parser.ParseFrom(proof.PartnersBefore),[material.HeroInstanceId]);
-                var actualClaims=proof.Claims.Where(x=>prefix.Single(y=>y.Key==x.OriginalOperationKey).Value.PartnerInvestment!.HeroInstanceId==material.HeroInstanceId).ToArray();
+                predecessorPartners??=GetPartnerDevelopmentStateResponse.Parser.ParseFrom(proof.PartnersBefore);
+                var settled=PartnerInvestmentLedger.PrepareHistory(materialPrefix,atConsumption,predecessor,predecessorPartners,[material.HeroInstanceId]);
+                if(claimsByMaterial is null)
+                {
+                    var operations=materialPrefix.Rows.ToDictionary(entry=>entry.Key,entry=>entry.Value,StringComparer.Ordinal);
+                    claimsByMaterial=proof.Claims.ToLookup(claim=>operations[claim.OriginalOperationKey].PartnerInvestment!.HeroInstanceId);
+                }
+                var actualClaims=claimsByMaterial[material.HeroInstanceId].ToArray();
                 if(settled.Consumed.Single().UnknownHistory.Length!=0||!JsonSerializer.SerializeToUtf8Bytes(settled.Claims).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(actualClaims)))
                     throw Reject(ResultCode.RequestConflict,"The direct material's cultivation was not completely proved and settled by its actual swallowing transaction.");
                 returned.Level=old.Level;returned.Experience=old.Experience;
@@ -208,9 +222,11 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
         new PartnerRecoveryCultivation(account.TrainingInvestments,account.PromotionInvestments,account.HeartMethods,account.SoulCore){Forbidden=account.Forbidden}))!;
     private static AccountRecord FrozenAccount(PartnerRecoveryReceipt receipt)=>new(){AccountId=receipt.AccountId,Username="frozen-partner-recovery-source",PasswordSalt=[],PasswordHash=[],ResumeCredential=[],RegistrationId=[],RegistrationRequestHash="",
         World=receipt.WorldBefore,PartnerState=receipt.PartnersBefore,TrainingInvestments=receipt.CultivationBefore.Training,PromotionInvestments=receipt.CultivationBefore.Promotion,HeartMethods=receipt.CultivationBefore.Heart,SoulCore=receipt.CultivationBefore.Core,Forbidden=receipt.CultivationBefore.Forbidden,Titles=receipt.TitlesBefore};
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         var history=PartnerInvestmentLedger.CurrentHistory(data);
         for(var index=0;index<history.Length;index++)
         {

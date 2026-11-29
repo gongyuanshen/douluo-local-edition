@@ -77,16 +77,19 @@ public static class GrowthDomainProtocol
         var clean=Without(request.ToByteArray(),GenerationField,false);using var stream=new MemoryStream();stream.Write(clean);
         using(var output=new CodedOutputStream(stream,true)){output.WriteTag(GenerationField,WireFormat.WireType.LengthDelimited);output.WriteBytes(ByteString.CopyFrom(payload.ToArray()));output.Flush();}return stream.ToArray();
     }
-    public static (byte[] Original,ulong Generation) ReadGeneration(IMessage request,uint kind,ulong accountId)
+    public static (byte[] Original,ulong Generation) ReadGeneration(IMessage request,uint kind,ulong accountId) =>
+        ReadGeneration(request.ToByteArray(),kind,accountId);
+
+    internal static (byte[] Original,ulong Generation) ReadGeneration(byte[] raw,uint kind,ulong accountId)
     {
-        using var input=new CodedInputStream(Single(request.ToByteArray(),GenerationField));var seen=new HashSet<uint>();string? version=null;string? source=null;uint actualKind=0;ulong generation=0,owner=0;uint tag;
+        using var input=new CodedInputStream(Single(raw,GenerationField));var seen=new HashSet<uint>();string? version=null;string? source=null;uint actualKind=0;ulong generation=0,owner=0;uint tag;
         while((tag=input.ReadTag())!=0)
         {
             if(!seen.Add(tag))throw new InvalidDataException("Core request generation has a duplicate field.");
             switch(tag){case 10:version=input.ReadString();break;case 16:actualKind=input.ReadUInt32();break;case 24:generation=input.ReadUInt64();break;case 34:source=input.ReadString();break;case 40:owner=input.ReadUInt64();break;default:throw new InvalidDataException("Core request generation has an unknown field or wire type.");}
         }
         if(seen.Count!=5||version!=GenerationVersion||source!=SoulCoreCatalog.SourceSha256||actualKind!=kind||kind is not(1 or 2)||generation==0||owner!=accountId||accountId==0)throw new InvalidDataException("Core request generation source, kind, value or bound account differs.");
-        return(Without(request.ToByteArray(),GenerationField,false),generation);
+        return(Without(raw,GenerationField,false),generation);
     }
     public static void ValidateFields(GrowthState state)
     {

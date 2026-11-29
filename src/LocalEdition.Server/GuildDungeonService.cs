@@ -46,11 +46,12 @@ public sealed partial class GuildDungeonService(LocalStore store, TimeProvider c
         if(!days.TryGetValue(day,out var player)) { player=new();days.Add(day,player); }
         return player;
     }
-    private GuildDungeonDay GuildDay(SaveData data,GuildDungeonWorldState state,ulong id,string day,uint level,ulong sequence)
+    private GuildDungeonDay GuildDay(SaveData data,GuildDungeonWorldState state,ulong id,string day,uint level,ulong sequence,
+        GuildDungeonResetService.History? resetHistory=null)
     {
         if(!state.Guilds.TryGetValue(id,out var guild)) { guild=new();state.Guilds.Add(id,guild); }
         if(!guild.Days.TryGetValue(day,out var value))
-        { var start=GuildDungeonResetService.DayStart(data,catalog.Value,id,guild.HighestChapter,level,day,sequence);value=new() { StartingChapter=start,ActiveChapter=start };guild.Days.Add(day,value); }
+        { var start=GuildDungeonResetService.DayStart(data,catalog.Value,id,guild.HighestChapter,level,day,sequence,resetHistory);value=new() { StartingChapter=start,ActiveChapter=start };guild.Days.Add(day,value); }
         return value;
     }
     private GuildDungeonEncounter Encounter(GuildDungeonDay day,uint chapter,uint group)
@@ -70,13 +71,16 @@ public sealed partial class GuildDungeonService(LocalStore store, TimeProvider c
         state.Guilds[guildId].HighestChapter=Math.Max(state.Guilds[guildId].HighestChapter,next);
         if(next<day.StartingChapter+3) day.ActiveChapter=next;
     }
-    private static void Gate(SaveData data,AccountRecord account,EnterWorldResponse world,GuildExpectation expected,long at)
+    private static (GuildLevelRule Rule,ulong Experience) Gate(SaveData data,AccountRecord account,EnterWorldResponse world,GuildExpectation expected,long at)
     {
         var state=Require(data); GuildProtocol.Require(data,account.AccountId,expected);
         if(account.GuildDungeonRuleVersion!=Version || data.GuildResearch is null) throw new InvalidDataException("Role dungeon/research activation is incomplete.");
         if(at<state.ObservedAtMs || at<data.Guilds!.ObservedAtMs || (ulong)at<world.Ready.ServerTimeMs || data.GuildDungeonReset is { } reset && at<reset.ObservedAtMs) throw new InvalidDataException("Dungeon clock precedes a durable observation.");
         if(expected.GuildId==0 || !data.Guilds.Guilds[expected.GuildId].Members.ContainsKey(account.AccountId)) throw Reject((ResultCode)34,"A current actual guild membership is required.");
-        if(world.Profile.Baseline.Role.Level<38 || GuildService.EconomyLevel(data,expected.GuildId).Level<2) throw Reject((ResultCode)29,"Guild dungeon requires role38 and guild2.");
+        if(world.Profile.Baseline.Role.Level<38)throw Reject((ResultCode)29,"Guild dungeon requires role38 and guild2.");
+        var progress=GuildService.EconomyProgress(data,expected.GuildId);
+        if(progress.Rule.Level<2)throw Reject((ResultCode)29,"Guild dungeon requires role38 and guild2.");
+        return progress;
     }
     private static void Request(GuildDungeonBattleRequest request,GuildExpectation expected)
     {
@@ -88,21 +92,24 @@ public sealed partial class GuildDungeonService(LocalStore store, TimeProvider c
     {
         Request(request,expected); var raw=request.ToByteArray();var key=Key(id,235,request.OpId);var hash=FormationReceiptPolicy.Hash(raw);
         new GuildService(store,clock,catalogRoot).SettleNow();
-        return store.Commit(data=>
+        return store.CommitWithBattleEquipmentKeys(id,(data,equipmentKeys)=>
         {
             var state=Require(data);var account=WorldService.RequireAccount(data,id);var world=WorldService.ReadSavedWorld(account);var now=clock.GetUtcNow();var at=now.ToUnixTimeMilliseconds();
-            Gate(data,account,world,expected,at);
+            var beforeProgress=Gate(data,account,world,expected,at);
+            var guilds=new GuildService(store,clock,catalogRoot);
             if(data.Operations.TryGetValue(key,out var old))
             {
                 ValidateCommitted(data,key,old);
                 if(old.RequestSha256!=hash || old.GuildDungeonReceipt!.Expected!=expected) throw Reject(ResultCode.RequestConflict,"Guild dungeon op_id has different actual parameters.");
                 var replay=BattleResult.Parser.ParseFrom(old.Response);var replayCommit=GuildDungeonBattleCommit.Parser.ParseFrom(replay.StateOps);replayCommit.Replayed=true;
-                rewards.Value.Reconcile(replayCommit.Grant,world);replayCommit.JsonPayload=Mutation(data,id,expected,true,old.GuildDungeonReceipt);
-                replayCommit.Grant=GuildResearchPublication.Stamp(replayCommit.Grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);
+                var replayEntry=guilds.Entry(data,id,beforeProgress);
+                rewards.Value.Reconcile(replayCommit.Grant,world);
+                replayCommit.JsonPayload=Mutation(data,id,expected,true,world,replayEntry,old.GuildDungeonReceipt);
+                replayCommit.Grant=GuildResearchPublication.Stamp(replayCommit.Grant,replayEntry,id,world.Formation.Baseline.CombatPower);
                 replay.StateOps=replayCommit.ToByteString();return replay;
             }
             if(now.ToOffset(TimeSpan.FromHours(8)).Hour is <10 or >=22) throw Reject(ResultCode.ActivityUnavailable,"Guild dungeon attack window is10:00–21:59.");
-            var rule=catalog.Value.Chapter(request.CheckpointId);var level=GuildService.EconomyLevel(data,expected.GuildId).Level;
+            var rule=catalog.Value.Chapter(request.CheckpointId);var level=beforeProgress.Rule.Level;
             if(level<rule.MinimumGuildLevel) throw Reject((ResultCode)29,"Source chapter guild level is not reached.");
             var before=Hash(state);var dayKey=Day(now);var player=PlayerDay(state,id,dayKey);var day=GuildDay(data,state,expected.GuildId,dayKey,level,state.NextSequence);Advance(state,expected.GuildId,day);
             if(request.CheckpointId!=day.ActiveChapter) throw Reject(ResultCode.ActivityUnavailable,"Only the current shared source chapter can be attacked.");
@@ -111,7 +118,7 @@ public sealed partial class GuildDungeonService(LocalStore store, TimeProvider c
             if(player.Attempts>=BaseAttempts(now)+player.Purchased) throw Reject(ResultCode.ItemNotEnough,"Account business-day dungeon attempts are exhausted.");
             var beforeHp=encounter.Hp.ToArray();var sequence=state.NextSequence;var diamond=Balance(world,3);var contribution=Balance(world,57);var attempts=player.Attempts;
             var core=DungeonService.CoreContext(account);var title=TitleEffects.Capture(account,world,now);var research=GuildResearchEffects.Capture(data,id);
-            var players=(dungeon ?? throw new InvalidOperationException("Dungeon battle engine is required for235.")).PrepareCurrentBattlePlayers(data,account,world,now);
+            var players=(dungeon ?? throw new InvalidOperationException("Dungeon battle engine is required for235.")).PrepareCurrentBattlePlayersWithEquipmentKeys(data,account,world,now,equipmentKeys);
             var run=DungeonBattleSimulation.Simulate(sequence,new BattleScenario(request.CheckpointId,Version) { BattleType=10,GuildDungeonFaction=request.Group },
                 players.Concat(catalog.Value.CreateEnemies(request.CheckpointId,request.Group,beforeHp)).ToArray(),draw??RandomNumberGenerator.GetInt32);
             var hp=Enumerable.Range(7,6).Select(position=>run.FinalHealthByPosition.GetValueOrDefault((uint)position)).ToArray();
@@ -130,8 +137,10 @@ public sealed partial class GuildDungeonService(LocalStore store, TimeProvider c
             var operation=new OperationRecord { ReceiptFormat=Version,GuildDungeonReceipt=receipt,RequestSha256=hash,Response=[],CommittedAtMs=at };
             data.Operations.Add(key,operation);
             Advance(state,expected.GuildId,day);
-            grant=GuildResearchPublication.Stamp(grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);
-            var commit=GuildProtocol.Bind(new GuildDungeonBattleCommit { JsonPayload=Mutation(data,id,expected,false,receipt),Grant=grant,Damage=damage,Won=killed,
+            // The pending 235 is now in the draft and can change XP; do not reuse the pre-battle level.
+            var finalEntry=guilds.Entry(data,id);
+            grant=GuildResearchPublication.Stamp(grant,finalEntry,id,world.Formation.Baseline.CombatPower);
+            var commit=GuildProtocol.Bind(new GuildDungeonBattleCommit { JsonPayload=Mutation(data,id,expected,false,world,finalEntry,receipt),Grant=grant,Damage=damage,Won=killed,
                 MemberContribution=checked(reward+kill),KillContribution=kill,IsLastAttack=killed,GuildExperience=experience,BattleBackground=rule.BattleBackground },expected);
             var script=run.Script.ToByteArray();using var stream=new MemoryStream();using(var zip=new GZipStream(stream,CompressionLevel.Optimal,true))zip.Write(script);
             var result=new BattleResult { BattleId=sequence,Compression=BattleScriptCompression.Gzip,FrozenScript=ByteString.CopyFrom(stream.ToArray()),

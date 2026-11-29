@@ -40,7 +40,12 @@ public static class SevenDayRebateSpending
     {
         var resources = new BanxiaResourceCatalog(catalogRoot);
         var baseShop = ShopCatalog.Parser.ParseFrom(resources.ReadCatalog("ShopCatalog.bytes"));
-        var shops = new NormalShopCatalog(catalogRoot).Offers.Where(x => x.Value.RuleVersion != FestivalSendSupplyCatalog.Version && x.Value.RuleVersion != LuckyDrawSupplyCatalog.Version && x.Value.RuleVersion != TimedDressSupplyCatalog.Version && x.Value.RuleVersion != TemporaryVipSupplyCatalog.Version && x.Value.RuleVersion != PermanentDressSupplyCatalog.Version).OrderBy(x => x.Key).ToDictionary(x => x.Key,
+        // These additive offers have independent source receipts and must not
+        // rewrite the signed price table of older seven-day windows.
+        var shops = new NormalShopCatalog(catalogRoot).Offers.Where(x => x.Value.RuleVersion is not (
+            FestivalSendSupplyCatalog.Version or LuckyDrawSupplyCatalog.Version or TimedDressSupplyCatalog.Version or
+            TemporaryVipSupplyCatalog.Version or PermanentDressSupplyCatalog.Version or
+            PeakArenaCatalog.ShopVersion or CrossServerHegemonyCatalog.ShopVersion)).OrderBy(x => x.Key).ToDictionary(x => x.Key,
             x => new SevenDayRebateShopCost(Sum(x.Value.Runtime.Costs.Select(c => (c.RewardType, c.Quantity))), x.Value.Prices));
         foreach (var id in new[] { 40002u, 40003u })
         {
@@ -89,6 +94,11 @@ public static class SevenDayRebateSpending
     public static ulong GrossCost(string key, OperationRecord record, AccountRecord beforeAccount, SevenDayRebateSpendingRules rules)
     {
         ValidateRules(rules);
+        return DecodeGrossCost(key, record, beforeAccount, rules);
+    }
+
+    internal static ulong DecodeGrossCost(string key, OperationRecord record, AccountRecord beforeAccount, SevenDayRebateSpendingRules rules)
+    {
         var parts = key.Split('/');
         if (parts.Length != 3 || !ulong.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var owner) || owner != beforeAccount.AccountId)
             throw new InvalidDataException("Seven-day expense key is not the exact source account identity.");
@@ -106,12 +116,18 @@ public static class SevenDayRebateSpending
                 if (quote.Phase != step.OpenCount || quote.TreasureId != step.BoxId) throw Missing("sweep paid-box quote binding");
                 return quote.QuotedDiamondCost;
             }
-            if (parts[1] is MineService.WeeklyNamespace or ArenaService.RulerEventNamespace or ArenaService.GodKingEventNamespace or ArenaService.PeakRoadEventNamespace or ForbiddenService.PatrolSystemNamespace or ForbiddenService.SweepStepNamespace or ZeroPurchaseService.EventNamespace or SourceMineService.EventNamespace or TemporaryVipService.EventNamespace) return 0;
+            if (parts[1] is MineService.WeeklyNamespace or ArenaService.RulerEventNamespace or ArenaService.GodKingEventNamespace or ArenaService.PeakRoadEventNamespace or ForbiddenService.PatrolSystemNamespace or ForbiddenService.SweepStepNamespace or ZeroPurchaseService.EventNamespace or SourceMineService.EventNamespace or FieldFightService.EventNamespace or CrossFieldFightService.CrossEventNamespace or TemporaryVipService.EventNamespace) return 0;
+            if (CrossFoundationService.IsMirrorNamespace(parts[1]) && CrossFoundationService.IsMirrorReceipt(record)) return record.CrossDragonLegendMirror?.DiamondCost ?? 0;
+            if (record.P3cHomeCrossReceipt is { } tourney && parts[1] == $"cross.{tourney.Feature}") return 0;
             throw new InvalidDataException("Unknown seven-day system receipt namespace: " + parts[1]);
         }
         switch (command)
         {
             case 68: return Shop(record, EnterWorldResponse.Parser.ParseFrom(beforeAccount.World), rules);
+            case 69:
+                // B06: the VIP super-value gift debits its source diamond price (user decision: counts as spending).
+                NeedFormat(record, ShopService.VipGiftReceiptFormat);
+                return (record.ShopVipGiftClaim ?? throw Missing(key)).Price;
             case 70: return Recruit(record, EnterWorldResponse.Parser.ParseFrom(beforeAccount.World), rules);
             case 45: return Bone(record, EnterWorldResponse.Parser.ParseFrom(beforeAccount.World), rules);
             case 52:
@@ -132,8 +148,7 @@ public static class SevenDayRebateSpending
             {
                 NeedFormat(record, HiddenWeaponSourceCatalog.Version, HiddenWeaponService.HeartContextReceiptFormat, HiddenWeaponService.CoreContextReceiptFormat);
                 var request = PurchaseHiddenWeaponAncientShopRequest.Parser.ParseFrom(Read<HiddenWeaponReceipt>(record.Response).Request);
-                var offer = new HiddenWeaponSourceCatalog().Source.AncientShop.Single(x => x.ProductId == request.ProductId);
-                return checked(Sum(offer.Costs.Select(x => (x.RewardType, x.Quantity))) * request.Count);
+                return checked(HiddenWeaponSourceCatalog.AncientShopDiamondCost(request.ProductId) * request.Count);
             }
             case 92: return WingGemRemoval(record);
             case 95:
@@ -219,6 +234,8 @@ public static class SevenDayRebateSpending
                 return checked(50UL * DLHH.Protocol.Guild.V1.GuildBossTargetRequest.Parser.ParseFrom(boss.Request).Quantity);
             case 172: return GuildWar(record, rules);
             case 179: return Activity(record, beforeAccount);
+            case 190 when record.ReceiptFormat == HeroMirrorService.Version:
+                return HeroMirrorService.PaidDiamonds(record);
             case 185:
             case 190:
                 if (record.PartnerRecovery is not { } recovery || record.ReceiptFormat != PartnerRecoveryService.Version) throw Missing(key);
@@ -243,6 +260,7 @@ public static class SevenDayRebateSpending
                 return Sum(DLHH.Protocol.GodKing.V1.BuyGodKingMatchCountResponse.Parser.ParseFrom(king.Response).Costs.Select(x => (x.RewardType, x.Quantity)));
             case 219: return Horse(record);
             case 221:
+                if (CrossGroupDupService.IsLeaderReceipt(record)) return 0;
                 if (record.GroupDupReceipt is not { } group || record.ReceiptFormat != GroupDupCatalog.Version) throw Missing(key);
                 return group.Purchase?.Cost ?? 0;
             case 224: return Growth(record);
@@ -259,7 +277,21 @@ public static class SevenDayRebateSpending
                 NeedFormat(record, OpeningFundService.Version);
                 if (record.OpeningFundTransaction is null) throw Missing(key);
                 return 0; // Refundable investment principal is not consumption under SD-refund-local-v1.
-            case 259: return Feature(record, rules);
+            case 259:
+                if (record.ReceiptFormat == DungeonService.FoeReceiptFormat)
+                {
+                    DungeonService.ValidateFoeBattle(record,key);
+                    var fact=record.FoeBattle!;
+                    var before=WorldService.ReadSavedWorld(beforeAccount);
+                    ResourceRecovery.Settle(before,DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs));
+                    var wallet=before.Wallet.Baseline.Currencies;
+                    if (before.Profile.Baseline.Role.Level!=fact.Level || wallet.Single(x=>x.CurrencyId==3).Balance!=fact.DiamondsBefore ||
+                        wallet.Single(x=>x.CurrencyId==2).Balance!=fact.CoinsBefore || wallet.Single(x=>x.CurrencyId==5).Balance!=fact.StaminaBefore ||
+                        (before.Inventory.Baseline.Items.SingleOrDefault(x=>x.ItemId==40043)?.Quantity??0)!=fact.ItemBefore)
+                        throw new InvalidDataException("External invasion expense does not match the real pre-transaction wallet, inventory or level.");
+                    return 0;
+                }
+                return Feature(record, rules);
             case 271:
                 NeedFormat(record, AncientRuinsService.ReceiptFormat);
                 var ruin = record.AncientRuinsReceipt ?? throw Missing(key);
@@ -271,13 +303,27 @@ public static class SevenDayRebateSpending
                     DLHH.Protocol.AncientRuins.V1.AncientRuinsAction.Enter or DLHH.Protocol.AncientRuins.V1.AncientRuinsAction.Challenge => 0,
                     _ => throw Missing("271 source action")
                 };
+            case 214:
+            {
+                var peakTx = record.PeakArenaHomeTx ?? throw Missing("214 PeakArena cheer source");
+                if (record.ReceiptFormat != PeakArenaCatalog.Version || peakTx.Command != 214 || peakTx.DiamondSpent != PeakArenaCatalog.CheerCostDiamonds)
+                    throw Missing("214 PeakArena cheer diamond cost");
+                return peakTx.DiamondSpent;
+            }
+            case 135:
+                UserBarrageService.ValidateOperationSource(record, command);
+                return 0;
+            case SocialMailService.Command:
+                NeedFormat(record, SocialMailService.Version);
+                if (record.SocialMail is null) throw Missing(key);
+                return 0;
             // These concrete existing commands have no diamond-debit path in the pinned parent sources.
             case 7: case 10: case 12: case 13: case 14: case 15: case 16: case 17: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30:
             case 33: case 34: case 35: case 36: case 37: case 38: case 41: case 42: case 43: case 44: case 46: case 48: case 49: case 50:
-            case 53: case 54: case 55: case 56: case 61: case 62: case 64: case 67: case 69: case 71: case 72: case 73: case 74: case 75: case 76: case 77:
+            case 53: case 54: case 55: case 56: case 61: case 62: case 64: case 67: case 71: case 72: case 73: case 74: case 75: case 76: case 77:
             case 82: case 83: case 85: case 86: case 87: case 88: case 89: case 90: case 91: case 93: case 97: case 98: case 99: case 100: case 101: case 102: case 104: case 105: case 106: case 107: case 109: case 110: case 111: case 112: case 113: case 114: case 115: case 120:
-            case 122: case 123: case 125: case 126: case 127: case 129: case 130: case 133: case 139: case 150: case 152: case 155: case 156: case 157: case 167: case 168: case 171: case 173: case 174: case 175: case 176: case 177: case 178:
-            case 199: case 201: case 208: case 210: case 220: case 223: case 226: case 229: case 231: case 235: case 237: case 243: case 246: case 247: case 248: case 251: case 255: case 257: case 261: case 266: case 267: case 269: case 273: case 277:
+            case 122: case 123: case 125: case 126: case 127: case 129: case 130: case 133: case 139: case 150: case 151: case 152: case 155: case 156: case 157: case 167: case 168: case 171: case 173: case 174: case 175: case 176: case 177: case 178:
+            case 197: case 199: case 201: case 208: case 210: case 213: case 220: case 223: case 226: case 229: case 231: case 232: case 235: case 237: case 243: case 246: case 247: case 248: case 251: case 255: case 257: case 261: case 266: case 267: case 269: case 273: case 277:
                 if (!KnownNonSpendingFormat(command, record.ReceiptFormat)) throw Missing("nonspending command/format " + key + ":" + record.ReceiptFormat);
                 return 0;
             default: throw new InvalidDataException($"Seven-day gross expense has no exact command/format decoder: {key}, {record.ReceiptFormat ?? "legacy-null"}.");
@@ -343,6 +389,17 @@ public static class SevenDayRebateSpending
         if (!rules.Shops.TryGetValue(row.After.OfferId, out var cost))
         {
             if (SoulCoreCatalog.IsScoreOffer(row.After.OfferId)) return 0;
+            if (AncientDragonShopCatalog.IsOffer(row.After.OfferId) &&
+                record.NormalShopRuleVersion == AncientDragonShopCatalog.Version &&
+                record.NormalShopSourceSha256 == AncientDragonShopCatalog.SourceSha256)
+                return 0;
+            if (PeakArenaCatalog.IsShopOffer(row.After.OfferId) &&
+                record.NormalShopRuleVersion == PeakArenaCatalog.ShopVersion && record.NormalShopSourceSha256 == PeakArenaCatalog.SourceSha256)
+                return 0;
+            if (CrossServerHegemonyCatalog.IsShopOffer(row.After.OfferId) &&
+                record.NormalShopRuleVersion == CrossServerHegemonyCatalog.ShopVersion &&
+                record.NormalShopSourceSha256 == CrossServerHegemonyCatalog.SourceSha256)
+                return 0;
             throw Missing("68 frozen offer " + row.After.OfferId);
         }
         if (cost.Prices.Length == 0) return checked(cost.DiamondCost * quantity);
@@ -457,6 +514,8 @@ public static class SevenDayRebateSpending
 
     private static ulong Activity(OperationRecord record, AccountRecord beforeAccount)
     {
+        if (record.VoucherCampaignFact is { } f25 && record.ReceiptFormat == VoucherCampaignService.Format)
+            return f25.DiamondCost;
         if (record.ReceiptFormat is null && (record.SignInRuleVersion == SignInCatalog.Version || record.LevelGiftRuleVersion == LevelGiftCatalog.Version)) return 0;
         NeedFormat(record, SourceMineService.Version, NightMarketService.Version, NightMarketBuffService.Version, NightMarketVoucherService.Version,
             SausageFeastService.Version, LevelGiftService.ExchangeReceiptFormat, LevelGiftService.DiamondReceiptFormat, PremiumRouletteService.Version, PremiumRouletteService.WeekendVersion, PremiumRouletteService.WeekendDiamondVersion, MonthCardService.Version, PrivilegeInvestmentService.Version, SignInAdvancedMigration.ClaimFormat);
@@ -493,10 +552,7 @@ public static class SevenDayRebateSpending
             return checked(NightMarketBuffCatalog.Shared.Goods[(response.TargetType, response.ActionId)].DiamondCost * record.NightMarketBuffTransaction!.Quantity);
         if (record.ReceiptFormat == NightMarketVoucherService.Version)
             return checked(NightMarketVoucherCatalog.Shared.Goods[(response.TargetType, response.ActionId)].DiamondCost * record.NightMarketVoucherTransaction!.Quantity);
-        using var stream = typeof(NightMarketService).Assembly.GetManifestResourceStream("NightMarket.source.json") ?? throw Missing("night-market embedded source");
-        using var source = JsonDocument.Parse(stream);
-        var row = source.RootElement.GetProperty("goods").EnumerateArray().Single(x => x.GetProperty("fairType").GetUInt32() == response.TargetType && x.GetProperty("position").GetUInt32() == response.ActionId);
-        return checked(row.GetProperty("diamondCost").GetUInt64() * record.NightMarketTransaction!.Quantity);
+        return checked(NightMarketService.PurchaseDiamondCost(response.TargetType, response.ActionId) * record.NightMarketTransaction!.Quantity);
     }
 
     private static ulong Horse(OperationRecord record)
@@ -562,12 +618,15 @@ public static class SevenDayRebateSpending
         throw Missing("228 format");
     }
 
+    internal static GuildDungeonReceipt? GuildDungeonPurchase(OperationRecord record) =>
+        record.ReceiptFormat == GuildDungeonService.Version && record.GuildDungeonReceipt is { Command: 234 } purchase ? purchase : null;
+
     private static ulong GuildFeature(OperationRecord record)
     {
-        if (record.GuildDungeonReceipt is { Command: 234 } dungeon && record.ReceiptFormat == GuildDungeonService.Version)
+        if (GuildDungeonPurchase(record) is { } dungeon)
         {
-            var request = DLHH.Protocol.Guild.V1.GuildFeatureActionRequest.Parser.ParseFrom(dungeon.Request);
-            return checked(50UL * request.Quantity);
+            if (dungeon.DiamondAfter >= dungeon.DiamondBefore) throw Missing("234 positive diamond debit");
+            return dungeon.DiamondBefore - dungeon.DiamondAfter;
         }
         if (record.GuildTimedShopReceipt is { Command: 234 } shop && record.ReceiptFormat == GuildTimedShopService.Version)
         {
@@ -623,7 +682,12 @@ public static class SevenDayRebateSpending
             if (record.LuckyDrawTransaction is null) throw Missing("259 LuckyDraw item-draw source");
             return 0;
         }
-        if (record.ReceiptFormat is BeastCatalog.Version or BeastService.CoreContextReceiptFormat or SourceSalesService.Version or TitleAcquisitionService.ReceiptFormat or PartnerStarService.Version or FunAnswerRules.Version) return 0;
+        if (record.ReceiptFormat == CrossServerHegemonyCatalog.Version)
+        {
+            var hegTx = record.HegemonyHomeAction ?? throw Missing("259 CrossServerHegemony source");
+            return hegTx.DiamondSpent;
+        }
+        if (record.ReceiptFormat is BeastCatalog.Version or BeastService.CoreContextReceiptFormat or SourceSalesService.Version or TitleAcquisitionService.ReceiptFormat or PartnerStarService.Version or FunAnswerRules.Version or CrossFieldFightService.Version) return 0;
         throw Missing("259 feature format");
     }
 
@@ -635,11 +699,11 @@ public static class SevenDayRebateSpending
     private static bool KnownNonSpendingFormat(ushort command, string? format) => format is null || (command, format) switch
     {
         (155, SevenDayRebateCatalog.Version) => true,
+        (VoucherRedemptionService.Command, VoucherRedemptionService.Version) => true,
         (201 or 223 or 261, SoulCoreService.ReceiptFormat or SoulCoreService.BattleReceiptFormat) => true,
         (72, TitleService.ReceiptFormat or TitleService.LegacyReceiptFormat) => true,
         (266, TitleService.BadgeReceiptFormat) => true,
         (133, ChatService.Version or ChatService.GuildVersion or ChatService.TeamVersion) => true,
-        (135, UserBarrageService.Version) => true,
         (19 or 20 or 23 or 24 or 25 or 26 or 27 or 28 or 29 or 30, GuildService.Version) => true,
         (171 or 173 or 174 or 175 or 176 or 177 or 178, GuildWarService.Version) => true,
         (167, GuildBossService.Version) => true,
@@ -648,6 +712,7 @@ public static class SevenDayRebateSpending
         (61 or 62 or 71, ArenaCatalog.Version or ArenaService.CoreContextReceiptFormat) => true,
         (64, ArenaService.RulerReceiptFormat) => true,
         (208 or 210, ArenaService.GodKingReceiptFormat) => true,
+        (213 or 232, PeakArenaCatalog.Version) => true,
         (37 or 120, EquipmentService.PaidHistoryFormat) => true,
         (41 or 42 or 43 or 44 or 46, SoulBoneCatalog.Version) => true,
         (48 or 49 or 50, SoulBoneRobCatalog.Version or SoulBoneRobService.CoreContextReceiptFormat or SoulBoneRobService.PvpReceiptFormat) => true,
@@ -660,6 +725,8 @@ public static class SevenDayRebateSpending
         (223, HeartMethodCatalog.Version or HeartMethodService.CoreContextReceiptFormat) => true,
         (73, PartnerDevelopmentService.RuleVersion or PartnerDevelopmentService.MaterialRuleVersion) => true,
         (53 or 152, MonthCardService.Version) => true,
+        (MonthCardService.PurchaseCommand, MonthCardService.PurchaseVersion) => true,
+        (VoucherCommerceService.Command, VoucherCommerceService.Version) => true,
         (53, TemporaryVipService.ReceiptFormat) => true,
         (53, LuckyDrawService.BoxUseReceiptFormat) => true,
         (53, FestivalPlayerSendService.Version) => true,
@@ -669,8 +736,9 @@ public static class SevenDayRebateSpending
         (139, ForbiddenCatalog.Version) => true,
         (54 or 55 or 56, RemainingInventoryCatalog.ReceiptFormat) => true,
         (237, SignInAdvancedMigration.QualifierFormat) => true,
+        (197, DragonTreasureWireSchema.RankVersion) => true,
         (246 or 247, OpeningFundService.Version) => true,
-        (257, ClaimCenterService.Version) => true,
+        (257, ClaimCenterService.Version or ClaimCenterService.FieldFightVersion or ClaimCenterService.VoucherClaimVersion) => true,
         (251, RecruitU06Catalog.Version) => true,
         (33 or 67 or 237, SeaTrialCatalog.Version or SeaTrialService.CoreContextReceiptFormat) => true,
         (33, DailyDungeonCatalog.Version) => true,

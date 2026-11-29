@@ -16,28 +16,76 @@ public static class GuildWarIncome
 
     public static ulong Before(SaveData data,ulong accountId,ushort command,byte[] rawRequest)
     {
-        if(data.GuildWar is null)
+        if(data.GuildWar is not {} state)
         {
-            if(data.Operations.Values.Any(record=>record.GuildWarIncomePrefix is not null))throw new InvalidDataException("War income context cannot exist before explicit domain activation.");
+            RequireNoPreActivationPrefix(data);
             return 0;
         }
         var audit=data.FormationReceiptAudit??throw new InvalidDataException("Historical War income requires the original protected receipt append order.");
         var hash=FormationReceiptPolicy.Hash(rawRequest);
         var matches=audit.CurrentReceipts.Select((row,index)=>(row,index)).Where(pair=>pair.row.AccountId==accountId && pair.row.Command==command &&
             data.Operations[pair.row.OperationKey].RequestSha256==hash).Take(2).ToArray();
-        if(matches.Length!=1)throw new InvalidDataException("Historical War income requires exactly one protected account/command/request identity.");
+        if(matches.Length!=1)throw MissingIdentity();
         var match=matches[0];
-        var record=data.Operations[match.row.OperationKey];
-        if(match.row.RecordSha256!=FormationReceiptPolicy.RecordHash(record))throw new InvalidDataException("War prefix source record differs from its protected hash.");
-        if(match.index<data.GuildWar.ActivationReceiptFloor)
+        return Resolve(state,match.row,data.Operations[match.row.OperationKey],match.index);
+    }
+
+    private static void RequireNoPreActivationPrefix(SaveData data)
+    {
+        if(data.Operations.Values.Any(record=>record.GuildWarIncomePrefix is not null))
+            throw new InvalidDataException("War income context cannot exist before explicit domain activation.");
+    }
+
+    private static InvalidDataException MissingIdentity() =>
+        new("Historical War income requires exactly one protected account/command/request identity.");
+
+    private static ulong Resolve(GuildWarWorldState state,LegacyFormationReceipt row,OperationRecord record,int index)
+    {
+        if(row.RecordSha256!=FormationReceiptPolicy.RecordHash(record))throw new InvalidDataException("War prefix source record differs from its protected hash.");
+        if(index<state.ActivationReceiptFloor)
         {
             if(record.GuildWarIncomePrefix is not null)throw new InvalidDataException("A pre-activation operation acquired a later War income prefix.");
             return 0;
         }
         var prefix=record.GuildWarIncomePrefix;
-        if(prefix is null || prefix.Version!=Version || prefix.WarNextSequence==0 || prefix.WarNextSequence>data.GuildWar.NextSequence)
+        if(prefix is null || prefix.Version!=Version || prefix.WarNextSequence==0 || prefix.WarNextSequence>state.NextSequence)
             throw new InvalidDataException("A post-activation source receipt lacks its explicit frozen War income prefix.");
         return prefix.WarNextSequence;
+    }
+
+    // The audited operations and append registry must remain unchanged for this validation run.
+    internal sealed class History
+    {
+        private readonly GuildWarWorldState? _state;
+        private readonly Dictionary<(ulong Account,ushort Command,string RequestHash),
+            (LegacyFormationReceipt Row,OperationRecord Record,int Index)?> _sources=[];
+
+        internal History(SaveData data)
+        {
+            _state=data.GuildWar;
+            if(_state is null)
+            {
+                RequireNoPreActivationPrefix(data);
+                return;
+            }
+            var audit=data.FormationReceiptAudit??throw new InvalidDataException("Historical War income requires the original protected receipt append order.");
+            for(var index=0;index<audit.CurrentReceipts.Length;index++)
+            {
+                var row=audit.CurrentReceipts[index];
+                var record=data.Operations[row.OperationKey];
+                var key=(row.AccountId,row.Command,record.RequestSha256);
+                if(!_sources.TryAdd(key,(row,record,index)))
+                    _sources[key]=null; // An ambiguous identity must fail even if one of the records is otherwise valid.
+            }
+        }
+
+        internal ulong Before(ulong accountId,ushort command,byte[] rawRequest)
+        {
+            if(_state is null)return 0;
+            if(!_sources.TryGetValue((accountId,command,FormationReceiptPolicy.Hash(rawRequest)),out var match) || match is not {} source)
+                throw MissingIdentity();
+            return Resolve(_state,source.Row,source.Record,source.Index);
+        }
     }
 
     public static void Validate(SaveData data)

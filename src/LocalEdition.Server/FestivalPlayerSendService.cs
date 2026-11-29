@@ -3,9 +3,11 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Catalog.V1;
+using DLHH.Protocol.Hero.V1;
 using DLHH.Protocol.Inventory.V1;
 using DLHH.Protocol.ItemUse.V1;
 using DLHH.Protocol.Mail.V1;
+using DLHH.Protocol.Profile.V1;
 using DLHH.Protocol.Wallet.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
@@ -124,7 +126,7 @@ public sealed class FestivalPlayerSendService
                 };
                 ValidateCandyOperation(candyOp, key, 53, _allItemIds);
                 data.Operations.Add(key, candyOp);
-                FormationReceiptPolicy.AddCurrent(data, key, candyOp);
+                _store.RegisterFinalReceipt(data, key, candyOp);
                 return mutation;
             }
 
@@ -222,7 +224,7 @@ public sealed class FestivalPlayerSendService
             };
             ValidateSendOperation(sendOp, key, 53, _growth, _allItemIds);
             data.Operations.Add(key, sendOp);
-            FormationReceiptPolicy.AddCurrent(data, key, sendOp);
+            _store.RegisterFinalReceipt(data, key, sendOp);
             return sendMutation;
         });
     }
@@ -247,52 +249,76 @@ public sealed class FestivalPlayerSendService
     {
         if (data.Forbidden?.Friends is not { } graph)
             return [];
-        var blocks = data.FriendEnergy?.Blocks;
         var candidates = graph.Accepted
             .Where(row => row.FirstAccountId == senderAccountId || row.SecondAccountId == senderAccountId)
             .Select(row => row.FirstAccountId == senderAccountId ? row.SecondAccountId : row.FirstAccountId)
-            .Distinct()
-            .OrderBy(id => id)
-            .ToArray();
+            .Where(id => id != 0 && id != senderAccountId).ToHashSet();
+        if (candidates.Count == 0) return [];
+        if (data.FriendEnergy is { } relations)
+            candidates.ExceptWith(relations.Blocks.Where(row => row.AccountId == senderAccountId || row.TargetId == senderAccountId)
+                .Select(row => row.AccountId == senderAccountId ? row.TargetId : row.AccountId));
+        if (candidates.Count == 0) return [];
+        var roles = data.Accounts.Where(row => row.World is not null && candidates.Contains(row.AccountId)).ToDictionary(row => row.AccountId);
 
-        var result = new List<ulong>(candidates.Length);
-        foreach (var peerId in candidates)
+        var result = new List<ulong>(candidates.Count);
+        foreach (var peerId in candidates.Order())
         {
-            if (peerId == 0 || peerId == senderAccountId) continue;
-            if (blocks is not null && blocks.Any(b =>
-                    (b.AccountId == senderAccountId && b.TargetId == peerId) ||
-                    (b.AccountId == peerId && b.TargetId == senderAccountId)))
-                continue;
-            var peer = data.Accounts.SingleOrDefault(a => a.AccountId == peerId && a.World is not null);
-            if (peer is null) continue;
-            var peerWorld = WorldService.ReadSavedWorld(peer);
-            if (!TryCaptureActor(peer, peerWorld, growth, out _)) continue;
+            if (!roles.TryGetValue(peerId, out var peer) || !TryCaptureActor(peer, ReadActorWorld(peer), growth, out _)) continue;
             result.Add(peerId);
         }
         return result.ToArray();
     }
 
-    public static bool IsSurpriseMail(SaveData data, MailEntry mail) =>
-        mail.Title is "新春贺卡惊喜" or "儿童节小喇叭惊喜" ||
-        (data.FormationReceiptAudit?.CurrentReceipts ?? []).Any(entry =>
-            data.Operations.TryGetValue(entry.OperationKey, out var op) &&
-            op.FestivalSendUseReceipt is { SurpriseGranted: true, FrozenMail: { } bytes } &&
-            MailEntry.Parser.ParseFrom(bytes).MailId == mail.MailId &&
-            MailMatchesShape(mail));
+    private static EnterWorldResponse ReadActorWorld(AccountRecord account)
+    {
+        var world = new EnterWorldResponse();
+        using var input = new CodedInputStream(account.World);
+        var profile = WireFormat.MakeTag(EnterWorldResponse.ProfileFieldNumber, WireFormat.WireType.LengthDelimited);
+        var ready = WireFormat.MakeTag(EnterWorldResponse.ReadyFieldNumber, WireFormat.WireType.LengthDelimited);
+        var heroes = WireFormat.MakeTag(EnterWorldResponse.HeroesFieldNumber, WireFormat.WireType.LengthDelimited);
+        uint tag;
+        while ((tag = input.ReadTag()) != 0)
+        {
+            if (tag == profile) input.ReadMessage(world.Profile ??= new ProfileDomainBlock());
+            else if (tag == ready) input.ReadMessage(world.Ready ??= new WorldReadyBarrier());
+            else if (tag == heroes)
+            {
+                var block = new HeroDomainBlock();
+                input.ReadMessage(block);
+                world.Heroes.Add(block);
+            }
+            else input.SkipLastField();
+        }
+        if (world.Profile?.Baseline?.Role?.PlayerId != account.AccountId || world.Ready is null)
+            throw new InvalidDataException($"Saved world for account {account.AccountId} has invalid role identity or lacks its Ready barrier.");
+        return world;
+    }
+
+    public static bool IsSurpriseMail(SaveData data, ulong receiverAccountId, MailEntry mail) =>
+        SurpriseMailSources(data).Any(fact => fact.ReceiverAccountId == receiverAccountId && fact.SurpriseMailId == mail.MailId);
+
+    private static IEnumerable<FestivalSendUseReceipt> SurpriseMailSources(SaveData data) =>
+        (data.FormationReceiptAudit?.CurrentReceipts ?? [])
+            .Select(entry => data.Operations[entry.OperationKey].FestivalSendUseReceipt)
+            .OfType<FestivalSendUseReceipt>()
+            .Where(fact => fact.SurpriseGranted);
+
+    internal static ILookup<(ulong? Receiver, ulong? MailId), FestivalSendUseReceipt> IndexSurpriseMailSources(SaveData data) =>
+        SurpriseMailSources(data).ToLookup(fact => (fact.ReceiverAccountId, fact.SurpriseMailId));
 
     public static void RequireSurpriseMail(SaveData data, ulong receiverAccountId, MailEntry mail)
     {
         FormationReceiptPolicy.RequireCurrent(data);
         FestivalPlayerSendMigration.RequireActivated(data);
-        var matches = (data.FormationReceiptAudit?.CurrentReceipts ?? [])
-            .Select(entry => (entry, op: data.Operations[entry.OperationKey]))
-            .Where(pair => pair.op.FestivalSendUseReceipt is { SurpriseGranted: true } fact &&
-                           fact.ReceiverAccountId == receiverAccountId &&
-                           fact.SurpriseMailId == mail.MailId)
-            .ToArray();
+        VerifySurpriseMail(mail, SurpriseMailSources(data).Where(fact => fact.ReceiverAccountId == receiverAccountId && fact.SurpriseMailId == mail.MailId));
+    }
+
+    internal static void VerifySurpriseMail(MailEntry mail, IEnumerable<FestivalSendUseReceipt> sources)
+    {
+        var matches = sources.Take(2).ToArray();
         if (matches.Length != 1)
             throw new InvalidDataException("Festival surprise mail has no unique signed player-send source receipt.");
-        var frozen = MailEntry.Parser.ParseFrom(matches[0].op.FestivalSendUseReceipt!.FrozenMail!);
+        var frozen = MailEntry.Parser.ParseFrom(matches[0].FrozenMail!);
         var check = mail.Clone();
         check.Read = false;
         check.Claimed = false;
@@ -300,21 +326,11 @@ public sealed class FestivalPlayerSendService
             throw new InvalidDataException("Festival surprise mail content or attachments differ from frozen signed receipt.");
     }
 
-    private static bool MailMatchesShape(MailEntry mail) =>
-        mail.Title is "新春贺卡惊喜" or "儿童节小喇叭惊喜";
-
     public void ValidateSourceReceipts(SaveData data)
     {
         FestivalPlayerSendMigration.ValidateState(data);
         if (!FestivalPlayerSendMigration.IsActivated(data))
-        {
-            foreach (var account in data.Accounts.Where(a => a.World is not null))
-            {
-                if (WorldService.ReadSavedWorld(account).Mailbox.Baseline.Mails.Any(MailMatchesShape))
-                    throw new InvalidDataException("Unactivated save contains an unbacked festival surprise mail.");
-            }
             return;
-        }
 
         var expectedMails = new Dictionary<(ulong ReceiverId, ulong MailId), MailEntry>();
         foreach (var entry in data.FormationReceiptAudit!.CurrentReceipts)
@@ -349,10 +365,6 @@ public sealed class FestivalPlayerSendService
                     comparable.Claimed = false;
                     if (!comparable.Equals(frozen))
                         throw new InvalidDataException("Saved festival surprise mail differs from its signed player-send receipt.");
-                }
-                else if (MailMatchesShape(mail))
-                {
-                    throw new InvalidDataException("Mailbox contains an unbacked or cross-owner festival surprise mail.");
                 }
             }
         }

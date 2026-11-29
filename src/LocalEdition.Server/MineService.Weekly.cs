@@ -76,8 +76,23 @@ public sealed partial class MineService
  public static void RequireMineMail(SaveData data,ulong account,MailEntry mail)
  {
   var matches=data.Operations.Where(x=>x.Value.MineWeeklyReceipt?.AccountId==account&&x.Value.MineWeeklyReceipt.Mail is not null).Where(x=>MailEntry.Parser.ParseFrom(x.Value.MineWeeklyReceipt!.Mail).MailId==mail.MailId).ToArray();
+  VerifyMineMail(account,mail,matches,data.FormationReceiptAudit?.CurrentReceipts ?? []);
+ }
+ internal static Action<ulong, MailEntry> CreateMailVerifier(SaveData data)
+ {
+  var sources = data.Operations.Where(row => row.Value.MineWeeklyReceipt?.Mail is not null)
+   .ToLookup(row => (row.Value.MineWeeklyReceipt!.AccountId, MailEntry.Parser.ParseFrom(row.Value.MineWeeklyReceipt.Mail!).MailId));
+  var receipts = data.FormationReceiptAudit?.CurrentReceipts.ToLookup(row => row.OperationKey, StringComparer.Ordinal);
+  return (account, mail) =>
+  {
+   var matches = sources[(account, mail.MailId)].Take(2).ToArray();
+   VerifyMineMail(account, mail, matches, matches.Length == 1 && receipts is not null ? receipts[matches[0].Key] : []);
+  };
+ }
+ private static void VerifyMineMail(ulong account, MailEntry mail, KeyValuePair<string, OperationRecord>[] matches, IEnumerable<LegacyFormationReceipt> receipts)
+ {
   if(matches.Length!=1)throw new InvalidDataException("Mine gold mail has no unique protected real weekly source.");
-  if(data.FormationReceiptAudit is not{} audit||!audit.CurrentReceipts.Any(x=>x.AccountId==account&&x.OperationKey==matches[0].Key&&x.RecordSha256==FormationReceiptPolicy.RecordHash(matches[0].Value)))throw new InvalidDataException("Mine gold mail lacks its actual signed registry entry.");
+  if(!receipts.Any(x=>x.AccountId==account&&x.OperationKey==matches[0].Key&&x.RecordSha256==FormationReceiptPolicy.RecordHash(matches[0].Value)))throw new InvalidDataException("Mine gold mail lacks its actual signed registry entry.");
   ValidateWeeklyReceipt(matches[0].Key,matches[0].Value);var actual=mail.Clone();actual.Read=false;actual.Claimed=false;
   if(!actual.ToByteArray().SequenceEqual(matches[0].Value.MineWeeklyReceipt!.Mail!))throw new InvalidDataException("Mine weekly mail differs from its protected complete source attachments.");
  }
@@ -94,7 +109,7 @@ public sealed partial class MineService
   }
   if(!Bytes(points.OrderBy(x=>x.AccountId).ToArray()).SequenceEqual(Bytes(r.RankPoints)))throw new InvalidDataException("Mine weekly ranks differ from actual protected pre-cutoff account progress.");
   var account=Copy(WorldService.RequireAccount(data,r.AccountId));account.Mine=Copy(r.Before);
-  var timing=MineTitleTiming.Capture(data,account,r.Before.Meters.Values.Min(x=>x.SettledAtMs),r.AtMs,key);
+  var timing=MineTitleTiming.CaptureInTransaction(data,account,r.Before.Meters.Values.Min(x=>x.SettledAtMs),r.AtMs,key);
   if(!Bytes(timing).SequenceEqual(Bytes(r.Timing)))throw new InvalidDataException("Mine weekly timing differs from preceding real title history.");
   ResetWeek(account.Mine,DateTimeOffset.FromUnixTimeMilliseconds(r.AtMs),timing);
   var mail=WeeklyMail(r.AccountId,r.Before,r.RankPoints,r.CutoffMs);

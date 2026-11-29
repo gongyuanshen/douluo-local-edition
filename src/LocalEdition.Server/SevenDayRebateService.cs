@@ -5,6 +5,7 @@ using System.Text.Json;
 using DLHH.Protocol.Activity.V1;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Catalog.V1;
+using DLHH.Protocol.Guild.V1;
 using DLHH.Protocol.Profile.V1;
 using DLHH.Protocol.Resource.V1;
 using DLHH.Protocol.World.V1;
@@ -132,26 +133,8 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
             new(account.AccountId, at, false, account.CreationRequestHash)] });
     }
 
-    internal static void ObserveProgress(SaveData prior, SaveData pending)
-    {
-        if (prior.SevenDayRebate is null || pending.SevenDayRebate is not { } state) return;
-        var added = new List<SevenDayRebateSpend>();
-        foreach (var pair in pending.Operations.Where(pair => !prior.Operations.ContainsKey(pair.Key)))
-        {
-            var owner = Owner(pair.Key);
-            var window = state.Windows.SingleOrDefault(row => row.AccountId == owner);
-            if (window is null || !ExpenseSourceKey(pair.Key)) continue;
-            var before = WorldService.RequireAccount(prior, owner);
-            var acceptedAt = prior.Operations.Where(row => Owner(row.Key) == owner).Select(row => row.Value.CommittedAtMs)
-                .Append(window.OpeningAtMs).Max();
-            if (pair.Value.CommittedAtMs < acceptedAt || before.ObservedWorldInteractionAtMs > checked((ulong)pair.Value.CommittedAtMs))
-                throw new InvalidDataException($"Seven-day rebate source {pair.Key} at {pair.Value.CommittedAtMs} predates acceptedAt={acceptedAt}, roleObservedAt={before.ObservedWorldInteractionAtMs}.");
-            if (pair.Value.CommittedAtMs >= Catalog.SpendEndsAtMs(window.OpeningAtMs)) continue;
-            var gross = SevenDayRebateSpending.GrossCost(pair.Key, pair.Value, before, state.Rules);
-            added.Add(new(pair.Key, FormationReceiptPolicy.RecordHash(pair.Value), JsonSerializer.SerializeToUtf8Bytes(before), gross));
-        }
-        if (added.Count > 0) pending.SevenDayRebate = Seal(pending, state with { Spends = [.. state.Spends, .. added] });
-    }
+    internal static void ObserveProgress(SaveData prior, SaveData pending) =>
+        ReviewCoverage(pending, prior.SevenDayRebate is not null ? prior : null);
 
     public static bool IsReceipt(OperationRecord record) => record.ReceiptFormat == Version || record.SevenDayRebateClaim is not null;
 
@@ -174,7 +157,7 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
             throw new InvalidDataException("Seven-day rebate claim contradicts its exact request, window, source or reward.");
     }
 
-    internal static void ValidateState(SaveData data)
+    internal static void ValidateState(SaveData data, Func<OperationRecord, string>? hashRecord = null)
     {
         if (data.SevenDayRebate is not { } state)
         {
@@ -191,6 +174,9 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
             state.Spends.Select(row => row.OperationKey).Distinct(StringComparer.Ordinal).Count() != state.Spends.Length ||
             data.FormationReceiptAudit?.SevenDayRebateActivationSha256 != ActivationHash(state))
             throw new InvalidDataException("Seven-day rebate activation, windows or ledger fails its independent HMAC/shape.");
+        var windows = state.Windows.ToDictionary(window => window.AccountId);
+        var baseline = state.BaselineOperationKeys.ToHashSet(StringComparer.Ordinal);
+        var totals = new Dictionary<ulong, ulong>();
         foreach (var window in state.Windows)
         {
             var account = WorldService.RequireAccount(data, window.AccountId);
@@ -198,14 +184,14 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
                 window.OpeningAtMs < state.ActivatedAtMs || window.ExistingRole && window.OpeningAtMs != state.ActivatedAtMs)
                 throw new InvalidDataException("Seven-day rebate role window is detached from explicit activation or real creation.");
             _ = Catalog.ClaimEndsAtMs(window.OpeningAtMs);
-            _ = Total(state, window.AccountId);
         }
         foreach (var fact in state.Spends)
         {
-            if (!data.Operations.TryGetValue(fact.OperationKey, out var record) || FormationReceiptPolicy.RecordHash(record) != fact.RecordSha256 ||
-                !ExpectedSpend(data, fact.OperationKey, record) ||
-                BeforeAccountOwners.Read(fact.BeforeAccount) != Owner(fact.OperationKey))
+            if (!data.Operations.TryGetValue(fact.OperationKey, out var record) || (hashRecord is null ? FormationReceiptPolicy.RecordHash(record) : hashRecord(record)) != fact.RecordSha256 ||
+                !ExpectedSpend(windows, baseline, fact.OperationKey, record, out var owner) ||
+                BeforeAccountOwners.Read(fact.BeforeAccount) != owner)
                 throw new InvalidDataException("Seven-day rebate spending fact has a wrong source, before-account or eligible window.");
+            totals[owner] = checked(totals.GetValueOrDefault(owner) + fact.GrossCost);
         }
         var claims = data.Operations.Where(pair => IsReceipt(pair.Value)).ToArray();
         if (claims.Select(pair => Owner(pair.Key)).Distinct().Count() != claims.Length)
@@ -215,8 +201,8 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
             ValidateOperation(pair.Value, pair.Key, 155);
             var fact = pair.Value.SevenDayRebateClaim!;
             var owner = Owner(pair.Key);
-            var window = state.Windows.Single(row => row.AccountId == owner);
-            if (fact.OpeningAtMs != window.OpeningAtMs || fact.Spent != Total(state, owner) ||
+            var window = windows[owner];
+            if (fact.OpeningAtMs != window.OpeningAtMs || fact.Spent != totals.GetValueOrDefault(owner) ||
                 data.FormationReceiptAudit is not { } audit || fact.BeforeReceiptCount >= audit.CurrentReceipts.Length ||
                 audit.CurrentReceipts[fact.BeforeReceiptCount].OperationKey != pair.Key ||
                 fact.BeforeReceiptSha256 != FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts[..fact.BeforeReceiptCount]))
@@ -224,12 +210,63 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
         }
     }
 
-    internal static void ValidateCoverage(SaveData data)
+    internal static void ValidateCoverage(SaveData data) => ReviewCoverage(data, null);
+
+    private static void ReviewCoverage(SaveData data, SaveData? prior)
     {
         if (data.SevenDayRebate is not { } state) return;
-        var expected = data.Operations.Where(pair => ExpectedSpend(data, pair.Key, pair.Value)).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
-        if (!expected.SetEquals(state.Spends.Select(row => row.OperationKey)))
+        var windows = state.Windows.ToDictionary(window => window.AccountId);
+        var baseline = state.BaselineOperationKeys.ToHashSet(StringComparer.Ordinal);
+        var remaining = state.Spends.Select(row => row.OperationKey).ToHashSet(StringComparer.Ordinal);
+        var nextClock = new Dictionary<ulong, long>();
+        var priorClock = prior is null ? null : ActivityReceiptReadIndex.RebateClock(prior);
+        var added = new List<SevenDayRebateSpend>();
+        var invalidCoverage = false;
+        foreach (var (key, record) in data.Operations)
+        {
+            var appended = prior is not null && !prior.Operations.ContainsKey(key);
+            var parsed = TrySplitKey(key, out var account, out var operation);
+            var expense = parsed && ExpenseSource(operation);
+            var inBaseline = baseline.Contains(key);
+            if (!ulong.TryParse(account, NumberStyles.None, CultureInfo.InvariantCulture, out var owner) || owner == 0)
+            {
+                if (appended || expense && !inBaseline) _ = Owner(key);
+                continue;
+            }
+
+            var at = record.CommittedAtMs;
+            if (at > nextClock.GetValueOrDefault(owner)) nextClock[owner] = at;
+            if (!expense || !windows.TryGetValue(owner, out var window)) continue;
+            var end = Catalog.SpendEndsAtMs(window.OpeningAtMs);
+            var expected = !inBaseline && at >= window.OpeningAtMs && at < end;
+            var recorded = false;
+            if (appended)
+            {
+                var before = WorldService.RequireAccount(prior!, owner);
+                priorClock ??= LatestOperationByOwner(prior!);
+                var acceptedAt = Math.Max(window.OpeningAtMs, priorClock.GetValueOrDefault(owner));
+                if (at < acceptedAt || before.ObservedWorldInteractionAtMs > checked((ulong)at))
+                    throw new InvalidDataException($"Seven-day rebate source {key} at {at} predates acceptedAt={acceptedAt}, roleObservedAt={before.ObservedWorldInteractionAtMs}.");
+                if (at < end)
+                {
+                    if (added.Count == 0) SevenDayRebateSpending.ValidateRules(state.Rules);
+                    var gross = SevenDayRebateSpending.DecodeGrossCost(key, record, before, state.Rules);
+                    added.Add(new(key, FormationReceiptPolicy.RecordHash(record), JsonSerializer.SerializeToUtf8Bytes(before), gross,
+                        ActualGuildDungeonDebit: SevenDayRebateSpending.GuildDungeonPurchase(record) is not null));
+                    recorded = true;
+                }
+            }
+
+            if (expected)
+            {
+                if (!remaining.Remove(key) && !recorded) invalidCoverage = true;
+            }
+            else if (recorded) invalidCoverage = true;
+        }
+        if (invalidCoverage || remaining.Count > 0)
             throw new InvalidDataException("Seven-day rebate ledger omitted or fabricated an in-window committed operation.");
+        if (added.Count > 0) data.SevenDayRebate = Seal(data, state with { Spends = [.. state.Spends, .. added] });
+        ActivityReceiptReadIndex.RecordRebateClock(data, nextClock);
     }
 
     public void ValidateSourceReceipts(SaveData data)
@@ -240,10 +277,21 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
         if (!JsonSerializer.SerializeToUtf8Bytes(SevenDayRebateSpending.CaptureRules(catalogRoot)).AsSpan()
             .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(state.Rules)))
             throw new InvalidDataException("Seven-day rebate frozen spending rules differ from the actual source catalogs.");
+        if (state.Spends.Length > 0) SevenDayRebateSpending.ValidateRules(state.Rules);
         foreach (var fact in state.Spends)
-            if (SevenDayRebateSpending.GrossCost(fact.OperationKey, data.Operations[fact.OperationKey],
-                JsonSerializer.Deserialize<AccountRecord>(fact.BeforeAccount)!, state.Rules) != fact.GrossCost)
+        {
+            var record = data.Operations[fact.OperationKey];
+            var purchase = SevenDayRebateSpending.GuildDungeonPurchase(record);
+            if (fact.ActualGuildDungeonDebit && purchase is null)
+                throw new InvalidDataException("Seven-day actual guild-dungeon debit is attached to another receipt.");
+            var gross = SevenDayRebateSpending.DecodeGrossCost(fact.OperationKey, record,
+                JsonSerializer.Deserialize<AccountRecord>(fact.BeforeAccount)!, state.Rules);
+            // A published legacy debit is frozen, including any claim already granted from it.
+            if (purchase is not null && !fact.ActualGuildDungeonDebit)
+                gross = 50UL * GuildFeatureActionRequest.Parser.ParseFrom(purchase.Request).Quantity;
+            if (gross != fact.GrossCost)
                 throw new InvalidDataException("Seven-day rebate gross cost fails independent source reconstruction.");
+        }
         foreach (var pair in data.Operations.Where(pair => IsReceipt(pair.Value)))
         {
             var record = pair.Value;
@@ -307,70 +355,58 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
         var key = (data.FormationReceiptAuthority ?? throw new InvalidDataException("Seven-day rebate requires its independent paired authority.")).SigningKey;
         var unsigned = state with { Signature = "" }; // Preserve state-clone failure before HMAC key validation.
         using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key);
-        using var sink = new SignatureBufferWriter(hmac);
-        // Match the writer options used by the installed release JsonSerializer default path.
-        using var writer = new Utf8JsonWriter(sink, new JsonWriterOptions { MaxDepth = 64, SkipValidation = true });
-        JsonSerializer.Serialize(writer, unsigned);
-        return hmac.GetHashAndReset();
+        return CanonicalJsonHash.Finish(hmac, unsigned);
     }
 
-    private sealed class SignatureBufferWriter(IncrementalHash hash) : IBufferWriter<byte>, IDisposable
+    private static bool ExpectedSpend(Dictionary<ulong, SevenDayRebateWindow> windows, HashSet<string> baseline,
+        string key, OperationRecord record, out ulong owner)
     {
-        private byte[]? buffer;
-
-        public Memory<byte> GetMemory(int sizeHint = 0)
-        {
-            if (sizeHint < 0) throw new ArgumentOutOfRangeException(nameof(sizeHint));
-            int required = Math.Max(1, sizeHint); // IBufferWriter requires nonempty memory even for a zero hint.
-            if (buffer is null || buffer.Length < required)
-            {
-                if (buffer is not null)
-                {
-                    ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
-                    buffer = null;
-                }
-                buffer = ArrayPool<byte>.Shared.Rent(required);
-            }
-            return buffer;
-        }
-
-        public Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
-
-        public void Advance(int count)
-        {
-            if (buffer is null || (uint)count > (uint)buffer.Length) throw new ArgumentOutOfRangeException(nameof(count));
-            hash.AppendData(buffer.AsSpan(0, count));
-        }
-
-        public void Dispose()
-        {
-            if (buffer is not null)
-            {
-                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
-                buffer = null;
-            }
-        }
+        owner = 0;
+        if (baseline.Contains(key) || !TrySplitKey(key, out var account, out var operation) || !ExpenseSource(operation)) return false;
+        owner = ReadOwner(account);
+        return windows.TryGetValue(owner, out var window) && record.CommittedAtMs >= window.OpeningAtMs &&
+            record.CommittedAtMs < Catalog.SpendEndsAtMs(window.OpeningAtMs);
     }
-    private static bool ExpectedSpend(SaveData data, string key, OperationRecord record)
+
+    private static Dictionary<ulong, long> LatestOperationByOwner(SaveData data)
     {
-        var state = data.SevenDayRebate!;
-        if (!ExpenseSourceKey(key) || state.BaselineOperationKeys.Contains(key, StringComparer.Ordinal)) return false;
-        var window = state.Windows.SingleOrDefault(row => row.AccountId == Owner(key));
-        return window is not null && record.CommittedAtMs >= window.OpeningAtMs && record.CommittedAtMs < Catalog.SpendEndsAtMs(window.OpeningAtMs);
+        var result = new Dictionary<ulong, long>();
+        foreach (var (key, record) in data.Operations)
+        {
+            var owner = Owner(key);
+            if (!result.TryGetValue(owner, out var latest) || record.CommittedAtMs > latest)
+                result[owner] = record.CommittedAtMs;
+        }
+        return result;
     }
     private static ulong Total(SevenDayRebateState state, ulong owner) => state.Spends.Where(row => Owner(row.OperationKey) == owner)
         .Aggregate(0UL, (sum, row) => checked(sum + row.GrossCost));
-    private static bool ExpenseSourceKey(string key)
+    private static bool ExpenseSource(ReadOnlySpan<char> operation) =>
+        ushort.TryParse(operation, NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
+        operation.SequenceEqual(ForbiddenService.SweepStepNamespace);
+    private static ulong Owner(string key) => Owner(key, out _);
+    private static ulong Owner(string key, out ReadOnlySpan<char> operation)
     {
-        var p = key.Split('/');
-        return p.Length == 3 && (ushort.TryParse(p[1], NumberStyles.None, CultureInfo.InvariantCulture, out _) || p[1] == ForbiddenService.SweepStepNamespace);
-    }
-    private static ulong Owner(string key)
-    {
-        var p = key.Split('/');
-        if (p.Length != 3 || !ulong.TryParse(p[0], NumberStyles.None, CultureInfo.InvariantCulture, out var owner) || owner == 0)
+        if (!TrySplitKey(key, out var account, out operation))
             throw new InvalidDataException("Seven-day rebate source key has no exact positive account identity.");
-        return owner;
+        return ReadOwner(account);
+    }
+    private static ulong ReadOwner(ReadOnlySpan<char> account) =>
+        ulong.TryParse(account, NumberStyles.None, CultureInfo.InvariantCulture, out var owner) && owner != 0
+        ? owner : throw new InvalidDataException("Seven-day rebate source key has no exact positive account identity.");
+    private static bool TrySplitKey(string key, out ReadOnlySpan<char> account, out ReadOnlySpan<char> operation)
+    {
+        var text = key.AsSpan();
+        var first = text.IndexOf('/');
+        var last = text.LastIndexOf('/');
+        if (first < 0 || first == last || text[(first + 1)..last].Contains('/'))
+        {
+            account = operation = default;
+            return false;
+        }
+        account = text[..first];
+        operation = text[(first + 1)..last];
+        return true;
     }
     private static AccountRecord Clone(AccountRecord account) => JsonSerializer.Deserialize<AccountRecord>(JsonSerializer.SerializeToUtf8Bytes(account))!;
     private static ResourceRewardSummary Reward(ulong amount) => new() { RewardType = 95, DefinitionId = 0, Quantity = amount };

@@ -10,10 +10,12 @@ namespace LocalEdition.Server;
 public sealed partial class GuildService
 {
     private static readonly Lazy<GuildCatalog> economyBaseRules = new(() => new());
-    public static (GuildLevelRule Rule, ulong Experience) EconomyProgress(SaveData data, ulong guildId)
+    public static (GuildLevelRule Rule, ulong Experience) EconomyProgress(SaveData data,ulong guildId) => EconomyProgress(data,guildId,null);
+    private static (GuildLevelRule Rule, ulong Experience) EconomyProgress(SaveData data,ulong guildId,ResearchHistory? history)
     {
         if (data.GuildResearch is { } research)
-            return ResearchProgressAt(data,guildId,data.GuildEconomy!.NextSequence,research.Guilds.GetValueOrDefault(guildId)?.SpentFunds ?? 0,research.NextSequence,data.GuildDungeon?.NextSequence ?? 0,GuildWarIncome.Current(data),includePendingPublication:true);
+            return ResearchProgress(data,guildId,data.GuildEconomy!.NextSequence,research.Guilds.GetValueOrDefault(guildId)?.SpentFunds ?? 0,
+                research.NextSequence,data.GuildDungeon?.NextSequence ?? 0,GuildWarIncome.Current(data),history,includePendingPublication:true);
         var experience = data.GuildEconomy?.Guilds.GetValueOrDefault(guildId)?.EarnedExperience ?? 0;
         var source = economyBaseRules.Value;
         foreach (var rule in source.BaseRules.Levels)
@@ -26,21 +28,19 @@ public sealed partial class GuildService
     }
     public static GuildLevelRule EconomyLevel(SaveData data, ulong guildId) => EconomyProgress(data, guildId).Rule;
 
-    public void ApplyEconomyEntry(SaveData data, ulong accountId, GuildEntrySnapshot entry)
+    private void ApplyEconomyEntry(SaveData data,ulong accountId,GuildEntrySnapshot entry)
     {
         if (data.GuildEconomy is null || entry.Membership.GuildId == 0) return;
         var expected = new GuildExpectation(entry.Membership.GuildId, CurrentMembership(data, accountId).Generation);
         var player = data.GuildEconomy.Accounts.GetValueOrDefault(accountId);
         var today = BusinessDay(clock.GetUtcNow()); var day = player?.Days.GetValueOrDefault(today);
         var memberKey = EconomyMembershipKey(expected);
-        entry.Membership.TotalContribution = checked((player?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,accountId,expected)+GuildDungeonChapterRewardService.Earned(data,accountId,expected)+GuildDungeonTreasureService.Earned(data,accountId,expected)+GuildBossService.Earned(data,accountId,expected)+GuildBossRewardService.Earned(data,accountId,expected)+GuildWarService.Earned(data,accountId,expected));
-        entry.Membership.DailyContribution = checked((day?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()))+GuildDungeonChapterRewardService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()))+GuildDungeonTreasureService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossRewardService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()))+GuildWarService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow())));
+        var chapter=GuildDungeonChapterRewardService.EarnedTotals(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()));
+        entry.Membership.TotalContribution = checked((player?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,accountId,expected)+chapter.Total+GuildDungeonTreasureService.Earned(data,accountId,expected)+GuildBossService.Earned(data,accountId,expected)+GuildBossRewardService.Earned(data,accountId,expected)+GuildWarService.Earned(data,accountId,expected));
+        entry.Membership.DailyContribution = checked((day?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()))+chapter.Daily+GuildDungeonTreasureService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossRewardService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow()))+GuildWarService.Earned(data,accountId,expected,GuildDungeonService.Day(clock.GetUtcNow())));
         var hand = player is { ActiveHand: not 0 } ? player.Hands[player.ActiveHand] : null;
         if (hand?.Membership != expected || hand?.BusinessDay != today) hand = null;
-        var progress = EconomyProgress(data, expected.GuildId);
-        entry.Guild.Level = progress.Rule.Level; entry.Guild.Experience = progress.Experience;
-        entry.Guild.MaximumExperience = progress.Rule.MaximumExperience; entry.Guild.MemberCapacity = EffectiveCapacity(data, expected.GuildId);
-        entry.FlipRules = catalog.FlipRules(hand?.Level ?? progress.Rule.Level);
+        entry.FlipRules = catalog.FlipRules(hand?.Level ?? entry.Guild.Level);
         entry.FlipRules.ReplacementBoundary = data.GuildTimedShop is null
             ? "普通翻牌按六牌独立概率；只换凶牌，首换免费。宝箱按宗门当天成功翻牌次数，支付50钻领取；额外发牌与限时店未开放。"
             : "普通翻牌按六牌独立概率；只换凶牌，首换免费。宝箱按宗门当天成功翻牌次数，支付50钻领取；珍品店按GTS-window-v1刷新与共享限购，额外发牌未开放。";
@@ -50,11 +50,15 @@ public sealed partial class GuildService
         if (hand is not null) entry.Flip.Cards.Add(hand.Cards);
     }
 
-    public GuildFeatureJsonResponse EconomyFeatureView(SaveData data, ulong accountId, GuildExpectation expected, EnterWorldResponse? currentWorld = null)
+    public GuildFeatureJsonResponse EconomyFeatureView(SaveData data,ulong accountId,GuildExpectation expected,EnterWorldResponse? currentWorld=null) =>
+        EconomyFeatureViewCore(data,accountId,expected,currentWorld,null,null);
+
+    internal GuildFeatureJsonResponse EconomyFeatureViewCore(SaveData data,ulong accountId,GuildExpectation expected,EnterWorldResponse? currentWorld,
+        GuildEntrySnapshot? currentEntry,ulong? currentFunds=null)
     {
         var state = RequireEconomy(data); GuildProtocol.Require(data, accountId, expected); _ = Own(Require(data), accountId, expected.GuildId);
         var player = state.Accounts.GetValueOrDefault(accountId); var day = player?.Days.GetValueOrDefault(BusinessDay(clock.GetUtcNow()));
-        var source = GuildEconomyCatalog.Shared; var entry = Entry(data, accountId); var summary = entry.Guild;
+        var source = GuildEconomyCatalog.Shared; var entry=currentEntry??Entry(data,accountId); var summary = entry.Guild;
         var world = currentWorld ?? World(Account(data, accountId)); var role = world.Profile.Baseline.Role;
         var experienceBase = catalog.BaseRules.Levels.Where(row => row.Level < summary.Level).Aggregate(0uL, (sum, row) => checked(sum + row.MaximumExperience));
         var body = new { has_guild = true, server_time = clock.GetUtcNow().ToUnixTimeSeconds(),
@@ -63,7 +67,7 @@ public sealed partial class GuildService
                 icon = checked(summary.Icon.EmblemId * 100 + summary.Icon.BorderId), member_count = summary.MemberCount, member_limit = summary.MemberCapacity,
                 manifesto = summary.Declaration, declaration = summary.Declaration, notice = summary.InternalNotice,
                 experience = checked(experienceBase + summary.Experience), last_rename_at = summary.LastRenamedAtMs / 1000,
-                funds = GuildResearchService.Funds(data, expected.GuildId),
+                funds=currentFunds??GuildResearchService.FundsAtCurrentExperience(data,expected.GuildId,summary.Experience),
                 research_levels = GuildResearchService.ResearchLevels(data, expected.GuildId) },
             membership = new { guild_id = expected.GuildId.ToString(CultureInfo.InvariantCulture), player_id = accountId.ToString(CultureInfo.InvariantCulture),
                 player_name = role.Name, player_level = role.Level, avatar_id = role.AvatarId,

@@ -36,7 +36,7 @@ public sealed partial class AncientRuinsService
     public BattleResult Execute(ulong accountId,ExecuteAncientRuinsRequest request)
     {
         ValidateRequest(request);
-        return store.Commit(data=>{
+        return store.CommitWithBattleEquipmentKeys(accountId,(data,equipmentKeys)=>{
             var account=Account(data,accountId);var world=World(account);Gate(world);
             var key=Key(accountId,request.OperationId);
             if(data.Operations.TryGetValue(key,out var saved)){
@@ -49,11 +49,11 @@ public sealed partial class AncientRuinsService
             var now=clock.GetUtcNow();ResourceRecovery.Settle(world,now);account.World=world.ToByteArray();var before=Copy(account);
             var rewardTape=new List<AncientRuinsDraw>();var battleTape=new List<AncientRuinsDraw>();
             var roleInputs=SoulCoreBattleRoleInputs.Capture(data,account);
-            var result=Reduce(data,account,world,request,now,upper=>Sample(draw,rewardTape,upper),upper=>Sample(battleDraw,battleTape,upper),null,out var actors);
+            var result=Reduce(data,account,world,request,now,upper=>Sample(draw,rewardTape,upper),upper=>Sample(battleDraw,battleTape,upper),null,out var actors,equipmentKeys);
             account.World=world.ToByteArray();
             var receipt=new AncientRuinsReceipt{AccountId=accountId,AtMs=now.ToUnixTimeMilliseconds(),Request=request.ToByteArray(),Response=result.ToByteArray(),BeforeAccount=before,AfterAccount=Copy(account),RewardDraws=rewardTape.ToArray(),BattleDraws=battleTape.ToArray(),Actors=actors,RoleInputs=roleInputs};
             var operation=new OperationRecord{RequestSha256=Hash(receipt.Request),Response=receipt.Response,CommittedAtMs=receipt.AtMs,ReceiptFormat=ReceiptFormat,AncientRuinsReceipt=receipt};
-            data.Operations.Add(key,operation);FormationReceiptPolicy.AddCurrent(data,key,operation);return result;
+            data.Operations.Add(key,operation);store.RegisterFinalReceipt(data,key,operation);return result;
         });
     }
 
@@ -62,20 +62,24 @@ public sealed partial class AncientRuinsService
         if(!request.Equals(new ListAncientRuinsRankingsRequest()))throw Reject(ResultCode.BadPayload,"Ancient-ruins ranking query has unknown fields.");
         var data=store.Read();Gate(World(Account(data,accountId)));var result=new ListAncientRuinsRankingsResponse{BusinessDay=Day(clock.GetUtcNow())};
         var rows=data.Accounts.Where(a=>a.AncientRuins is not null).OrderByDescending(a=>a.AncientRuins!.HighestScore).ThenBy(a=>a.AccountId).ToArray();
+        var equipmentHistory=new SoulCoreBattleRoleInputs.BeforeCurrentAction(data);
         for(var index=0;index<rows.Length;index++){
-            var row=rows[index];var world=World(row);var main=battle.PrepareCurrentBattlePlayers(data,row,world,clock.GetUtcNow(),dressPvp:true).Single(a=>a.HiddenWeapon is null&&a.Hero.HeroInstanceId==1);
+            var row=rows[index];var world=World(row);var main=battle.PrepareCurrentBattlePlayersWithEquipmentKeys(data,row,world,clock.GetUtcNow(),equipmentHistory.EquipmentKeys(row.AccountId),dressPvp:true).Single(a=>a.HiddenWeapon is null&&a.Hero.HeroInstanceId==1);
             var entry=new AncientRuinsRankingEntry{Rank=checked((uint)index+1),PlayerId=row.AccountId,PlayerName=world.Profile.Baseline.Role.Name,AvatarId=world.Profile.Baseline.Role.AvatarId,Level=world.Profile.Baseline.Role.Level,Quality=main.DisplayQuality,HighestScore=row.AncientRuins!.HighestScore};
             result.Entries.Add(entry);if(row.AccountId==accountId)result.Mine=entry.Clone();
         }
         return result;
     }
 
-    private BattleResult Reduce(SaveData history,AccountRecord account,EnterWorldResponse world,ExecuteAncientRuinsRequest request,DateTimeOffset now,Func<int,int> rewardRandom,Func<int,int> combatRandom,SoulCoreBattleRoleInputs.HistorySelection? historyKeys,out DungeonBattleActorSnapshot[] actorInputs)
+    private BattleResult Reduce(SaveData history,AccountRecord account,EnterWorldResponse world,ExecuteAncientRuinsRequest request,DateTimeOffset now,Func<int,int> rewardRandom,Func<int,int> combatRandom,SoulCoreBattleRoleInputs.HistorySelection? historyKeys,out DungeonBattleActorSnapshot[] actorInputs,IReadOnlyList<string>? equipmentKeys=null)
     {
+        IReadOnlyList<BattleCombatant> Players()=>equipmentKeys is null
+            ? battle.PrepareCurrentBattlePlayers(history,account,world,now,historyKeys,dressPvp:true)
+            : battle.PrepareCurrentBattlePlayersWithEquipmentKeys(history,account,world,now,equipmentKeys,dressPvp:true);
         ValidateRequest(request);Gate(world);actorInputs=[];var state=account.AncientRuins;
         if(state is null){
             if(request.Action!=AncientRuinsAction.Enter)throw Reject(ResultCode.ActivityUnavailable,"Enter ancient ruins before issuing a round action.");
-            _=battle.PrepareCurrentBattlePlayers(history,account,world,now,historyKeys,dressPvp:true);
+            _=Players();
             state=new(){BusinessDay=Day(now),BattleRemaining=AncientRuinsCatalog.BattleLimit,InitialCombatPower=world.Formation.Baseline.CombatPower};
             state.Guards=Nearest(state.InitialCombatPower).Select((id,index)=>CreateGuard(id,checked((uint)index+1))).ToArray();account.AncientRuins=state;
         }
@@ -87,7 +91,7 @@ public sealed partial class AncientRuinsService
             case AncientRuinsAction.Challenge:{
                 var guard=state.Guards.Single(g=>g.TargetId==request.TargetId);
                 if(!guard.Unlocked||guard.Passed||state.BattleRemaining==0)throw Reject(ResultCode.ActivityUnavailable,"Ancient-ruins target is locked,passed or no challenge remains.");
-                var players=battle.PrepareCurrentBattlePlayers(history,account,world,now,historyKeys,dressPvp:true).Select(a=>a with{InitialCurrentHp=null}).ToArray();
+                var players=Players().Select(a=>a with{InitialCurrentHp=null}).ToArray();
                 var enemies=guard.Actors.Select(RestoreActor).Select((a,i)=>a with{InitialCurrentHp=guard.CurrentHealth[i]}).ToArray();
                 state.BattleRemaining--;run=DungeonBattleSimulation.Simulate(BattleId(account.AccountId,request.OperationId),new BattleScenario(request.TargetId,AncientRuinsCatalog.Version){BattleType=18},players.Concat(enemies).ToArray(),combatRandom);actorInputs=run.Actors.ToArray();
                 guard.CurrentHealth=guard.Actors.Select(a=>run.FinalHealthByPosition[a.Position]).ToArray();

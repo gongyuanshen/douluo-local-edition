@@ -8,9 +8,13 @@ using Google.Protobuf;
 namespace LocalEdition.Server;
 public sealed partial class MineService
 {
- private SeaTrialBattleEvidence Play(SaveData history,AccountRecord account,EnterWorldResponse world,ExecuteMineCommandRequest request,DateTimeOffset now,uint formationId,SeaTrialBattleEvidence? frozen,SoulCoreBattleRoleInputs.HistorySelection? roleHistory)
+ private SeaTrialBattleEvidence Play(SaveData history,AccountRecord account,EnterWorldResponse world,ExecuteMineCommandRequest request,DateTimeOffset now,uint formationId,SeaTrialBattleEvidence? frozen,SoulCoreBattleRoleInputs.HistorySelection? roleHistory,bool useHomeEquipmentIndex)
  {
-  var players=_battle.PrepareCurrentBattlePlayers(history,account,world,now,roleHistory);var cursor=0;
+  // Only the live CommitPublished battle holds the owning store and has not written equipment history.
+  var players=useHomeEquipmentIndex
+   ?_battle.PrepareCurrentBattlePlayersWithEquipmentKeys(history,account,world,now,_battle.ReadHomeBattleEquipmentKeys([account.AccountId])[account.AccountId])
+   :_battle.PrepareCurrentBattlePlayers(history,account,world,now,roleHistory);
+  var cursor=0;
   int Draw(int upper)
   {
    if(frozen is null){var value=_draw(upper);if(value<0||value>=upper)throw new InvalidDataException("Mine battle entropy is out of bounds.");return value;}

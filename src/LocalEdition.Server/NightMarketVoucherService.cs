@@ -78,7 +78,7 @@ public sealed class NightMarketVoucherService(LocalStore store, TimeProvider clo
             NightMarketService.RefreshHome(data,world,now);
             account.World = world.ToByteArray();
             data.Operations.Add(key,operation);
-            FormationReceiptPolicy.AddCurrent(data,key,operation);
+            store.RegisterFinalReceipt(data,key,operation);
             return response;
         });
     }

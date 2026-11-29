@@ -120,7 +120,7 @@ public sealed partial class PremiumRouletteService(LocalStore store, TimeProvide
                 PremiumRouletteDraw = fact
             };
             data.Operations.Add(key, operation);
-            FormationReceiptPolicy.AddCurrent(data, key, operation);
+            store.RegisterFinalReceipt(data, key, operation);
             return response;
         });
     }

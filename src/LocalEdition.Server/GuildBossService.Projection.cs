@@ -1,4 +1,9 @@
+using DLHH.Protocol.Boot.V1;
+using DLHH.Protocol.Formation.V1;
 using DLHH.Protocol.Guild.V1;
+using DLHH.Protocol.Profile.V1;
+using DLHH.Protocol.World.V1;
+using Google.Protobuf;
 namespace LocalEdition.Server;
 public sealed partial class GuildBossService
 {
@@ -28,12 +33,45 @@ public sealed partial class GuildBossService
     }
     private static GuildBossMemberRankEntry[] Ranks(SaveData data,ulong guild,string day)
     {
-        var attacks=Receipts(data).Where(row=>row.Command==167 && row.Expected.GuildId==guild && row.BusinessDay==day).ToLookup(row=>row.AccountId);
-        return data.Guilds!.Guilds[guild].Members.OrderBy(row=>row.Value.JoinedAtMs).ThenBy(row=>row.Key).Select(row=>
+        var attacks=Receipts(data).Where(row=>row.Command==167 && row.Expected.GuildId==guild && row.BusinessDay==day)
+            .ToLookup(row=>(row.AccountId,row.Expected.MembershipGeneration));
+        var participants=data.Guilds!.Guilds[guild].Members.OrderBy(row=>row.Value.JoinedAtMs).ThenBy(row=>row.Key)
+            .Select(row=>(Id:row.Key,Key:(row.Key,GuildService.CurrentMembership(data,row.Key).Generation)))
+            .Where(row=>attacks.Contains(row.Key)).ToArray();
+        var owners=participants.Select(row=>row.Id).ToHashSet();
+        var accounts=data.Accounts.Where(account=>owners.Contains(account.AccountId)).ToDictionary(account=>account.AccountId);
+        return participants.Select(row=>
         {
-            var identity=GuildService.CurrentMembership(data,row.Key);var receipts=attacks[row.Key].Where(r=>r.Expected.MembershipGeneration==identity.Generation).ToArray();
-            var world=WorldService.ReadSavedWorld(WorldService.RequireAccount(data,row.Key));var role=world.Profile.Baseline.Role;
-            return (Count:receipts.Length,Entry:new GuildBossMemberRankEntry {PlayerId=row.Key,PlayerName=role.Name,PlayerLevel=role.Level,AvatarId=role.AvatarId,CombatPower=world.Formation.Baseline.CombatPower,Damage=receipts.Aggregate(0UL,(sum,r)=>checked(sum+r.Damage))});
-        }).Where(row=>row.Count!=0).OrderByDescending(row=>row.Entry.Damage).Select((row,index)=>{row.Entry.Rank=checked((uint)index+1);return row.Entry;}).ToArray();
+            if(!accounts.TryGetValue(row.Id,out var account))throw Reject(ResultCode.InvalidCredentials,"World account is absent from the save.");
+            var entry=ReadRankIdentity(account);
+            entry.Damage=attacks[row.Key].Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.Damage));
+            return entry;
+        }).OrderByDescending(entry=>entry.Damage).Select((entry,index)=>{entry.Rank=checked((uint)index+1);return entry;}).ToArray();
+    }
+
+    private static GuildBossMemberRankEntry ReadRankIdentity(AccountRecord account)
+    {
+        if(account.World is null)throw Reject(ResultCode.RoleRequired,"The account has not created a role.");
+        using var input=new CodedInputStream(account.World);
+        ProfileDomainBlock? profile=null;
+        FormationDomainBlock? formation=null;
+        WorldReadyBarrier? ready=null;
+        var profileTag=WireFormat.MakeTag(EnterWorldResponse.ProfileFieldNumber,WireFormat.WireType.LengthDelimited);
+        var formationTag=WireFormat.MakeTag(EnterWorldResponse.FormationFieldNumber,WireFormat.WireType.LengthDelimited);
+        var readyTag=WireFormat.MakeTag(EnterWorldResponse.ReadyFieldNumber,WireFormat.WireType.LengthDelimited);
+        uint tag;
+        while((tag=input.ReadTag())!=0)
+        {
+            if(tag==profileTag)input.ReadMessage(profile??=new());
+            else if(tag==formationTag)input.ReadMessage(formation??=new());
+            else if(tag==readyTag)input.ReadMessage(ready??=new());
+            else input.SkipLastField();
+        }
+        var role=profile?.Baseline?.Role;
+        var baseline=formation?.Baseline;
+        if(role is null || role.PlayerId!=account.AccountId || ready is null || baseline is null)
+            throw new InvalidDataException($"Saved world for guild boss participant {account.AccountId} lacks its role, formation or Ready barrier.");
+        return new(){PlayerId=account.AccountId,PlayerName=role.Name,PlayerLevel=role.Level,AvatarId=role.AvatarId,
+            CombatPower=baseline.CombatPower};
     }
 }

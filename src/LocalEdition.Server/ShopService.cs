@@ -16,6 +16,7 @@ public sealed partial class ShopService
     private readonly TimeProvider _clock;
     private readonly ShopCatalog _catalog;
     private readonly Dictionary<uint, ShopRuntimeOffer> _offers;
+    private readonly ShopRuntimeOffer[] _ancientOffers;
     private readonly ClientItemDefinition[] _items;
     private readonly HashSet<uint> _itemIds;
     private readonly ShopRuntimeConfig _config;
@@ -33,6 +34,8 @@ public sealed partial class ShopService
     private readonly Lazy<ForbiddenService> _forbidden;
     public InventoryService Inventory { get; }
     public RecruitService Recruitment { get; }
+    public Func<bool>? IsPeakArenaShopEnabled { get; set; }
+    public Func<bool>? IsCrossHegemonyShopEnabled { get; set; }
 
     public ShopService(LocalStore store, TimeProvider clock, string shopCatalogPath, string itemCatalogPath)
     {
@@ -84,7 +87,9 @@ public sealed partial class ShopService
                 DefinitionId = offer.Reward.DefinitionId, Quantity = offer.Reward.Quantity }]);
             _offers.Add(offer.OfferId, offer);
         }
-        _config.Offers.Add(_offers.Values.Select(offer => offer.Clone()));
+        _config.Offers.Add(_offers.Values
+            .Where(offer => !PeakArenaCatalog.IsShopOffer(offer.OfferId) && !CrossServerHegemonyCatalog.IsShopOffer(offer.OfferId))
+            .Select(offer => offer.Clone()));
         // Historical SoulCore201 receipts signed the complete pre-supply composition, not today's catalog.
         _beforeFestivalSendSupplyConfig = _config.Clone();
         foreach (var source in FestivalSendSupplyCatalog.Offers) _beforeFestivalSendSupplyConfig.Offers.Remove(_beforeFestivalSendSupplyConfig.Offers.Single(x => x.OfferId == source.Runtime.OfferId));
@@ -98,22 +103,90 @@ public sealed partial class ShopService
         _beforeTemporaryVipSupplyConfig = _beforePermanentDressSupplyConfig.Clone();
         foreach (var source in TemporaryVipSupplyCatalog.Shared.Offers)
             _beforeTemporaryVipSupplyConfig.Offers.Remove(_beforeTemporaryVipSupplyConfig.Offers.Single(offer => offer.OfferId == source.Runtime.OfferId));
+        _ancientOffers = AncientDragonShopCatalog.Load(shopCatalogPath);
+        foreach (var offer in _ancientOffers)
+        {
+            _rewards.Validate([new ResourceRewardSummary { RewardType = offer.Reward.RewardType,
+                DefinitionId = offer.Reward.DefinitionId, Quantity = offer.Reward.Quantity }]);
+            _offers.Add(offer.OfferId, offer);
+        }
     }
 
     public GetShopConfigResponse GetConfig(ulong accountId)
     {
-        if(RequireRole(_store.Read(),accountId).SoulCore is not null)return _cores.Value.ReadShop(accountId,this);
-        return _store.Commit(data =>
-    {
-        var account = RequireRole(data, accountId);
-        var world = EnterWorldResponse.Parser.ParseFrom(account.World);
-        ResourceRecovery.Settle(world, _clock.GetUtcNow());
-        ResetBusinessDay(world.Shop.Baseline, _clock.GetUtcNow());
-        RecruitU06Service.Settle(account,world,_clock.GetUtcNow());
-        account.World = world.ToByteArray();
-        return ProjectConfig(account,world);
-        });
+        // Feature rows are a wire-only overlay. Keep signed SoulCore201
+        // publication inputs identical on replay, and never take the cross lock
+        // inside a home-store transaction (the settlement order is cross -> home).
+        bool peak = IsPeakArenaShopEnabled?.Invoke() == true;
+        bool hegemony = IsCrossHegemonyShopEnabled?.Invoke() == true;
+        if (_store.ReadUnsettledProjection(data => RequireRole(data, accountId).SoulCore is not null))
+            return _cores.Value.ReadShop(accountId, this, AddLiveOffers);
+
+        DateTimeOffset? captured = null;
+        return _store.ResolveShopRead(data =>
+        {
+            var account = RequireRole(data, accountId);
+            var world = EnterWorldResponse.Parser.ParseFrom(account.World);
+            var now = captured ?? throw new InvalidOperationException("Stable shop projection has no captured business time.");
+            if (!PrepareUnchangedProjection(account, world, now)) return null;
+            var projected = ProjectConfig(account, world);
+            AddLiveOffers(projected, world, now);
+            return projected;
+        }, data =>
+        {
+            var account = RequireRole(data, accountId);
+            var world = EnterWorldResponse.Parser.ParseFrom(account.World);
+            var now = captured ?? _clock.GetUtcNow();
+            var recruitDay = account.RecruitU06?.BusinessDay;
+            ResourceRecovery.Settle(world, now);
+            ResetBusinessDay(world.Shop.Baseline, now);
+            RecruitU06Service.Settle(account, world, now);
+            var wire = world.ToByteArray();
+            var changed = recruitDay != account.RecruitU06?.BusinessDay || !wire.AsSpan().SequenceEqual(account.World);
+            account.World = wire;
+            var projected = ProjectConfig(account, world);
+            AddLiveOffers(projected, world, now);
+            return (projected, changed);
+        }, data => TryCaptureStableRead(data, accountId, _clock, out captured));
+
+        void AddLiveOffers(GetShopConfigResponse projected, EnterWorldResponse world, DateTimeOffset now)
+        {
+            // B06: VIP gift tiers are a wire-only overlay so signed SoulCore201 publication inputs stay unchanged.
+            projected.Config.VipGifts.Add(RuntimeVipGifts());
+            if (peak)
+                projected.Config.Offers.Add(PeakArenaCatalog.OfferIds.Select(id => _offers[id].Clone()));
+            if (hegemony)
+                projected.Config.Offers.Add(CrossServerHegemonyCatalog.NewOfferIds.Select(id => _offers[id].Clone()));
+            bool enabled = AncientDragonShopCatalog.IsOpen(world, now);
+            foreach (var source in _ancientOffers)
+            {
+                var offer = source.Clone();
+                offer.Enabled = enabled;
+                projected.Config.Offers.Add(offer);
+            }
+        }
     }
+    internal static bool TryCaptureStableRead(SaveData data, ulong accountId, TimeProvider clock, out DateTimeOffset? captured)
+    {
+        captured = null;
+        if (data.Accounts.SingleOrDefault(row => row.AccountId == accountId)?.World is not { } wire) return false;
+        var now = clock.GetUtcNow();
+        captured = now;
+        var at = now.ToUnixTimeMilliseconds();
+        return at >= 0 && WorldService.ReadSavedWorldDomains(wire, [EnterWorldResponse.ReadyFieldNumber]).Ready?.ServerTimeMs == (ulong)at;
+    }
+
+    internal static bool PrepareUnchangedProjection(AccountRecord account, EnterWorldResponse world, DateTimeOffset now)
+    {
+        // Resource observation is durable even when no balance tick is due.
+        if (world.Ready.ServerTimeMs != checked((ulong)now.ToUnixTimeMilliseconds()) ||
+            account.RecruitU06 is { } u06 && u06.BusinessDay != RecruitU06Service.Day(now)) return false;
+        ResourceRecovery.Settle(world, now);
+        ResetBusinessDay(world.Shop.Baseline, now);
+        RecruitU06Service.Settle(account, world, now);
+        return world.ToByteArray().AsSpan().SequenceEqual(account.World);
+    }
+
     internal GetShopConfigResponse ProjectConfig(AccountRecord account,EnterWorldResponse world) => ProjectSourceConfig(account, world, _config);
     internal GetShopConfigResponse ProjectConfigBeforeFestivalSendSupply(AccountRecord account, EnterWorldResponse world) => ProjectSourceConfig(account, world, _beforeFestivalSendSupplyConfig);
     internal GetShopConfigResponse ProjectConfigBeforeLuckyDrawSupply(AccountRecord account, EnterWorldResponse world) => ProjectSourceConfig(account, world, _beforeLuckyDrawSupplyConfig);
@@ -158,13 +231,23 @@ public sealed partial class ShopService
             throw new CommandRejectedException(ResultCode.BadPayload,"The approved god-quench stone offer accepts one stone per purchase.");
         if (ArenaService.IsArenaOffer(request.OfferId)) return _arena.Value.PurchaseViaShop(accountId, request);
         if (SoulCoreCatalog.IsScoreOffer(request.OfferId))return _cores.Value.PurchaseScore(accountId,request,this);
+        if (PeakArenaCatalog.IsShopOffer(request.OfferId) && IsPeakArenaShopEnabled?.Invoke() != true)
+            throw new CommandRejectedException(ResultCode.ActivityUnavailable, "巅峰斗魂场荣誉商店尚未启用。");
+        if (CrossServerHegemonyCatalog.IsShopOffer(request.OfferId) && IsCrossHegemonyShopEnabled?.Invoke() != true)
+            throw new CommandRejectedException(ResultCode.ActivityUnavailable, "跨服争霸商店新增兑换尚未启用。");
         var key = $"{accountId}/{(uint)CommandId.PurchaseShopItem}/{Convert.ToHexString(request.OpId.Span)}";
         var requestHash = Convert.ToHexString(SHA256.HashData(request.ToByteArray()));
-        return _store.Commit(data =>
+        bool ancient = AncientDragonShopCatalog.IsOffer(request.OfferId);
+        var forbidden = ForbiddenShopCatalog.IsOffer(request.OfferId);
+        return forbidden
+            ? _store.CommitWithForbiddenShopKeys(accountId, (data, published, keys) => Purchase(data, published, keys))
+            : _store.Commit(data => Purchase(data, null, []));
+
+        PurchaseShopItemResponse Purchase(SaveData data, SaveData? published, IReadOnlyList<string> ownerKeys)
         {
             var account = RequireRole(data, accountId);
-            if (ForbiddenShopCatalog.IsOffer(request.OfferId)) _forbidden.Value.ValidateSourceReceipts(data);
             var world = EnterWorldResponse.Parser.ParseFrom(account.World);
+            if (published is not null) _forbidden.Value.ValidateShopPurchaseEntrance(published, data, account, world, ownerKeys);
             var now = _clock.GetUtcNow();
             ResourceRecovery.Settle(world, now);
             if (data.Operations.TryGetValue(key, out var committed))
@@ -179,6 +262,9 @@ public sealed partial class ShopService
                 var replay = PurchaseShopItemResponse.Parser.ParseFrom(committed.Response);
                 if ((_normalShops.Offers.ContainsKey(request.OfferId) || request.OfferId == HeartMethodShopCatalog.OfferId) && committed.NormalShopRuleVersion is null)
                     throw new InvalidDataException("A normal-shop receipt is missing its required source identity.");
+                if (ancient && (committed.NormalShopRuleVersion != AncientDragonShopCatalog.Version ||
+                    committed.NormalShopSourceSha256 != AncientDragonShopCatalog.SourceSha256))
+                    throw new InvalidDataException("An ancient-dragon shop receipt does not match its frozen source.");
                 if (committed.ForbiddenReceipt?.Command == 68)
                     _forbidden.Value.ReconcileShopPurchase(account, world, committed, replay);
                 else
@@ -187,11 +273,19 @@ public sealed partial class ShopService
                         throw new InvalidDataException("A full forbidden-shop purchase is missing its complete canonical receipt.");
                     Reconcile(replay.Mutation, world);
                 }
+                if (published is not null) _forbidden.Value.ValidateAndRecordShopPurchase(data, account, world, ownerKeys, null);
                 replay.Mutation.Replayed = true;
                 return replay;
             }
             if (!_offers.TryGetValue(request.OfferId, out var offer))
                 throw new CommandRejectedException(ResultCode.UnsupportedCommand, $"Offer {request.OfferId} is not implemented by the local server.");
+            if (ancient)
+            {
+                if (!AncientDragonShopCatalog.IsOpen(world, now))
+                    throw new CommandRejectedException(ResultCode.ActivityUnavailable, "古龙商店仅在达到100级并处于龙王秘宝抽取期或结算期时开放。");
+                if (request.Quantity > offer.DailyLimit)
+                    throw new CommandRejectedException(ResultCode.ShopPurchaseLimit, "兑换数量超过此商品的每日限额。");
+            }
 
             ResetBusinessDay(world.Shop.Baseline, now);
             AccountRecord? forbiddenBefore = null;
@@ -222,8 +316,8 @@ public sealed partial class ShopService
                 ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = _resources.SourceSha256,
                 TaskRuleVersion = taskCounter is null ? null : TaskCatalog.Version,
                 TaskSourceSha256 = taskCounter is null ? null : TaskCatalog.ManifestSha256,
-                NormalShopRuleVersion = offer.OfferId == HeartMethodShopCatalog.OfferId ? HeartMethodShopCatalog.Version : _normalShops.Offers.TryGetValue(offer.OfferId, out var normal) ? normal.RuleVersion : null,
-                NormalShopSourceSha256 = offer.OfferId == HeartMethodShopCatalog.OfferId ? HeartMethodShopCatalog.SourceSha256 : _normalShops.Offers.TryGetValue(offer.OfferId, out var normalSource) ? normalSource.SourceSha256 : null,
+                NormalShopRuleVersion = ancient ? AncientDragonShopCatalog.Version : offer.OfferId == HeartMethodShopCatalog.OfferId ? HeartMethodShopCatalog.Version : _normalShops.Offers.TryGetValue(offer.OfferId, out var normal) ? normal.RuleVersion : null,
+                NormalShopSourceSha256 = ancient ? AncientDragonShopCatalog.SourceSha256 : offer.OfferId == HeartMethodShopCatalog.OfferId ? HeartMethodShopCatalog.SourceSha256 : _normalShops.Offers.TryGetValue(offer.OfferId, out var normalSource) ? normalSource.SourceSha256 : null,
                 ShopRuleVersion = offer.OfferId == 40002 ? BanxiaShopCatalog.Version : null,
                 ShopSourceSha256 = offer.OfferId == 40002 ? BanxiaShopCatalog.ManifestSha256 : null
             };
@@ -260,9 +354,15 @@ public sealed partial class ShopService
             if (forbiddenBefore is not null)
                 _forbidden.Value.CompleteShopPurchase(data, account, world, forbiddenBefore, request, response, grant, operation);
             data.Operations.Add(key, operation);
-            if (forbiddenBefore is not null || supplyBefore is not null || dressBefore is not null || timedBefore is not null || luckyDrawBefore is not null || festivalSendBefore is not null) FormationReceiptPolicy.AddCurrent(data, key, operation);
+            if (forbiddenBefore is not null)
+            {
+                _store.RegisterFinalReceipt(data, key, operation);
+                _forbidden.Value.ValidateAndRecordShopPurchase(data, account, world, ownerKeys, (key, operation));
+            }
+            else if (supplyBefore is not null || dressBefore is not null || timedBefore is not null || luckyDrawBefore is not null || festivalSendBefore is not null)
+                _store.RegisterFinalReceipt(data, key, operation);
             return response;
-        });
+        }
     }
 
     internal (PurchaseShopItemResponse Response, ResourceGrantCommit Grant) ApplySourcePurchase(AccountRecord account,EnterWorldResponse world,PurchaseShopItemRequest request,ShopRuntimeOffer offer,DateTimeOffset now)
@@ -324,7 +424,7 @@ public sealed partial class ShopService
             }
         };
         var currencyIds = costs.Where(row => row.RewardType != 4).Select(row => ShopCurrency(row.RewardType)).ToHashSet();
-        if (offer.Reward.RewardType is 52 or 95 or 59 or 62 or 86 or 93) currencyIds.Add(ShopCurrency(offer.Reward.RewardType));
+        if (offer.Reward.RewardType is 52 or 95 or 59 or 62 or 65 or 85 or 86 or 93) currencyIds.Add(ShopCurrency(offer.Reward.RewardType));
         response.Mutation.Currencies.Add(grant.CurrencyBalances.Where(row => currencyIds.Contains(row.CurrencyId))
             .Select(row => new ShopCurrencyState { CurrencyId = row.CurrencyId, Balance = row.Balance }));
         var itemIds = costs.Where(row => row.RewardType == 4).Select(row => row.DefinitionId).ToHashSet();
@@ -346,7 +446,8 @@ public sealed partial class ShopService
 
     private static uint ShopCurrency(uint rewardType) => rewardType switch
     {
-        52 => 2, 95 => 3, 59 => 59, 62 => 62, 83 => 83, 86 => 86, 89 => 89, 93 => 93,
+        52 => 2, 95 => 3, 59 => 59, 62 => 62, 65 => 65, 83 => 83, 85 => 85, 86 => 86, 89 => 89, 93 => 93,
+        DragonTreasureCatalog.AncientDragonCoinRewardType => DragonTreasureCatalog.AncientDragonCoinWalletId,
         _ => throw new InvalidDataException($"Unpublished shop cost reward type {rewardType}.")
     };
 

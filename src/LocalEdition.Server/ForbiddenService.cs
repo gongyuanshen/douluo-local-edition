@@ -192,6 +192,7 @@ public sealed partial class ForbiddenService
                 (progress.ActiveRun is null) != (state.ActiveLayer == 0) ||
                 progress.ActiveRun is { } run && (run.RunId == 0 || run.RunId >= progress.NextRunId || run.LayerId != state.ActiveLayer || run.StartedAtMs <= 0 || run.ClaimedMilestoneIds is null || run.IssuedBoxIds is null))
                 throw new InvalidDataException("Forbidden account state lost its complete six-land/day/source cursor closure.");
+            ValidatePrivilegeProjection(progress, state);
             if (state.Progress.Select(row => row.FloorId).Distinct().Count() != state.Progress.Count ||
                 state.Progress.Any(row => row.FloorId == 0 || row.MaximumStars is < 1 or > 3) ||
                 state.TotalStars != checked((ulong)state.Progress.Sum(row => row.MaximumStars)) ||

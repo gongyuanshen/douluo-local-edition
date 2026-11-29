@@ -15,9 +15,13 @@ public sealed partial class FieldFightService(LocalStore store, TimeProvider clo
 {
     public const string Feature = "field-fight", Version = FieldFightCatalog.Version;
     public const string EventNamespace = "field-fight.event", EventFormat = "FF-event-v1";
+    public const string CrossEventNamespace = "field-fight-event", CrossEventFormat = "FF-cross15d-event-v1";
     private static readonly Lazy<FieldFightCatalog> Rules = new(() => new());
     private sealed record ActionData(string Action, uint Area, uint Index, ulong ExpectedOwner, ulong ExpectedRevision);
-    public GetFeatureViewResponse Get(ulong owner, GetFeatureViewRequest request)
+    public GetFeatureViewResponse Get(ulong owner, GetFeatureViewRequest request) =>
+        TryCrossService() is { } cross ? cross.Get(_zoneId, owner, request, this) : GetLocal(owner, request);
+
+    internal GetFeatureViewResponse GetLocal(ulong owner, GetFeatureViewRequest request)
     {
         ValidateViewWire(request, request.ToByteArray());
         return store.ResolveOrCommit<GetFeatureViewResponse>(data =>
@@ -30,9 +34,13 @@ public sealed partial class FieldFightService(LocalStore store, TimeProvider clo
             return new() { ProjectionJson = Bytes(Projection(data.FieldFight!, owner, now.ToUnixTimeMilliseconds())) };
         });
     }
-    public ExecuteFeatureActionResponse Execute(ulong owner, ExecuteFeatureActionRequest request)
+    public ExecuteFeatureActionResponse Execute(ulong owner, ExecuteFeatureActionRequest request) =>
+        TryCrossService() is { } cross ? cross.Execute(_zoneId, owner, request, this) : ExecuteLocal(owner, request);
+
+    internal ExecuteFeatureActionResponse ExecuteLocal(ulong owner, ExecuteFeatureActionRequest request, long? switchCutoff = null)
     {
-        var action = Parse(request); var raw = request.ToByteArray(); var hash = FormationReceiptPolicy.Hash(raw); var key = Key(owner, request.OperationId);
+        var raw = request.ToByteArray();
+        var action = Parse(request); var hash = FormationReceiptPolicy.Hash(raw); var key = Key(owner, request.OperationId);
         return store.ResolveOrCommit<ExecuteFeatureActionResponse>(data =>
         {
             _ = Require(data, owner); var now = clock.GetUtcNow(); RequireClock(data, now);
@@ -43,6 +51,7 @@ public sealed partial class FieldFightService(LocalStore store, TimeProvider clo
         {
             var (account, world) = Require(data, owner); var now = clock.GetUtcNow(); RequireClock(data, now); SettleDue(data, now);
             if (data.Operations.TryGetValue(key, out var prior)) { RequirePrior(prior, key, hash); return Replay(data, owner, action, prior, now); }
+            RequireBeforeSwitch(now);
             var beforeState = data.FieldFight!; RequireAction(beforeState, owner, action, now.ToUnixTimeMilliseconds());
             var node = Node(beforeState, action); AccountRecord? defender = null; FieldFightBattle? battle = null;
             if (action.Action == "challenge")
@@ -51,6 +60,7 @@ public sealed partial class FieldFightService(LocalStore store, TimeProvider clo
                 battle = Play(data, account, world, defender, WorldService.ReadSavedWorld(defender), Rules.Value.Get(action.Area, action.Index),
                     now, request.OperationId, null);
                 now = clock.GetUtcNow(); RequireClock(data, now);
+                RequireBeforeSwitch(now);
                 RequireAction(beforeState, owner, action, now.ToUnixTimeMilliseconds());
             }
             var before = JsonSerializer.SerializeToUtf8Bytes(account);
@@ -65,11 +75,17 @@ public sealed partial class FieldFightService(LocalStore store, TimeProvider clo
             data.FieldFight = Seal(data, after);
             data.Operations.Add(key, record);
             if (action.Action == "challenge" && Won(battle!))
-                FormationReceiptPolicy.AddFieldFightTransfer(data, key, record,
+                store.RegisterFinalFieldFightTransfer(data, key, record,
                     () => PrepareSettlement(data, node, "displaced", now.ToUnixTimeMilliseconds(), key, now));
-            else FormationReceiptPolicy.AddCurrent(data, key, record);
+            else store.RegisterFinalReceipt(data, key, record);
             return reply;
         });
+
+        void RequireBeforeSwitch(DateTimeOffset now)
+        {
+            if (switchCutoff is { } cutoff && now.ToUnixTimeMilliseconds() >= cutoff)
+                throw Reject(ResultCode.RequestConflict, "领域已切换为跨服，请刷新。");
+        }
     }
     private static void RequirePrior(OperationRecord record, string key, string hash)
     {
@@ -162,7 +178,7 @@ public sealed partial class FieldFightService(LocalStore store, TimeProvider clo
     }
     public static void ValidateWire(ExecuteFeatureActionRequest request, byte[] wire)
     {
-        _ = Parse(request);
+        _ = CrossFieldFightService.ParseAction(request, wire);
         if (!wire.AsSpan().SequenceEqual(request.ToByteArray())) throw Reject(ResultCode.BadPayload, "领域动作须canonical protobuf。");
     }
     private static ActionData Parse(ExecuteFeatureActionRequest request)

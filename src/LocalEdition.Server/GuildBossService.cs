@@ -61,7 +61,7 @@ public sealed partial class GuildBossService(LocalStore store,TimeProvider clock
     {
         var expected=Request(request,command);var raw=request.ToByteArray();var key=Key(id,command,request.Context.OpId);var hash=FormationReceiptPolicy.Hash(raw);
         new GuildService(store,clock,catalogRoot).SettleNow();
-        return store.Commit<IMessage>(data=>
+        return store.CommitWithBattleEquipmentKeys<IMessage>(id,(data,equipmentKeys)=>
         {
             var state=Require(data);var account=WorldService.RequireAccount(data,id);var world=WorldService.ReadSavedWorld(account);var now=clock.GetUtcNow();var at=now.ToUnixTimeMilliseconds();
             Gate(data,account,world,expected,at);CurrentEvent(request.EventId,now);
@@ -88,7 +88,7 @@ public sealed partial class GuildBossService(LocalStore store,TimeProvider clock
             {
                 if(player.Attempts>=3+player.Purchased)throw Reject(ResultCode.ItemNotEnough,"Boss account-day attempts are exhausted.");
                 core=DungeonService.CoreContext(account);title=TitleEffects.Capture(account,world,now);research=GuildResearchEffects.Capture(data,id);
-                var players=(dungeon??throw new InvalidOperationException("Boss167 requires the real battle engine.")).PrepareCurrentBattlePlayers(data,account,world,now);
+                var players=(dungeon??throw new InvalidOperationException("Boss167 requires the real battle engine.")).PrepareCurrentBattlePlayersWithEquipmentKeys(data,account,world,now,equipmentKeys);
                 run=DungeonBattleSimulation.Simulate(sequence,new BattleScenario(boss,GuildBossCatalog.Version) {BattleType=24,GuildBossDamageNumerator=numerator},players.Concat(catalog.Value.CreateEnemies(boss)).ToArray(),draw??RandomNumberGenerator.GetInt32);
                 actors=run.Actors;draws=run.RandomDraws;hp=Enumerable.Range(7,6).Select(position=>run.FinalHealthByPosition.GetValueOrDefault((uint)position)).ToArray();
                 damage=Damage(catalog.Value.MaximumHp(boss),hp);contribution=Contribution(damage);
@@ -115,7 +115,7 @@ public sealed partial class GuildBossService(LocalStore store,TimeProvider clock
                 var script=run!.Script.ToByteArray();using var stream=new MemoryStream();using(var zip=new GZipStream(stream,CompressionLevel.Optimal,true))zip.Write(script);
                 response=new BattleResult {BattleId=sequence,Compression=BattleScriptCompression.Gzip,FrozenScript=ByteString.CopyFrom(stream.ToArray()),FrozenScriptUncompressedSize=(uint)script.Length,FrozenScriptSha256=ByteString.CopyFrom(SHA256.HashData(script)),StateOps=commit.ToByteString(),Settlement=new() {Completion=run.Script.Completion,Rounds=run.Script.Rounds,Damage=damage}};
             }
-            operation.Response=response.ToByteArray();operation.GuildBossReceipt=receipt with {Response=operation.Response};FormationReceiptPolicy.AddCurrent(data,key,operation);return response;
+            operation.Response=response.ToByteArray();operation.GuildBossReceipt=receipt with {Response=operation.Response};store.RegisterFinalReceipt(data,key,operation);return response;
         });
     }
     private static ulong Damage(ulong[] before,ulong[] after)

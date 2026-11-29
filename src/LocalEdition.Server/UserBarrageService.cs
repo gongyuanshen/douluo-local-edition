@@ -1,3 +1,4 @@
+using System.Diagnostics.Tracing;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Chat.V1;
 using DLHH.Protocol.World.V1;
@@ -58,7 +59,7 @@ public sealed class UserBarrageService
             state.NextSequence = checked(state.NextSequence + 1); state.ObservedAtMs = at;
             var operation = new OperationRecord { RequestSha256 = hash, Response = receipt.Response, CommittedAtMs = at,
                 ReceiptFormat = Version, UserBarrageReceipt = receipt };
-            data.Operations.Add(key, operation); FormationReceiptPolicy.AddCurrent(data, key, operation);
+            data.Operations.Add(key, operation); store.RegisterFinalReceipt(data, key, operation);
             return response;
         });
     }
@@ -70,17 +71,53 @@ public sealed class UserBarrageService
         return state.NextSequence - 1;
     });
 
-    public UserBarrageDelivery Poll(ulong accountId, ulong afterSequence) => store.ReadActivityProjection(data =>
+    public UserBarrageDelivery Poll(ulong accountId, ulong afterSequence)
     {
-        var state = Require(data); var account = Account(data, accountId); var world = World(account);
-        CheckClock(state, account, world, clock.GetUtcNow().ToUnixTimeMilliseconds());
-        var cursor = state.NextSequence - 1;
-        if (afterSequence > cursor) throw new InvalidDataException("Barrage connection cursor exceeds its durable accepted sequence.");
-        var batch = new UserBarrageBatchPush();
-        if (world.Profile.Baseline.Role.Level >= MinimumLevel)
+        var (batch, cursor, _) = PollForPush(accountId, afterSequence, null);
+        return new(batch ?? new(), cursor);
+    }
+
+    internal readonly record struct PollRole(ulong Owner, object Version, uint Level, ulong ReadyAt);
+
+    internal (UserBarrageBatchPush? Batch, ulong Cursor, PollRole Role) PollForPush(
+        ulong accountId, ulong afterSequence, PollRole? previous) =>
+        store.ReadActivityProjectionWithVersion<(UserBarrageBatchPush?, ulong, PollRole)>((data, version) =>
+        {
+            var state = Require(data);
+            var account = Account(data, accountId);
+            if (account.World is null) throw Reject(ResultCode.RoleRequired, "User barrage requires an actual created role.");
+            // The store has already checked authority and settled due work for this version.
+            PollRole current;
+            bool parsed;
+            if (previous is { } cached && cached.Owner == accountId && ReferenceEquals(cached.Version, version))
+            {
+                current = cached;
+                parsed = false;
+            }
+            else
+            {
+                var (profile, ready) = WorldService.ReadSavedRoleHeader(account);
+                current = new(accountId, version, profile.Baseline.Role.Level, ready.ServerTimeMs);
+                parsed = true;
+            }
+            CheckClock(state, account, current.ReadyAt, clock.GetUtcNow().ToUnixTimeMilliseconds());
+            var cursor = state.NextSequence - 1;
+            if (afterSequence > cursor) throw new InvalidDataException("Barrage connection cursor exceeds its durable accepted sequence.");
+            TracePoll(accountId, afterSequence, cursor, parsed);
+            if (afterSequence == cursor || current.Level < MinimumLevel) return (null, cursor, current);
+
+            var batch = new UserBarrageBatchPush();
             batch.Messages.Add(state.Messages.Skip(checked((int)afterSequence)).Select(row => UserBarrageMessage.Parser.ParseFrom(row.Message)));
-        return new UserBarrageDelivery(batch, cursor);
-    });
+            return (batch, cursor, current);
+        });
+
+    private static void TracePoll(ulong owner, ulong after, ulong cursor, bool parsedHeader)
+    {
+        var events = StoreCommitEvents.Log;
+        if (events.IsEnabled(EventLevel.Verbose, EventKeywords.None))
+            events.Write("UserBarragePollChecked", new EventSourceOptions { Level = EventLevel.Verbose },
+                new { Owner = owner, After = after, Cursor = cursor, ParsedHeader = parsedHeader });
+    }
 
     public static bool IsReceipt(OperationRecord operation) => operation.UserBarrageReceipt is not null || operation.ReceiptFormat == Version;
 
@@ -153,9 +190,12 @@ public sealed class UserBarrageService
     private static EnterWorldResponse World(AccountRecord account) => account.World is null
         ? throw Reject(ResultCode.RoleRequired, "User barrage requires an actual created role.")
         : EnterWorldResponse.Parser.ParseFrom(account.World);
-    private static void CheckClock(UserBarrageWorldState state, AccountRecord account, EnterWorldResponse world, long at)
+    private static void CheckClock(UserBarrageWorldState state, AccountRecord account, EnterWorldResponse world, long at) =>
+        CheckClock(state, account, world.Ready.ServerTimeMs, at);
+
+    private static void CheckClock(UserBarrageWorldState state, AccountRecord account, ulong readyAt, long at)
     {
-        if (at <= 0 || at < state.ObservedAtMs || checked((ulong)at) < world.Ready.ServerTimeMs || account.ObservedWorldInteractionAtMs > checked((ulong)at))
+        if (at <= 0 || at < state.ObservedAtMs || checked((ulong)at) < readyAt || account.ObservedWorldInteractionAtMs > checked((ulong)at))
             throw new InvalidDataException("User-barrage clock precedes its durable state or actual saved role observation.");
     }
     private static UserBarrageMessage CreateMessage(SendUserBarrageRequest request, ulong accountId, long at) => new()

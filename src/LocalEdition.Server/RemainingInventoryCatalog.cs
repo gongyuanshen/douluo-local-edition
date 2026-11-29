@@ -20,6 +20,8 @@ public sealed class RemainingInventoryCatalog
     public const string WeightManifestSha256 = "11F2FAAEAA79E3E8E8408F3BD7A21D7C8E640B486EB21DB0C34107016FDB2958";
     public const string IdentityVersion = "historical-remaining-identity-boxes-v1";
     public const string IdentityManifestSha256 = "20C2535D60E5A4C08E88110E372D62EEA12A2B146B3D6E2BC715851E3E4F4964";
+    public const string B03Version = "remaining-inventory-b03-boxes-v1";
+    public const string B03ManifestSha256 = "CAA08BB0568BDB4CDAAFECA64FCB966223E2B476074341470F9F72DE9996A8F1";
     public const string ReceiptFormat = "historical-remaining-inventory-receipt-v1";
     private sealed record Package(string Name, string Folder, string Version, string Hash,string RulesFile="InventoryBoxRules.json");
     // Each stage is enabled only after its own real unavailable RED has been preserved.
@@ -27,6 +29,8 @@ public sealed class RemainingInventoryCatalog
         new("activity","remaining-inventory-activity-boxes",ActivityVersion,ActivityManifestSha256),
         new("weights","remaining-inventory-weight-boxes",WeightVersion,WeightManifestSha256),
         new("identity","remaining-inventory-identity-boxes",IdentityVersion,IdentityManifestSha256),
+        new("b03","remaining-inventory-b03-boxes",B03Version,B03ManifestSha256),
+        new(B03HuanghunInventoryCatalog.PackageName,B03HuanghunInventoryCatalog.PackageName,B03HuanghunInventoryCatalog.Version,B03HuanghunInventoryCatalog.SourceSha256),
         new("six",SixBoxDependencyCatalog.Folder,SixBoxDependencyCatalog.Version,SixBoxDependencyCatalog.ManifestSha256),
         new("six-tools",SixBoxDependencyCatalog.Folder,SixBoxDependencyCatalog.Version,SixBoxDependencyCatalog.ManifestSha256,"DependencyBoxRules.json"),
         new("title-gifts",TitleSourceGiftCatalog.Folder,TitleSourceGiftCatalog.Version,TitleSourceGiftCatalog.ManifestSha256),
@@ -34,7 +38,9 @@ public sealed class RemainingInventoryCatalog
         new("partner-choice-remainder","partner-choice-remainder-v1","partner-choice-remainder-v1","324428C7E6DDE3943E6DF8759A91DDC8FBEEAC2C5A93DA86703EA76C2F24035D"),
         new("divine-wing",DivineWingSourceCatalog.Folder,DivineWingSourceCatalog.Version,DivineWingSourceCatalog.ManifestSha256),
         new("dress",DressSourceCatalog.Folder,DressSourceCatalog.Version,DressSourceCatalog.ManifestSha256),
-        new(WonderlandMediumResourcePackCatalog.PackageName,WonderlandMediumResourcePackCatalog.PackageName,WonderlandMediumResourcePackCatalog.Version,WonderlandMediumResourcePackCatalog.SourceSha256)];
+        new(WonderlandMediumResourcePackCatalog.PackageName,WonderlandMediumResourcePackCatalog.PackageName,WonderlandMediumResourcePackCatalog.Version,WonderlandMediumResourcePackCatalog.SourceSha256),
+        new(DragonTreasureRankBoxCatalog.PackageName,DragonTreasureRankBoxCatalog.PackageName,DragonTreasureRankBoxCatalog.Version,DragonTreasureRankBoxCatalog.SourceSha256),
+        new(CrossServerHegemonyBoxCatalog.PackageName,CrossServerHegemonyBoxCatalog.PackageName,CrossServerHegemonyBoxCatalog.Version,CrossServerHegemonyBoxCatalog.SourceSha256)];
     private sealed record SourceRule(Package Package, InventoryBoxRule? Box, RandomBoxRule? Random);
     private static readonly Package LegacyTitlePackage = new("title-gifts-v1",TitleSourceGiftCatalog.LegacyFolder,
         TitleSourceGiftCatalog.LegacyVersion,TitleSourceGiftCatalog.LegacyManifestSha256);
@@ -51,6 +57,21 @@ public sealed class RemainingInventoryCatalog
             if(package.Name==WonderlandMediumResourcePackCatalog.PackageName)
             {
                 _=WonderlandMediumResourcePackCatalog.Definition();
+                continue;
+            }
+            if(package.Name==DragonTreasureRankBoxCatalog.PackageName)
+            {
+                _=DragonTreasureRankBoxCatalog.ReadSource();
+                continue;
+            }
+            if(package.Name==CrossServerHegemonyBoxCatalog.PackageName)
+            {
+                CrossServerHegemonyBoxCatalog.VerifySource();
+                continue;
+            }
+            if(package.Name==B03HuanghunInventoryCatalog.PackageName)
+            {
+                B03HuanghunInventoryCatalog.VerifySource();
                 continue;
             }
             var root=Path.Combine(catalogRoot,package.Folder);
@@ -143,10 +164,16 @@ public sealed class RemainingInventoryCatalog
             mutation.ItemStacks.Select(row=>row.ItemId).Distinct().Count()!=mutation.ItemStacks.Count ||
             mutation.CurrencyBalances.Any(row=>row.CurrencyId==0) || mutation.CurrencyBalances.Select(row=>row.CurrencyId).Distinct().Count()!=mutation.CurrencyBalances.Count ||
             mutation.VipExperience!=0 || mutation.VipLevel!=0 || mutation.TotalRechargeFen!=0 || mutation.LastRechargeFen!=0 ||
-            mutation.EquipmentUpserts.Count!=0 || mutation.SoulBoneUpserts.Count!=0)
+            mutation.SoulBoneUpserts.Count!=0)
             throw new InvalidDataException("Remaining inventory mutation differs from its full grant or absolute consumption boundary.");
         var partners=rewards.Where(row=>row.RewardType==1).ToArray();
+        var equipment=rewards.Where(row=>row.RewardType==2).ToArray();
         var tools=rewards.Where(row=>row.RewardType==36).ToArray();
+        if(mutation.EquipmentUpserts.Count!=equipment.Sum(row=>checked((long)row.Quantity)) ||
+            mutation.EquipmentUpserts.Any(row=>row.EquipmentInstanceId==0 || !equipment.Any(reward=>reward.DefinitionId==row.EquipmentDefinitionId)) ||
+            mutation.EquipmentUpserts.Select(row=>row.EquipmentInstanceId).Distinct().Count()!=mutation.EquipmentUpserts.Count ||
+            equipment.Any(row=>mutation.EquipmentUpserts.Count(eq=>eq.EquipmentDefinitionId==row.DefinitionId)!=(long)row.Quantity))
+            throw new InvalidDataException("Remaining inventory equipment reward lacks the exact real unique instances.");
         if(mutation.SoulToolUpserts.Count!=tools.Sum(row=>checked((long)row.Quantity))||
             mutation.SoulToolUpserts.Any(row=>row.SoulToolInstanceId==0||row.StrengthenLevel!=0||row.StrengthenExperience!=0||row.ExtraAttributes is not null&&row.ExtraAttributes.CalculateSize()!=0||!tools.Any(reward=>reward.DefinitionId==row.SoulToolDefinitionId))||
             mutation.SoulToolUpserts.Select(row=>row.SoulToolInstanceId).Distinct().Count()!=mutation.SoulToolUpserts.Count||
@@ -158,7 +185,7 @@ public sealed class RemainingInventoryCatalog
             partners.Any(row=>mutation.HeroUpserts.Count(hero=>hero.HeroDefinitionId==row.DefinitionId)!=(long)row.Quantity))
             throw new InvalidDataException("Remaining inventory partner reward lacks the exact real unique instances.");
         foreach(var reward in rewards)
-            if(reward.RewardType==4 ? mutation.ItemStacks.Count(row=>row.ItemId==reward.DefinitionId)!=1 : reward.RewardType is not(1 or 36) &&
+            if(reward.RewardType==4 ? mutation.ItemStacks.Count(row=>row.ItemId==reward.DefinitionId)!=1 : reward.RewardType is not(1 or 2 or 36) &&
                 mutation.CurrencyBalances.Count(row=>row.CurrencyId==(reward.RewardType==52?2u:reward.RewardType==95?3u:reward.RewardType))!=1)
                 throw new InvalidDataException("Remaining inventory reward is missing its unique absolute resource row.");
     }
@@ -202,6 +229,9 @@ public sealed class RemainingInventoryCatalog
     private static byte[] Embedded(string name)
     {
         if(name==WonderlandMediumResourcePackCatalog.PackageName)return WonderlandMediumResourcePackCatalog.ReadSource();
+        if(name==DragonTreasureRankBoxCatalog.PackageName)return DragonTreasureRankBoxCatalog.ReadSource();
+        if(name==CrossServerHegemonyBoxCatalog.PackageName)return CrossServerHegemonyBoxCatalog.ReadSource();
+        if(name==B03HuanghunInventoryCatalog.PackageName)return B03HuanghunInventoryCatalog.ReadSource();
         using var stream=typeof(RemainingInventoryCatalog).Assembly.GetManifestResourceStream("RemainingInventory."+name+".json")
             ?? throw new InvalidDataException("The complete remaining inventory source was not embedded.");
         using var output=new MemoryStream();stream.CopyTo(output);return output.ToArray();

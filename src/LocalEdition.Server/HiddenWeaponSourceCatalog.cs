@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using DLHH.Protocol.Catalog.V1;
 using DLHH.Protocol.HiddenWeapon.V1;
@@ -9,6 +10,10 @@ public sealed class HiddenWeaponSourceCatalog
     public const string Version = "personal-hidden-weapon-v1";
     public const string SourceSha256 = "EEB308FB2599E62C1E8AFDD20FA4486489989271F9597C010637A8B35137CF26";
     private static readonly Lazy<HiddenWeaponClientCatalog> Frozen = new(Read);
+    private static readonly Lazy<FrozenDictionary<uint, ulong>> AncientShopPrices = new(() => Frozen.Value.AncientShop.ToFrozenDictionary(
+        row => row.ProductId, row => row.Costs.Where(cost => cost.RewardType == 95).Aggregate(0UL, (sum, cost) => checked(sum + cost.Quantity))));
+
+    internal static ulong AncientShopDiamondCost(uint productId) => AncientShopPrices.Value[productId];
     public HiddenWeaponClientCatalog Source => Frozen.Value.Clone();
     public HiddenWeaponDefinition Definition(uint id) => Frozen.Value.Definitions.Single(row => row.DefinitionId == id).Clone();
     public HiddenWeaponLevelRule Level(uint path, uint level) => Frozen.Value.LevelRules.Single(row => row.UpgradePath == path && row.Level == level).Clone();

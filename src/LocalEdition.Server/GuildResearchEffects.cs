@@ -27,7 +27,7 @@ public static class GuildResearchEffects
 
     public static EnterWorldResponse Bind(EnterWorldResponse world, GuildResearchEffectContext? context)
     {
-        var (clean, _) = Separate(world);
+        var clean = StripContext(world);
         if (context is null) return EnterWorldResponse.Parser.ParseFrom(clean);
         Validate(context);
         if (context.AccountId != world.Profile.Baseline.Role.PlayerId) throw new InvalidDataException("Guild research effects belong to another world owner.");
@@ -37,9 +37,26 @@ public static class GuildResearchEffects
         return EnterWorldResponse.Parser.ParseFrom(stream.ToArray());
     }
 
+    internal static EnterWorldResponse RefreshSavedWorld(AccountRecord account, EnterWorldResponse world, GuildResearchEffectContext? context)
+    {
+        using var input = new CodedInputStream(account.World!);
+        ByteString? saved = null;
+        uint tag;
+        while ((tag = input.ReadTag()) != 0)
+        {
+            if (WireFormat.GetTagFieldNumber(tag) != Field) { input.SkipLastField(); continue; }
+            if (tag != WireFormat.MakeTag(Field, WireFormat.WireType.LengthDelimited) || saved is not null) throw Invalid();
+            saved = input.ReadBytes();
+        }
+        if (context is null) return saved is null ? world : Bind(world, null);
+        Validate(context);
+        if (context.AccountId != world.Profile.Baseline.Role.PlayerId) throw Invalid();
+        return saved is not null && saved.Span.SequenceEqual(Payload(context)) ? world : Bind(world, context);
+    }
+
     public static DLHH.Protocol.Guild.V1.GuildEntrySnapshot BindEntry(DLHH.Protocol.Guild.V1.GuildEntrySnapshot entry, GuildResearchEffectContext? context)
     {
-        var (clean, _) = Separate(entry);
+        var clean = StripContext(entry);
         if (context is null) return DLHH.Protocol.Guild.V1.GuildEntrySnapshot.Parser.ParseFrom(clean);
         Validate(context);
         using var stream = new MemoryStream(); stream.Write(clean);
@@ -53,7 +70,7 @@ public static class GuildResearchEffects
 
     private static GuildResearchEffectContext? ReadContext(IMessage message, ulong expectedOwner)
     {
-        var (_, payload) = Separate(message);
+        var payload = ScanContext(message, clean: null);
         if (payload is null) return null;
         using var input = new CodedInputStream(payload);
         if (input.ReadTag() != 10) throw Invalid(); var version = input.ReadString();
@@ -148,9 +165,16 @@ public static class GuildResearchEffects
             throw new InvalidDataException("Dungeon income differs from its frozen source guild research and title sequence.");
     }
 
-    private static (byte[] Clean, byte[]? Payload) Separate(IMessage world)
+    private static byte[] StripContext(IMessage message)
     {
-        var bytes = world.ToByteArray(); using var input = new CodedInputStream(bytes); using var clean = new MemoryStream(); byte[]? payload = null;
+        using var clean = new MemoryStream();
+        _ = ScanContext(message, clean);
+        return clean.ToArray();
+    }
+
+    private static byte[]? ScanContext(IMessage message, MemoryStream? clean)
+    {
+        var bytes = message.ToByteArray(); using var input = new CodedInputStream(bytes); byte[]? payload = null;
         while (!input.IsAtEnd)
         {
             var start = input.Position; var tag = input.ReadTag();
@@ -159,9 +183,9 @@ public static class GuildResearchEffects
                 if (tag != WireFormat.MakeTag(Field, WireFormat.WireType.LengthDelimited) || payload is not null) throw Invalid();
                 payload = input.ReadBytes().ToByteArray();
             }
-            else { input.SkipLastField(); clean.Write(bytes, checked((int)start), checked((int)(input.Position - start))); }
+            else { input.SkipLastField(); clean?.Write(bytes, checked((int)start), checked((int)(input.Position - start))); }
         }
-        return (clean.ToArray(), payload);
+        return payload;
     }
 
     private static byte[] Payload(GuildResearchEffectContext context)

@@ -72,10 +72,14 @@ public sealed partial class GuildBossService
         }
         if(Hash(replay)!=Hash(state))throw new InvalidDataException("Boss current ledger cannot be rebuilt from exact protected receipts.");
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        ValidateState(data);if(data.GuildBoss is not {} state)return;FormationReceiptPolicy.RequireCurrent(data);
+        ValidateState(data);if(data.GuildBoss is not {} state)return;FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         var previous=Hash(NewStateForReplay(state));
+        GuildWarIncome.History? warPrefixes=null;
+        GuildService.ResearchHistory? research=null;
         foreach(var r in Receipts(data).OrderBy(row=>row.Sequence))
         {
             if(r.BeforeStateSha256!=previous || r.BossId!=GuildBossCatalog.SelectBoss(r.BusinessDay,Convert.FromHexString(state.SeedHex)))throw new InvalidDataException("Boss daily source selection or before-state chain differs.");previous=r.AfterStateSha256;
@@ -89,8 +93,11 @@ public sealed partial class GuildBossService
             var grant=rewards.Value.Grant(account,world,DateTimeOffset.FromUnixTimeMilliseconds(r.AtMs),r.Command==167?[new ResourceRewardSummary {RewardType=57,Quantity=r.Contribution}]:[]);
             grant=GuildResearchPublication.Stamp(grant,publication.Entry,r.AccountId,world.Formation.Baseline.CombatPower);
             if(!grant.Equals(response.Grant) || FormationReceiptPolicy.Hash(world.ToByteArray())!=r.AfterWorldSha256 || FormationReceiptPolicy.Hash(account.PartnerState!)!=r.AfterPartnersSha256 || account.NextHeroInstanceId!=r.AfterNextHero || account.NextEquipmentInstanceId!=r.AfterNextEquipment)throw new InvalidDataException("Boss real Grant,exact assets/cursors or after-world cannot be rebuilt from complete BeforeGrant.");
-            var spent=data.Operations.Values.Select(row=>row.GuildResearchReceipt).OfType<GuildResearchReceipt>().Where(row=>row.Expected.GuildId==r.Expected.GuildId && row.Sequence<r.ResearchNextSequence).Aggregate(0UL,(sum,row)=>checked(sum+row.FundsBefore-row.FundsAfter));
-            var progress=GuildService.ResearchProgressAt(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,GuildWarIncome.Before(data,r.AccountId,r.Command,r.Request));
+            research??=new(data);
+            var spent=research.Debits[r.Expected.GuildId].Where(receipt=>receipt.Sequence<r.ResearchNextSequence)
+                .Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.FundsBefore-receipt.FundsAfter));
+            var warBound=(warPrefixes??=new(data)).Before(r.AccountId,r.Command,r.Request);
+            var progress=GuildService.ResearchProgress(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,warBound,research);
             if(publication.Entry.Guild.Level!=progress.Rule.Level || publication.Entry.Guild.Experience!=progress.Experience || publication.Entry.Guild.MaximumExperience!=progress.Rule.MaximumExperience)throw new InvalidDataException("Boss publication changed real guild XP/research budget prefix.");
         }
     }

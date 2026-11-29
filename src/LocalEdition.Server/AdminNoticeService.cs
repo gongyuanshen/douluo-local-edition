@@ -48,15 +48,21 @@ public sealed class AdminNoticeService(LocalStore store, TimeProvider clock, Her
         });
     }
     public ulong CurrentSequence(ulong accountId) => store.ReadAdminNoticeProjection(data => { RequireRole(data, accountId); return checked((ulong)(data.AdminNotices?.Entries.Length ?? 0)); });
-    public SystemBarrageDelivery Poll(ulong accountId, ulong afterSequence) => store.ReadAdminNoticeProjection(data =>
+    public SystemBarrageDelivery Poll(ulong accountId, ulong afterSequence)
+    {
+        var (batch, cursor) = PollForPush(accountId, afterSequence);
+        return new(batch ?? new(), cursor);
+    }
+    internal (SystemBarrageBatchPush? Batch, ulong Cursor) PollForPush(ulong accountId, ulong afterSequence) => store.ReadAdminNoticeProjection<(SystemBarrageBatchPush?, ulong)>(data =>
     {
         RequireRole(data, accountId);
         var entries = data.AdminNotices?.Entries ?? []; var cursor = checked((ulong)entries.Length);
         if (afterSequence > cursor) throw new InvalidDataException("Admin-notice cursor exceeds its independent durable sequence.");
+        if (afterSequence == cursor) return (null, cursor);
         var batch = new SystemBarrageBatchPush();
         // Open/Commit verify the complete domain; live polling is O(new notices), not O(global save).
         for (var index = checked((int)afterSequence); index < entries.Length; index++) batch.Messages.Add(Message(entries[index].Receipt));
-        return new SystemBarrageDelivery(batch, cursor);
+        return (batch, cursor);
     });
     public static void ValidateState(SaveData data)
     {

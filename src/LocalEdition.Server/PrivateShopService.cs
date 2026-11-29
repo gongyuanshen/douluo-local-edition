@@ -25,27 +25,46 @@ public sealed class PrivateShopService
             { RewardType = good.RewardType, DefinitionId = good.DefinitionId, Quantity = good.Quantity }));
     }
 
-    public GetTianqiShopStateResponse Get(ulong accountId, GetTianqiShopStateRequest request) => _store.Commit(data =>
+    public GetTianqiShopStateResponse Get(ulong accountId, GetTianqiShopStateRequest request)
     {
-        var (account, world, rule, now) = Read(data, accountId, request.ShopType);
-        PrivateShopState state;
-        if (account.PrivateShops is null || !account.PrivateShops.TryGetValue(request.ShopType, out state!))
+        DateTimeOffset? captured = null;
+        return _store.ResolveShopRead(data =>
         {
-            state = new PrivateShopState
+            var (account, world, rule, now) = Read(data, accountId, request.ShopType, settleResources: false, at: captured);
+            var at = now.ToUnixTimeMilliseconds();
+            if (world.Ready.ServerTimeMs != checked((ulong)at) || account.PrivateShops is null ||
+                !account.PrivateShops.TryGetValue(request.ShopType, out var state) || state.BusinessDay != Day(now) ||
+                at < state.NextFreeRefreshAtMs - PrivateShopCatalog.IntervalMilliseconds || at >= state.NextFreeRefreshAtMs)
+                return null;
+            ResourceRecovery.Settle(world, now);
+            if (!world.ToByteArray().AsSpan().SequenceEqual(account.World)) return null;
+            return new GetTianqiShopStateResponse { State = View(world, rule, state, now) };
+        }, data =>
+        {
+            var (account, world, rule, now) = Read(data, accountId, request.ShopType, at: captured);
+            PrivateShopState state;
+            bool shelfChanged;
+            if (account.PrivateShops is null || !account.PrivateShops.TryGetValue(request.ShopType, out state!))
             {
-                RuleVersion = PrivateShopCatalog.Version, SourceSha256 = PrivateShopCatalog.ManifestSha256,
-                ShelfRevision = 1, BusinessDay = Day(now), FreeTimes = PrivateShopCatalog.FreeLimit,
-                NextFreeRefreshAtMs = NextBoundary(now.ToUnixTimeMilliseconds()),
-                DailyMaterialPurchases = MaterialIds(rule.ShopType).ToDictionary(id => id, _ => 0u), Slots = []
-            };
-            state.Slots = DrawShelf(rule, state, world.Profile.Baseline.Role.Level);
-            account.PrivateShops ??= [];
-            account.PrivateShops.Add(rule.ShopType, state);
-        }
-        else Settle(state, now);
-        account.World = world.ToByteArray();
-        return new GetTianqiShopStateResponse { State = View(world, rule, state, now) };
-    });
+                state = new PrivateShopState
+                {
+                    RuleVersion = PrivateShopCatalog.Version, SourceSha256 = PrivateShopCatalog.ManifestSha256,
+                    ShelfRevision = 1, BusinessDay = Day(now), FreeTimes = PrivateShopCatalog.FreeLimit,
+                    NextFreeRefreshAtMs = NextBoundary(now.ToUnixTimeMilliseconds()),
+                    DailyMaterialPurchases = MaterialIds(rule.ShopType).ToDictionary(id => id, _ => 0u), Slots = []
+                };
+                state.Slots = DrawShelf(rule, state, world.Profile.Baseline.Role.Level);
+                account.PrivateShops ??= [];
+                account.PrivateShops.Add(rule.ShopType, state);
+                shelfChanged = true;
+            }
+            else shelfChanged = Settle(state, now);
+            var wire = world.ToByteArray();
+            var changed = shelfChanged || !wire.AsSpan().SequenceEqual(account.World);
+            account.World = wire;
+            return (new GetTianqiShopStateResponse { State = View(world, rule, state, now) }, changed);
+        }, data => ShopService.TryCaptureStableRead(data, accountId, _clock, out captured));
+    }
 
     public RefreshTianqiShopResponse Refresh(ulong accountId, RefreshTianqiShopRequest request)
     {
@@ -139,7 +158,8 @@ public sealed class PrivateShopService
         });
     }
 
-    private (AccountRecord Account, EnterWorldResponse World, PrivateShopRule Rule, DateTimeOffset Now) Read(SaveData data, ulong accountId, uint shopType)
+    private (AccountRecord Account, EnterWorldResponse World, PrivateShopRule Rule, DateTimeOffset Now) Read(
+        SaveData data, ulong accountId, uint shopType, bool settleResources = true, DateTimeOffset? at = null)
     {
         if (!_catalog.Shops.TryGetValue(shopType, out var rule)) throw Reject(ResultCode.BadPayload, "Only private-shop types1 and2 are published.");
         var account = data.Accounts.SingleOrDefault(row => row.AccountId == accountId)
@@ -155,7 +175,8 @@ public sealed class PrivateShopService
             if (pair.Value.Slots.Any(slot => !source.Goods.ContainsKey(slot.GoodsId)))
                 throw new InvalidDataException("Private-shop saved shelf contains an unpublished candidate.");
         }
-        var now = _clock.GetUtcNow(); ResourceRecovery.Settle(world, now);
+        var now = at ?? _clock.GetUtcNow();
+        if (settleResources) ResourceRecovery.Settle(world, now);
         return (account, world, rule, now);
     }
 
@@ -190,7 +211,7 @@ public sealed class PrivateShopService
         return sample;
     }
 
-    private static void Settle(PrivateShopState state, DateTimeOffset now)
+    private static bool Settle(PrivateShopState state, DateTimeOffset now)
     {
         var day = Day(now); var comparison = string.CompareOrdinal(day, state.BusinessDay);
         if (comparison < 0 || now.ToUnixTimeMilliseconds() < state.NextFreeRefreshAtMs - PrivateShopCatalog.IntervalMilliseconds)
@@ -200,18 +221,16 @@ public sealed class PrivateShopService
             state.BusinessDay = day; state.DailyPaidRefreshes = 0;
             foreach (var id in state.DailyMaterialPurchases.Keys) state.DailyMaterialPurchases[id] = 0;
         }
-        if (now.ToUnixTimeMilliseconds() >= state.NextFreeRefreshAtMs)
-        {
-            var ticks = checked((now.ToUnixTimeMilliseconds() - state.NextFreeRefreshAtMs) / PrivateShopCatalog.IntervalMilliseconds + 1);
-            state.FreeTimes = checked((uint)Math.Min(PrivateShopCatalog.FreeLimit, state.FreeTimes + ticks));
-            state.NextFreeRefreshAtMs = NextBoundary(now.ToUnixTimeMilliseconds());
-        }
+        if (now.ToUnixTimeMilliseconds() < state.NextFreeRefreshAtMs) return comparison > 0;
+        var ticks = checked((now.ToUnixTimeMilliseconds() - state.NextFreeRefreshAtMs) / PrivateShopCatalog.IntervalMilliseconds + 1);
+        state.FreeTimes = checked((uint)Math.Min(PrivateShopCatalog.FreeLimit, state.FreeTimes + ticks));
+        state.NextFreeRefreshAtMs = NextBoundary(now.ToUnixTimeMilliseconds());
+        return true;
     }
 
     private TianqiShopState View(EnterWorldResponse world, PrivateShopRule rule, PrivateShopState state, DateTimeOffset now)
     {
         var limit = _catalog.PaidLimitsByVip[world.Profile.Baseline.VipLevel];
-        if (state.DailyPaidRefreshes > limit) throw new InvalidDataException("Saved private-shop paid use exceeds the current VIP quota; the native remaining-count cannot represent this state.");
         var result = new TianqiShopState
         {
             ShopType = rule.ShopType, Name = rule.Name, OpenLevel = rule.OpenLevel,
@@ -220,7 +239,8 @@ public sealed class PrivateShopService
             TitleImagePath = rule.TitleImagePath, EssenceImagePath = rule.EssenceImagePath,
             EssenceRewardType = rule.EssenceRewardType, EssenceName = rule.EssenceName,
             EssenceBalance = Currency(world, rule.EssenceRewardType), RefreshMoney = PrivateShopCatalog.RefreshPrice,
-            DailyPaidRefreshes = state.DailyPaidRefreshes, DailyPaidRefreshLimit = limit,
+            // The native client subtracts these fields; carry actual usage through expiry in the saved counter.
+            DailyPaidRefreshes = Math.Min(state.DailyPaidRefreshes, limit), DailyPaidRefreshLimit = limit,
             FreeTimes = state.FreeTimes, FreeRefreshLimit = PrivateShopCatalog.FreeLimit,
             NextFreeRefreshAtMs = checked((ulong)state.NextFreeRefreshAtMs), RefreshTokenItemId = PrivateShopCatalog.TokenItemId,
             RefreshTokenCount = world.Inventory.Baseline.Items.SingleOrDefault(item => item.ItemId == PrivateShopCatalog.TokenItemId)?.Quantity ?? 0,

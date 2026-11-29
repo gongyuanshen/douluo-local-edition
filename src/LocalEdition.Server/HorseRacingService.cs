@@ -109,7 +109,7 @@ public sealed partial class HorseRacingService(LocalStore store, TimeProvider cl
                 RequestSha256 = hash, ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256,
                 HorseRacingBet = fact };
             data.Operations.Add(key, operation);
-            FormationReceiptPolicy.AddCurrent(data, key, operation);
+            store.RegisterFinalReceipt(data, key, operation);
             return reply;
         });
     }

@@ -61,18 +61,23 @@ public sealed partial class DressService
             return;
         }
         var receipt = JsonSerializer.Deserialize<DressReceipt>(operation.Response) ?? throw new InvalidDataException("Dress receipt is null.");
-        _ = ReadReceipt(operation, receipt.AccountId, command);
+        _ = ReadReceipt(operation, receipt.AccountId, command, receipt);
     }
-    private static DressReceipt ReadReceipt(OperationRecord operation, ulong accountId, ushort command)
+    private static DressReceipt ReadReceipt(OperationRecord operation, ulong accountId, ushort command, DressReceipt? parsed = null)
     {
-        var r = JsonSerializer.Deserialize<DressReceipt>(operation.Response) ?? throw new InvalidDataException("Dress receipt is null.");
+        var r = parsed ?? JsonSerializer.Deserialize<DressReceipt>(operation.Response) ?? throw new InvalidDataException("Dress receipt is null.");
         if (operation.ReceiptFormat != r.Version || r.Version is not (Version or TimedUseFormat or TimedEventFormat) || r.SourceSha256 != (r.Version == Version ? DressSourceCatalog.SourceSha256 : DressTimedWireSchema.SourceSha256) || r.PolicySha256 != DressSourceCatalog.PolicySha256 ||
             r.AccountId != accountId || r.Command != command || command != Command || r.Request is null || r.Response is null ||
             Hash(r.Request) != operation.RequestSha256 || r.CommittedAtMs != operation.CommittedAtMs || r.WorldBefore is null || r.WorldAfter is null || r.StateBefore is null || r.StateAfter is null)
             throw new InvalidDataException("Dress frozen source, account, command, request or time identity differs.");
         return r;
     }
-    public static void ValidateCommitted(SaveData data, OperationRecord operation, ByteString operationId, ulong accountId, ushort command)
+    public static void ValidateCommitted(SaveData data, OperationRecord operation, ByteString operationId, ulong accountId, ushort command) =>
+        _ = CheckHistoryStep(data, operation, operationId, accountId, command);
+
+    internal sealed record CheckedHistoryStep(byte[] BeforeState, byte[] AfterState, byte[] BeforeDress, byte[] AfterDress);
+
+    internal static CheckedHistoryStep CheckHistoryStep(SaveData data, OperationRecord operation, ByteString operationId, ulong accountId, ushort command)
     {
         var receipt = ReadReceipt(operation, accountId, command); var request = OperateDressRequest.Parser.ParseFrom(receipt.Request); if (receipt.Version != TimedEventFormat) ValidateRequest(request);
         if (!request.OperationId.Equals(operationId) || request.Operation == DressOperation.PreviewReset) throw new InvalidDataException("Dress signed operation ID differs or a read-only preview was persisted as a mutation.");
@@ -84,38 +89,50 @@ public sealed partial class DressService
             World = receipt.WorldBefore, DressState = JsonSerializer.Deserialize<DressState>(receipt.StateBefore)
         };
         ValidateInvestments(account, before); RequireOpen(before);
+        var beforeDress = before.Dress.ToByteArray();
+        var predecessorItems = before.Inventory.Baseline.Items.Select(x => x.ItemId).ToArray();
         var response = receipt.Version == TimedEventFormat
             ? ApplyExpiry(account, before, request, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs))
             : Apply(account, before, request, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs), data.TicketSigningKey);
         ResourceRecovery.AfterMutation(before);
         if (!StateBytes(account.DressState).SequenceEqual(receipt.StateAfter) || !EconomicWorld(before).SequenceEqual(EconomicWorld(after)))
             throw new InvalidDataException("Dress actual paid transition or private investment differs from exact source execution.");
-        Reconcile(response.Mutation, after, request.DressId, false, EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore).Inventory.Baseline.Items.Select(x => x.ItemId));
+        Reconcile(response.Mutation, after, request.DressId, false, predecessorItems);
         if (!response.ToByteArray().SequenceEqual(receipt.Response)) throw new InvalidDataException("Dress frozen response differs from its real state mutation.");
         ValidateInvestments(account, after);
+        return new(receipt.StateBefore, receipt.StateAfter, beforeDress, after.Dress.ToByteArray());
     }
-    public static void ValidateHistory(SaveData data)
+
+    public static void ValidateHistory(SaveData data) => ValidateHistory(data, null);
+
+    // Cold open can reuse exact same-root semantic checks from its operation loop, never from another snapshot.
+    internal static void ValidateHistory(SaveData data, IReadOnlyDictionary<string, CheckedHistoryStep>? checkedSteps)
     {
+        var history = (data.FormationReceiptAudit?.CurrentReceipts ?? [])
+            .Where(entry => data.Operations[entry.OperationKey].ReceiptFormat is Version or TimedUseFormat or TimedEventFormat)
+            .ToLookup(entry => entry.AccountId);
         foreach (var account in data.Accounts.Where(x => x.World is not null))
         {
-            var world = EnterWorldResponse.Parser.ParseFrom(account.World); ValidateInvestments(account, world);
-            var state = StateBytes(null); byte[]? last = null; var found = false;
-            foreach (var entry in (data.FormationReceiptAudit?.CurrentReceipts ?? []).Where(x => x.AccountId == account.AccountId))
+            var world = ReadExpiryWorld(account);
+            ValidateInvestments(account, world);
+            var state = StateBytes(null);
+            byte[]? last = null;
+            foreach (var entry in history[account.AccountId])
             {
-                var operation = data.Operations[entry.OperationKey]; if (operation.ReceiptFormat is not (Version or TimedUseFormat or TimedEventFormat)) continue;
-                var receipt = ReadReceipt(operation, account.AccountId, entry.Command);
-                if (!receipt.StateBefore.SequenceEqual(state) || last is not null && !DressOnly(last).SequenceEqual(DressOnly(receipt.WorldBefore)))
+                var step = checkedSteps is not null ? checkedSteps[entry.OperationKey] : CheckHistoryStep(data, data.Operations[entry.OperationKey],
+                    ByteString.CopyFrom(Convert.FromHexString(entry.OperationKey.Split('/')[2])), account.AccountId, entry.Command);
+                if (!step.BeforeState.AsSpan().SequenceEqual(state) || last is not null && !last.AsSpan().SequenceEqual(step.BeforeDress))
                     throw new InvalidDataException("Dress signed history has a missing predecessor or unexplained ownership transition.");
-                ValidateCommitted(data, operation, ByteString.CopyFrom(Convert.FromHexString(entry.OperationKey.Split('/')[2])), account.AccountId, entry.Command);
-                state = receipt.StateAfter; last = receipt.WorldAfter; found = true;
+                state = step.AfterState;
+                last = step.AfterDress;
             }
-            if (!state.SequenceEqual(StateBytes(account.DressState)) || found && !DressOnly(last!).SequenceEqual(DressOnly(account.World!)) || !found && Domain(world).Dresses.Count != 0)
+            if (!state.AsSpan().SequenceEqual(StateBytes(account.DressState)) ||
+                (last is not null ? !last.AsSpan().SequenceEqual(world.Dress.ToByteArray()) : Domain(world).Dresses.Count != 0))
                 throw new InvalidDataException("Current dress domain and actual investment are not terminal signed payment history.");
         }
     }
     private static byte[] EconomicWorld(EnterWorldResponse world)
     { var copy = world.Clone(); copy.Heroes.Clear(); copy.Formation.Baseline.CombatPower = 0; return copy.ToByteArray(); }
-    private static byte[] DressOnly(byte[] bytes) => EnterWorldResponse.Parser.ParseFrom(bytes).Dress.ToByteArray();
     private static void ValidateRequest(OperateDressRequest request)
     {
         if (request.OperationId.Length != 16 || request.Operation is < DressOperation.Equip or > DressOperation.Activate ||

@@ -46,9 +46,11 @@ public sealed partial class ArenaService
         else if (r.RandomDraws.Any(d => d.Kind.StartsWith("festival-2002-", StringComparison.Ordinal)))
             throw new InvalidDataException("Pre-F06 arena receipt cannot carry SpecialReward (2002) draws.");
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        RequireCurrent(data);FormationReceiptPolicy.Validate(data);
+        RequireCurrent(data);FormationReceiptPolicy.Validate(data, startupAudit);
         foreach (var pair in data.Operations.Where(p => p.Value.ArenaReceipt is not null))
         {
             var parts = pair.Key.Split('/');
@@ -58,7 +60,7 @@ public sealed partial class ArenaService
                 throw new InvalidDataException("Arena ledger account differs from the actual source receipt.");
             if (parts[2] != Convert.ToHexString((r.Command == 61 ? StartArenaBattleRequest.Parser.ParseFrom(r.Request).OperationId : r.Command == 62 ? RunArenaSeriesRequest.Parser.ParseFrom(r.Request).OperationId : PurchaseArenaPrestigeItemRequest.Parser.ParseFrom(r.Request).OperationId).Span))
                 throw new InvalidDataException("Arena ledger operation differs from the original request identity.");
-            ValidateSource(data, r);
+            ValidateSource(data, r, startupAudit);
         }
         ValidatePurchaseHistory(data, _clock.GetUtcNow().ToUnixTimeMilliseconds());
         var board = Enumerable.Range(1, 5000).ToDictionary(i => (uint)i, i => new ArenaSeat(true, (ulong)i));
@@ -70,6 +72,7 @@ public sealed partial class ArenaService
         ulong sequence = 1;
         var lastAt = data.Arena!.ActivatedAtMs;
         var purchases = data.Operations.Values.Where(o => o.ArenaReceipt?.Command == 71).Select(o => o.ArenaReceipt!).ToArray();
+        var purchasesByBoundary = purchases.ToLookup(row => row.RankSequenceBefore);
         var boundaries = entries.Where(e => e.Battle.Run == e.Receipt!.Battles.Length).Select(e => e.Battle.Sequence + 1).Append(1uL).ToHashSet();
         if (purchases.Any(p => !boundaries.Contains(p.RankSequenceBefore) || p.AtMs < data.Arena.ActivatedAtMs || p.AtMs > data.Arena.ObservedAtMs))
             throw new InvalidDataException("Arena purchase rank eligibility does not refer to a committed whole-request battle boundary.");
@@ -106,7 +109,7 @@ public sealed partial class ArenaService
                 throw new InvalidDataException("Arena current highest-rank or cooldown has no matching actual battle history.");
         void ValidatePurchases(ulong cursor, long beforeNextBattle)
         {
-            foreach (var p in purchases.Where(p => p.RankSequenceBefore == cursor))
+            foreach (var p in purchasesByBoundary[cursor])
             {
                 var enrol = p.BeforeAccount.Arena!;
                 var actual = Account(data, p.AccountId).Arena!;
@@ -147,15 +150,13 @@ public sealed partial class ArenaService
             }
         }
     }
-    private void ValidateSource(SaveData historyData, ArenaReceipt r)
+    private void ValidateSource(SaveData historyData, ArenaReceipt r, FormationReceiptPolicy.StartupAudit? startupAudit = null)
     {
         var account = Copy(r.BeforeAccount);
         var world = World(account);
         var now = DateTimeOffset.FromUnixTimeMilliseconds(r.AtMs);
         var historyKey=Key(r.AccountId,r.Command,r.Command==61?StartArenaBattleRequest.Parser.ParseFrom(r.Request).OperationId:r.Command==62?RunArenaSeriesRequest.Parser.ParseFrom(r.Request).OperationId:PurchaseArenaPrestigeItemRequest.Parser.ParseFrom(r.Request).OperationId);
         var playerHistory=r.RoleInputs?.GetValueOrDefault(r.AccountId)?.Restore(account,historyData,historyKey);
-        SoulCoreBattleRoleInputs.HistorySelection? defenderHistory=null;
-        if(r.BeforeTarget is {} frozenTarget&&r.RoleInputs is not null)defenderHistory=r.RoleInputs[frozenTarget.AccountId].Restore(frozenTarget,historyData,historyKey);
 
         if (r.Command == 71)
         {
@@ -202,6 +203,11 @@ public sealed partial class ArenaService
             ValidateAfter(r, account);
             return;
         }
+        // Restore assigns mutable fields; the signed defender snapshot must remain untouched.
+        var defender = r.Target!.Robot ? null : Copy(r.BeforeTarget!);
+        var defenderHistory = defender is not null && r.RoleInputs is { } inputs
+            ? inputs[defender.AccountId].Restore(defender, historyData, historyKey)
+            : null;
         var maximum = r.Command == 61 ? 1u : RunArenaSeriesRequest.Parser.ParseFrom(r.Request).Count;
         var auto = r.Command == 62 && RunArenaSeriesRequest.Parser.ParseFrom(r.Request).AutoUseEnergyItem;
         if (maximum is < 1 or > 99 || r.Battles.Length > maximum || world.Profile.Baseline.Role.Level < 10 || r.Command == 62 && world.Profile.Baseline.Role.Level < 40 && world.Profile.Baseline.VipLevel < 4 ||
@@ -239,9 +245,9 @@ public sealed partial class ArenaService
             DailyTaskService.EnsureDayForVersion(account, world, now, DailyTaskService.ReplayCounterVersion(r.AfterAccount.DailyTasks));
             energy.Balance -= 2;
             var level = world.Profile.Baseline.Role.Level;
-            var actors = Prepare(historyData, account, world, now,playerHistory);
-            var enemyWorld = r.Target!.Robot ? null : World(r.BeforeTarget!);
-            var enemies = r.Target.Robot ? _catalog.NpcActors(r.Target.Identity) : Prepare(historyData, Copy(r.BeforeTarget!), enemyWorld!, now,defenderHistory).Select(a => a with { Position = a.HiddenWeapon is null ? checked(a.Position + 6) : 14u }).ToArray();
+            var actors = Prepare(historyData, account, world, now,playerHistory,startupAudit);
+            var enemyWorld = defender is null ? null : World(defender);
+            var enemies = defender is null ? _catalog.NpcActors(r.Target.Identity) : Prepare(historyData, defender, enemyWorld!, now,defenderHistory,startupAudit).Select(a => a with { Position = a.HiddenWeapon is null ? checked(a.Position + 6) : 14u }).ToArray();
             var draws = new Queue<ArenaRandomDraw>(b.BattleDraws);
             var simulation = DungeonBattleSimulation.Simulate(b.BattleId, new BattleScenario(r.TargetRank, ArenaCatalog.Version) { BattleType = 8 }, actors.Concat(enemies).ToArray(), upper =>
             {

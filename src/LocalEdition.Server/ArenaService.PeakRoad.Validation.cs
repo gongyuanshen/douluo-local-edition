@@ -7,11 +7,13 @@ namespace LocalEdition.Server;
 
 public sealed partial class ArenaService
 {
-    public void ValidatePeakRoadSourceReceipts(SaveData data)
+    public void ValidatePeakRoadSourceReceipts(SaveData data) => ValidatePeakRoadSourceReceipts(data, null);
+
+    internal void ValidatePeakRoadSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         PeakRoadMigration.Validate(data);
         if (data.PeakRoad is not { } activation) return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         _rewards.Validate(PeakRules.Achievements.Values.SelectMany(rows => rows)
             .Concat(PeakRules.RankRewards.SelectMany(row => row.Grants)).Concat(PeakBattleRewards(true)).Concat(PeakBattleRewards(false)));
         var states = new Dictionary<string, PeakRoadPeriodState>(StringComparer.Ordinal);
@@ -31,7 +33,7 @@ public sealed partial class ArenaService
             lastAt = fact.AtMs;
             if (fact.Opening is { } open)
             {
-                if (fact.Owner != activation.SystemOwner || open.Period != PeakRoadRules.Active(now) || open.PriorCount != index ||
+                if (fact.Owner != PeakRoadMigration.Owner(data) || open.Period != PeakRoadRules.Active(now) || open.PriorCount != index ||
                     open.PriorSha256 != FormationReceiptPolicy.RegistryHash(entries[..index]) || !states.TryAdd(fact.Period, new(open)))
                     throw new InvalidDataException("PeakRoad opening is not the exact signed period and ledger prefix.");
                 ValidatePeakOpening(data, open);
@@ -39,7 +41,7 @@ public sealed partial class ArenaService
             }
             if (fact.Closing is { } close)
             {
-                if (fact.Owner != activation.SystemOwner || !states.TryGetValue(fact.Period, out var settled) || !closed.Add(fact.Period) ||
+                if (fact.Owner != PeakRoadMigration.Owner(data) || !states.TryGetValue(fact.Period, out var settled) || !closed.Add(fact.Period) ||
                     !PeakBytes(BuildPeakClosure(settled, now, index, FormationReceiptPolicy.RegistryHash(entries[..index]))).SequenceEqual(PeakBytes(close)))
                     throw new InvalidDataException("PeakRoad original closed rankings or deterministic protected mail did not reproduce.");
                 continue;

@@ -450,12 +450,17 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
     }
     public static void ValidateState(SaveData data)
     {
+        var actions = data.Operations.Where(row => row.Value.ReceiptFormat is HeartMethodCatalog.Version or CoreContextReceiptFormat)
+            .Select(row => (row.Value, row.Key, End: row.Key.IndexOf('/'))).Where(row => row.End >= 0)
+            .ToLookup(row => row.Key[..row.End], row => row.Value, StringComparer.Ordinal);
+        var recoveries = data.Operations.Values.Select(row => row.PartnerRecovery).OfType<PartnerRecoveryReceipt>()
+            .ToLookup(row => row.AccountId);
         foreach (var account in data.Accounts)
         {
-            var receipts = data.Operations.Where(row => row.Key.StartsWith(account.AccountId + "/", StringComparison.Ordinal) && row.Value.ReceiptFormat is HeartMethodCatalog.Version or CoreContextReceiptFormat)
-                .Select(row => JsonSerializer.Deserialize<HeartMethodReceipt>(row.Value.Response)!).Select(row=>(row.Before,row.After))
-                .Concat(data.Operations.Values.Where(x=>x.PartnerRecovery is{} r&&r.AccountId==account.AccountId&&r.CultivationBefore.Heart?.Sequence!=r.CultivationAfter.Heart?.Sequence)
-                    .Select(x=>(Before:x.PartnerRecovery!.CultivationBefore.Heart,After:x.PartnerRecovery.CultivationAfter.Heart!)))
+            var receipts = actions[account.AccountId.ToString()].Select(row => JsonSerializer.Deserialize<HeartMethodReceipt>(row.Response)!)
+                .Select(row => (row.Before, row.After))
+                .Concat(recoveries[account.AccountId].Where(row => row.CultivationBefore.Heart?.Sequence != row.CultivationAfter.Heart?.Sequence)
+                    .Select(row => (Before: row.CultivationBefore.Heart, After: row.CultivationAfter.Heart!)))
                 .OrderBy(row => row.After.Sequence).ToArray();
             if (account.HeartMethods is null && receipts.Length == 0) continue;
             if (account.HeartMethods is null || receipts.Length == 0) throw new InvalidDataException("Heart-method current progress and actual committed receipt history must exist together.");

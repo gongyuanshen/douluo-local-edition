@@ -3,6 +3,8 @@ using System.Runtime.ExceptionServices;
 
 namespace LocalEdition.Server;
 
+public sealed class GatewayClientFrameException(string message, Exception? inner = null) : Exception(message, inner);
+
 public sealed class GatewayWorker(TcpListener listener, ILogger<GatewayWorker> logger,
     ILogger<GatewaySession> sessionLogger, AccountService accounts, WorldService worlds, ShopService shop, DungeonService dungeon, HeroDevelopmentService heroes) : BackgroundService
 {
@@ -84,14 +86,14 @@ public sealed class GatewayWorker(TcpListener listener, ILogger<GatewayWorker> l
                 await new GatewaySession(TimeProvider.System, sessionLogger, accounts, worlds, shop, dungeon, heroes).RunAsync(client.GetStream(), cancellationToken);
                 logger.LogInformation("Game connection closed normally from {Peer}", peer);
             }
-            catch (Exception error) when (IsTransportFailure(error))
+            catch (Exception error) when (IsConnectionFailure(error))
             {
-                logger.LogError(error, "Game transport failed for {Peer}; connection ended", peer);
+                logger.LogError(error, "Game connection failed for {Peer}; connection ended", peer);
             }
         }
     }
 
-    // A reader/write race can retain both socket failures; an unrelated leaf must still stop the host.
-    private static bool IsTransportFailure(Exception error) => error is IOException { InnerException: SocketException } ||
-        error is AggregateException aggregate && aggregate.InnerExceptions.Count > 0 && aggregate.InnerExceptions.All(IsTransportFailure);
+    // A reader/write race can retain several connection errors; an unrelated leaf must still stop the host.
+    private static bool IsConnectionFailure(Exception error) => error is GatewayClientFrameException or IOException { InnerException: SocketException } ||
+        error is AggregateException aggregate && aggregate.InnerExceptions.Count > 0 && aggregate.InnerExceptions.All(IsConnectionFailure);
 }

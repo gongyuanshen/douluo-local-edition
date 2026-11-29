@@ -31,26 +31,26 @@ public sealed partial class SoulBoneRobService
             .Select(item => item.Clone())
             .ToArray();
 
-    internal static bool IsPvpVictimMail(SaveData data, MailEntry mail) =>
-        (int)mail.Action == SoulBoneRobWireSchema.VictimMailAction ||
-        mail.Title == PvpVictimMailTitle ||
-        data.SoulBoneRob?.PvpActivation is not null && PvpMailSources(data).Any(row => row.VictimMailId == mail.MailId);
+    internal static bool HasPvpVictimMailAction(MailEntry mail) => (int)mail.Action == SoulBoneRobWireSchema.VictimMailAction;
 
-    internal static void RequirePvpVictimMail(SaveData data, ulong accountId, MailEntry mail)
+    internal static void VerifyPvpVictimMail(ulong accountId, MailEntry mail, IEnumerable<SoulBoneRobPvpEvidence> sources)
     {
-        SoulBoneRobPvpMigration.ValidateState(data);
-        FormationReceiptPolicy.RequireCurrent(data);
-        var match = PvpMailSources(data).SingleOrDefault(row => row.VictimMailId == mail.MailId);
+        var match = sources.SingleOrDefault();
         if (match is null || match.VictimAccountId != accountId || match.VictimMailBytes is null ||
             !ImmutableMailBytes(mail).AsSpan().SequenceEqual(match.VictimMailBytes))
             throw new InvalidDataException("Soul-bone PvP victim mail differs from its signed robbery receipt.");
     }
 
-    private static IEnumerable<SoulBoneRobPvpEvidence> PvpMailSources(SaveData data) =>
+    internal static ILookup<ulong, SoulBoneRobPvpEvidence> IndexPvpVictimMailSources(SaveData data) =>
         data.Operations.Values
             .Where(IsPvpReceipt)
             .Select(op => JsonSerializer.Deserialize<SoulBoneRobReceipt>(op.Response)?.Pvp)
-            .Where(pvp => pvp is { StolenFragmentQuantity: > 0, VictimMailId: > 0, VictimMailBytes: not null })!;
+            .OfType<SoulBoneRobPvpEvidence>()
+            .Where(HasPvpVictimMailEvidence)
+            .ToLookup(pvp => pvp.VictimMailId);
+
+    private static bool HasPvpVictimMailEvidence(SoulBoneRobPvpEvidence pvp) =>
+        pvp is { StolenFragmentQuantity: > 0, VictimMailId: > 0, VictimMailBytes: not null };
 
     private static byte[] ImmutableMailBytes(MailEntry mail)
     {
@@ -70,14 +70,19 @@ public sealed partial class SoulBoneRobService
         candidateWorld = null!;
         if (candidate.AccountId == attackerId || candidate.World is null) return false;
         var world = EnterWorldResponse.Parser.ParseFrom(candidate.World);
+        if (!CanRobProjectedFragment(world, fragmentItemId, soulBoneDefinitionId, now)) return false;
+        candidateWorld = world;
+        return true;
+    }
+
+    private bool CanRobProjectedFragment(EnterWorldResponse world, uint fragmentItemId, uint soulBoneDefinitionId, DateTimeOffset now)
+    {
         ResourceRecovery.Settle(world, now);
         if (world.Profile.Baseline.Role.Level < _catalog.SoulBones.Source.FeatureGates.FeatureLevel) return false;
         var robState = Block(world).RobState;
         if (robState.ImmunityExpiresAtMs > (ulong)now.ToUnixTimeMilliseconds()) return false;
         if (ItemCount(world, fragmentItemId) < 1) return false;
-        if (FamilyFragmentTotal(world, soulBoneDefinitionId) < 2) return false;
-        candidateWorld = world;
-        return true;
+        return FamilyFragmentTotal(world, soulBoneDefinitionId) >= 2;
     }
 
     private static uint[] DeployedPartnerDefinitionIds(EnterWorldResponse world)
@@ -95,11 +100,15 @@ public sealed partial class SoulBoneRobService
         uint fragmentItemId, (uint DefinitionId, uint Quality) fragment)
     {
         var now = _clock.GetUtcNow();
-        var eligible = new List<(ulong AccountId, EnterWorldResponse World)>();
+        var eligible = new List<AccountRecord>();
         foreach (var peer in data.Accounts.OrderBy(a => a.AccountId))
         {
-            if (CanRobPlayerFragment(peer, account.AccountId, fragmentItemId, fragment.DefinitionId, now, out var peerWorld))
-                eligible.Add((peer.AccountId, peerWorld));
+            if (peer.AccountId == account.AccountId || peer.World is null) continue;
+            var peerWorld = WorldService.ReadSavedWorldDomains(peer.World,
+                [EnterWorldResponse.ProfileFieldNumber, EnterWorldResponse.WalletFieldNumber,
+                 EnterWorldResponse.ReadyFieldNumber, EnterWorldResponse.SoulBonesFieldNumber, EnterWorldResponse.InventoryFieldNumber]);
+            if (CanRobProjectedFragment(peerWorld, fragmentItemId, fragment.DefinitionId, now))
+                eligible.Add(peer);
         }
 
         if (eligible.Count == 0)
@@ -120,7 +129,9 @@ public sealed partial class SoulBoneRobService
             var chosen = pool[pick];
             pool.RemoveAt(pick);
             playerIds[i] = chosen.AccountId;
-            var role = chosen.World.Profile.Baseline.Role;
+            var peerWorld = WorldService.ReadSavedWorldDomains(chosen.World!,
+                [EnterWorldResponse.ProfileFieldNumber, EnterWorldResponse.HeroesFieldNumber, EnterWorldResponse.FormationFieldNumber]);
+            var role = peerWorld.Profile.Baseline.Role;
             var baseOpponent = new SoulBoneRobOpponent
             {
                 OpponentDefinitionId = 0,
@@ -128,7 +139,7 @@ public sealed partial class SoulBoneRobService
                 Level = role.Level,
                 SuccessBasisPoints = SoulBoneRobCatalog.PlayerSuccessBasisPoints(fragment.Quality)
             };
-            opponents.Add(SoulBoneRobWireSchema.StampOpponent(baseOpponent, chosen.AccountId, DeployedPartnerDefinitionIds(chosen.World)));
+            opponents.Add(SoulBoneRobWireSchema.StampOpponent(baseOpponent, chosen.AccountId, DeployedPartnerDefinitionIds(peerWorld)));
         }
 
         var remainingNpcs = _catalog.Npcs.Keys.Order().ToList();
@@ -164,12 +175,12 @@ public sealed partial class SoulBoneRobService
         if (request.Mode != SoulBoneRobMode.Single || request.DesiredTotal != 1u || request.OpponentDefinitionId != 0 || request.AutoUseEnergyItem)
             throw Reject(ResultCode.BadPayload, "Real-player soul-bone robbery supports only Single mode (desired_total=1, opponent_definition_id=0, auto_use_energy_item=false).");
 
-        return _store.Commit(data =>
+        return _store.CommitWithBattleEquipmentOwners((data,equipmentKeys) =>
         {
             if (data.SoulBoneRob?.PvpActivation is null)
                 throw Reject(ResultCode.UnsupportedCommand, "Soul-bone real-player robbery is not activated on this save.");
 
-            var (attacker, attackerWorld, _, partners, _) = Read(data, attackerId);
+            var (attacker, attackerWorld, _, partners, _) = Read(data, attackerId, equipmentKeys);
             var key = Key(attackerId, 48, request.ActionId);
             if (Replay(data, key, request, request.ActionId, 48, out var replayReceipt))
             {
@@ -221,7 +232,7 @@ public sealed partial class SoulBoneRobService
 
             var victim = data.Accounts.SingleOrDefault(a => a.AccountId == targetPlayerId && a.World is not null)
                 ?? throw Reject(ResultCode.SoulBoneTargetInvalid, "Target real-player account is unavailable.");
-            var (_, victimWorld, _, _, _) = _heroes.ReadRole(data, targetPlayerId);
+            var (_, victimWorld, _, _, _) = _heroes.ReadRole(data, targetPlayerId, committedEquipmentKeys: equipmentKeys(victim.AccountId));
             ResourceRecovery.Settle(victimWorld, now);
             if (victimWorld.Profile.Baseline.Role.Level < _catalog.SoulBones.Source.FeatureGates.FeatureLevel)
                 throw Reject(ResultCode.SoulBoneTargetInvalid, "Target real-player account is below level 15.");
@@ -240,8 +251,9 @@ public sealed partial class SoulBoneRobService
             victim.World = victimWorld.ToByteArray();
             var beforeAttackerBytes = JsonSerializer.SerializeToUtf8Bytes(PvpFrozenAccount(attacker));
             var beforeVictimBytes = JsonSerializer.SerializeToUtf8Bytes(PvpFrozenAccount(victim));
-            var attackerInputs = SoulCoreBattleRoleInputs.Capture(data, attacker);
-            var victimInputs = SoulCoreBattleRoleInputs.Capture(data, victim);
+            var sourceInputs = new SoulCoreBattleRoleInputs.BeforeCurrentAction(data);
+            var attackerInputs = sourceInputs.Capture(attacker);
+            var victimInputs = sourceInputs.Capture(victim);
             var attackerResearch = GuildResearchEffects.Capture(data, attacker.AccountId);
             var victimResearch = GuildResearchEffects.Capture(data, victim.AccountId);
             var coreBefore = DungeonService.CoreContext(attacker);
@@ -258,8 +270,10 @@ public sealed partial class SoulBoneRobService
             var attackerLevel = attackerWorld.Profile.Baseline.Role.Level;
             var victimLevel = victimWorld.Profile.Baseline.Role.Level;
 
-            var allies = _dungeon.PrepareCurrentBattlePlayers(data, attacker, GuildResearchEffects.Bind(attackerWorld.Clone(), attackerResearch), now, null, dressPvp: true);
-            var enemies = _dungeon.PrepareCurrentBattlePlayers(data, victim, GuildResearchEffects.Bind(victimWorld.Clone(), victimResearch), now, null, dressPvp: true)
+            var allies = _dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, attacker,
+                GuildResearchEffects.Bind(attackerWorld.Clone(), attackerResearch), now, equipmentKeys(attacker.AccountId), dressPvp: true);
+            var enemies = _dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, victim,
+                    GuildResearchEffects.Bind(victimWorld.Clone(), victimResearch), now, equipmentKeys(victim.AccountId), dressPvp: true)
                 .Select(actor => actor with { Position = actor.HiddenWeapon is null ? checked(actor.Position + 6) : 14u })
                 .ToArray();
 

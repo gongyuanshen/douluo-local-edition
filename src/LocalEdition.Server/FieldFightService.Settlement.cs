@@ -10,15 +10,30 @@ public sealed partial class FieldFightService
 {
     public static bool HasDue(SaveData data, DateTimeOffset now) => data.FieldFight is { } state &&
         state.Slots.Any(row => row.OwnerId != 0 && Terminal(row) <= now.ToUnixTimeMilliseconds());
-    public static void SettleDue(SaveData data, DateTimeOffset now)
+    public static void SettleDue(SaveData data, DateTimeOffset now) => SettleDue(data, now, now.ToUnixTimeMilliseconds());
+
+    private static void SettleDue(SaveData data, DateTimeOffset now, long cutoff)
     {
         if (data.FieldFight is null) return;
         RequireClock(data, now);
-        foreach (var slot in data.FieldFight.Slots.Where(row => row.OwnerId != 0 && Terminal(row) <= now.ToUnixTimeMilliseconds())
+        foreach (var slot in data.FieldFight.Slots.Where(row => row.OwnerId != 0 && Terminal(row) <= cutoff)
             .OrderBy(Terminal).ThenBy(row => row.AreaType).ThenBy(row => row.Index).ToArray())
         {
             var terminal = Terminal(slot);
             AppendSettlement(data, slot, terminal < slot.EndsAtMs ? "rest-day" : "expired", terminal, slot.OccupationKey, now);
+        }
+    }
+    internal static void SettleModeSwitch(SaveData data, DateTimeOffset now, long cutoff)
+    {
+        if (data.FieldFight is null) return;
+        RequireClock(data, now);
+        if (cutoff > now.ToUnixTimeMilliseconds()) throw new InvalidDataException("Field mode-switch cutoff is in the future.");
+        SettleDue(data, now, cutoff);
+        foreach (var slot in data.FieldFight.Slots.Where(row => row.OwnerId != 0)
+            .OrderBy(row => row.AreaType).ThenBy(row => row.Index).ToArray())
+        {
+            var terminal = Math.Min(Terminal(slot), Math.Max(slot.StartedAtMs, cutoff));
+            AppendSettlement(data, slot, "mode-switch", terminal, slot.OccupationKey, now);
         }
     }
     private static void AppendSettlement(SaveData data, FieldFightSlot slot, string kind, long terminal, string cause, DateTimeOffset now)

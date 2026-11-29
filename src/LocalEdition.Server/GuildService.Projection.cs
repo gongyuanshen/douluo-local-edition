@@ -8,18 +8,25 @@ namespace LocalEdition.Server;
 
 public sealed partial class GuildService
 {
-    public GuildEntrySnapshot Entry(SaveData data, ulong accountId)
+    public GuildEntrySnapshot Entry(SaveData data,ulong accountId) => Entry(data,accountId,null);
+
+    internal GuildEntrySnapshot Entry(SaveData data,ulong accountId,(GuildLevelRule Rule,ulong Experience)? knownProgress)
     {
         _ = catalogRoot; var actor = Account(data, accountId); var membership = CurrentMembership(data, accountId);
         var entry = new GuildEntrySnapshot { Membership = new GuildMembershipSnapshot(), BaseRules = catalog.BaseRules.Clone() };
         if (data.Guilds is { } state)
         {
-            if (membership.GuildId == 0) entry.Directory.Add(Ordered(state).Take(20).Select(guild => DirectoryEntry(data, guild, accountId)));
+            if(membership.GuildId==0)
+            {
+                var directory=Ordered(state).Take(20).ToArray();
+                var history=directory.Length>1&&data.GuildResearch is not null?new ResearchHistory(data):null;
+                entry.Directory.Add(directory.Select(guild=>DirectoryEntry(data,guild,accountId,history)));
+            }
             else
             {
                 var guild = Active(state, membership.GuildId); var member = guild.Members[accountId];
                 entry.Membership = new() { GuildId = guild.GuildId, Role = (GuildRole)member.Role, JoinedAtMs = checked((ulong)member.JoinedAtMs) };
-                entry.Guild = Summary(data, guild, accountId); entry.FlipRules = catalog.FlipRules(1);
+                entry.Guild = Summary(data,guild,accountId,knownProgress:knownProgress); entry.FlipRules = catalog.FlipRules(1);
                 entry.Flip = new GuildFlipSnapshot { BusinessDay = BusinessDay(clock.GetUtcNow()) };
             }
         }
@@ -35,19 +42,23 @@ public sealed partial class GuildService
         var state = Read(data, accountId); var known = new ListGuildDirectoryRequest();
         if (request.After is not null) known.After = new() { Level = request.After.Level, Experience = request.After.Experience, GuildId = request.After.GuildId };
         if (!known.Equals(request)) throw Reject(ResultCode.BadPayload, "Directory cursor contains unknown guild fields.");
-        var ordered = Ordered(state).ToArray(); var start = 0;
-        if (request.After is { } after)
+        var ordered=Ordered(state).ToArray();var start=0;
+        var history=ordered.Length>1&&data.GuildResearch is not null?new ResearchHistory(data):null;
+        if(request.After is {} after)
         {
-            start = Array.FindIndex(ordered, guild => guild.GuildId == after.GuildId && after.Level == EconomyProgress(data, guild.GuildId).Rule.Level && after.Experience == EconomyProgress(data, guild.GuildId).Experience);
-            if (start < 0) throw Reject((ResultCode)44, "The directory cursor no longer identifies an actual guild row.");
+            start=Array.FindIndex(ordered,guild=>guild.GuildId==after.GuildId);
+            if(start<0)throw Reject((ResultCode)44,"The directory cursor no longer identifies an actual guild row.");
+            var progress=EconomyProgress(data,after.GuildId,history);
+            if(after.Level!=progress.Rule.Level||after.Experience!=progress.Experience)
+                throw Reject((ResultCode)44,"The directory cursor no longer identifies an actual guild row.");
             start++;
         }
-        var selected = ordered.Skip(start).Take(20).ToArray(); var result = new ListGuildDirectoryResponse();
-        result.Entries.Add(selected.Select(guild => DirectoryEntry(data, guild, accountId)));
-        if (ordered.Length > start + selected.Length)
+        var selected=ordered.Skip(start).Take(20).ToArray();var result=new ListGuildDirectoryResponse();
+        result.Entries.Add(selected.Select(guild=>DirectoryEntry(data,guild,accountId,history)));
+        if(ordered.Length>start+selected.Length)
         {
-            var progress = EconomyProgress(data, selected[^1].GuildId);
-            result.Next = new() { Level = progress.Rule.Level, Experience = progress.Experience, GuildId = selected[^1].GuildId };
+            var last=result.Entries[^1].Summary;
+            result.Next=new(){Level=last.Level,Experience=last.Experience,GuildId=last.GuildId};
         }
         return result;
     });
@@ -73,7 +84,8 @@ public sealed partial class GuildService
         var state = Read(data, accountId);
         if (!request.Equals(new ListGuildMembersRequest { ExpectedGuildId = request.ExpectedGuildId })) throw Reject(ResultCode.BadPayload, "Member query contains unknown fields.");
         var guild = Own(state, accountId, request.ExpectedGuildId);
-        return new ListGuildMembersResponse { GuildId = guild.GuildId, Members = { guild.Members.OrderBy(pair => pair.Value.Role).ThenBy(pair => pair.Key).Select(pair => Member(data, pair.Key, pair.Value)) } };
+        var chapterIncome=GuildDungeonChapterRewardService.EarnedIndex(data);
+        return new ListGuildMembersResponse { GuildId = guild.GuildId, Members = { guild.Members.OrderBy(pair => pair.Value.Role).ThenBy(pair => pair.Key).Select(pair => Member(data, pair.Key, pair.Value,chapterIncome)) } };
     });
     }
 
@@ -93,7 +105,8 @@ public sealed partial class GuildService
             if (start < 0) throw Reject((ResultCode)44, "The application cursor no longer identifies an actual pending row."); start++;
         }
         var selected = rows.Skip(start).Take(20).ToArray(); var result = new ListGuildApplicationsResponse { GuildId = guild.GuildId };
-        result.Applications.Add(selected.Select(row => new GuildApplicationSnapshot { Applicant = Member(data, row.Key, null), AppliedAtMs = checked((ulong)row.Value) }));
+        var chapterIncome=GuildDungeonChapterRewardService.EarnedIndex(data);
+        result.Applications.Add(selected.Select(row => new GuildApplicationSnapshot { Applicant = Member(data, row.Key, null,chapterIncome), AppliedAtMs = checked((ulong)row.Value) }));
         if (rows.Length > start + selected.Length) result.Next = new() { PlayerId = selected[^1].Key, AppliedAtMs = checked((ulong)selected[^1].Value) };
         return result;
     });
@@ -146,30 +159,34 @@ public sealed partial class GuildService
         CheckClock(state, world, clock.GetUtcNow().ToUnixTimeMilliseconds()); return state;
     }
     private static IEnumerable<GuildRecord> Ordered(GuildWorldState state) => state.Guilds.Values.Where(guild => guild.DisbandedAtMs is null).OrderBy(guild => guild.GuildId);
-    private GuildDirectoryEntry DirectoryEntry(SaveData data, GuildRecord guild, ulong viewer) => new()
-        { Summary = Summary(data, guild, 0), Applied = guild.Applications.ContainsKey(viewer) };
-    private GuildSummary Summary(SaveData data, GuildRecord guild, ulong viewer)
+    private GuildDirectoryEntry DirectoryEntry(SaveData data,GuildRecord guild,ulong viewer,ResearchHistory? history=null) =>
+        new() { Summary = Summary(data,guild,0,history), Applied = guild.Applications.ContainsKey(viewer) };
+    private GuildSummary Summary(SaveData data,GuildRecord guild,ulong viewer,ResearchHistory? history=null,
+        (GuildLevelRule Rule,ulong Experience)? knownProgress=null)
     {
         var leader = guild.Members.Single(pair => pair.Value.Role == (uint)GuildRole.Leader).Key;
         var isMember = guild.Members.ContainsKey(viewer); var canManage = isMember && guild.Members[viewer].Role is 1 or 2;
-        var progress = EconomyProgress(data, guild.GuildId);
+        var progress=knownProgress??EconomyProgress(data,guild.GuildId,history);
         return new() { GuildId = guild.GuildId, ZoneId = 1, Name = guild.Name, Icon = new() { EmblemId = guild.EmblemId, BorderId = guild.BorderId }, Level = progress.Rule.Level,
             Experience = progress.Experience, MaximumExperience = progress.Rule.MaximumExperience, MemberCount = checked((uint)guild.Members.Count), MemberCapacity = EffectiveCapacity(data, guild.GuildId),
-            LeaderPlayerId = leader, LeaderName = World(Account(data, leader)).Profile.Baseline.Role.Name,
+            LeaderPlayerId = leader, LeaderName = WorldService.ReadSavedRoleHeader(Account(data, leader)).Profile.Baseline.Role.Name,
             InternalNotice = isMember ? guild.InternalNotice : "", Declaration = guild.Declaration,
             PendingApplicationCount = canManage ? checked((uint)guild.Applications.Count) : 0,
             RedDotBits = canManage && guild.Applications.Count != 0 ? 1u : 0u,
             CreatedAtMs = checked((ulong)guild.CreatedAtMs), LastRenamedAtMs = checked((ulong)guild.LastRenamedAtMs) };
     }
-    private GuildMemberSnapshot Member(SaveData data, ulong id, GuildMemberRecord? membership)
+    private GuildMemberSnapshot Member(SaveData data,ulong id,GuildMemberRecord? membership,
+        ILookup<(ulong,GuildExpectation),GuildDungeonChapterRewardReceipt> chapterIncome)
     {
         var account = Account(data, id); var world = World(account); var role = world.Profile.Baseline.Role;
         var identity = CurrentMembership(data, id);
-        var memberKey = EconomyMembershipKey(new(identity.GuildId, identity.Generation));
+        var expected=new GuildExpectation(identity.GuildId,identity.Generation);
+        var memberKey = EconomyMembershipKey(expected);
+        var chapter=GuildDungeonChapterRewardService.EarnedTotals(chapterIncome[(id,expected)],GuildDungeonService.Day(clock.GetUtcNow()));
         var economy = membership is null ? null : data.GuildEconomy?.Accounts.GetValueOrDefault(id);
         return new() { PlayerId = id, Name = role.Name, AvatarId = role.AvatarId, Level = role.Level, Role = membership is null ? GuildRole.Unspecified : (GuildRole)membership.Role,
-            TotalContribution = checked((economy?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildDungeonChapterRewardService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildDungeonTreasureService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildBossService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildBossRewardService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildWarService.Earned(data,id,new(identity.GuildId,identity.Generation))),
-            DailyContribution = checked((economy?.Days.GetValueOrDefault(BusinessDay(clock.GetUtcNow()))?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildDungeonChapterRewardService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildDungeonTreasureService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossRewardService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildWarService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))),
+            TotalContribution = checked((economy?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,id,new(identity.GuildId,identity.Generation))+chapter.Total+GuildDungeonTreasureService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildBossService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildBossRewardService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildWarService.Earned(data,id,new(identity.GuildId,identity.Generation))),
+            DailyContribution = checked((economy?.Days.GetValueOrDefault(BusinessDay(clock.GetUtcNow()))?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+chapter.Daily+GuildDungeonTreasureService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossRewardService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildWarService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))),
             CombatPower = world.Formation.Baseline.CombatPower, JoinedAtMs = membership is null ? 0 : checked((ulong)membership.JoinedAtMs),
             LastActiveAtMs = account.ObservedWorldInteractionAtMs ?? 0, Online = IsOnline(id) };
     }

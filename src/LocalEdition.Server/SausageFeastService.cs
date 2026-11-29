@@ -114,7 +114,7 @@ public sealed class SausageFeastService(LocalStore store, TimeProvider clock, st
             };
             ValidateOperation(operation, key, (ushort)CommandId.ExecuteActivityAction);
             data.Operations.Add(key, operation);
-            FormationReceiptPolicy.AddCurrent(data, key, operation);
+            store.RegisterFinalReceipt(data, key, operation);
             RefreshHome(data, world, now);
             account.World = world.ToByteArray();
             return response;

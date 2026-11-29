@@ -141,7 +141,7 @@ public sealed partial class InventoryService
             case 36:
                 result.SoulToolUpserts.Add(SoulToolService.GrantSoulTools(account,world,definitionId,quantity));
                 break;
-            case 5 or 8 or 52 or 58 or 59 or 60 or 61 or 62 or 84 or 95 or 1095 or 1096 or 1097:
+            case 5 or 8 or 52 or 58 or 59 or 60 or 61 or 62 or 65 or 84 or 85 or 95 or 1095 or 1096 or 1097:
                 var currencyId = CurrencyId(type);
                 var currency = world.Wallet.Baseline.Currencies.SingleOrDefault(row => row.CurrencyId == currencyId);
                 if (currency is null) { currency = new CurrencyBalance { CurrencyId = currencyId }; world.Wallet.Baseline.Currencies.Add(currency); }
@@ -328,7 +328,7 @@ public sealed partial class InventoryService
 
     private static uint CurrencyId(uint rewardType) => rewardType switch
     {
-        52 => 2, 95 => 3, 5 or 8 or 58 or 59 or 60 or 61 or 62 or 84 or 1095 or 1096 or 1097 => rewardType,
+        52 => 2, 95 => 3, 5 or 8 or 58 or 59 or 60 or 61 or 62 or 65 or 84 or 85 or 1095 or 1096 or 1097 => rewardType,
         _ => throw new InvalidDataException($"Inventory source contains unpublished currency reward type {rewardType}.")
     };
     private static CommandRejectedException Reject(ResultCode code, string message) => new(code, message);

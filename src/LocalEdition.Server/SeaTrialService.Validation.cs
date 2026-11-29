@@ -123,11 +123,13 @@ public sealed partial class SeaTrialService
         data.Operations.Add(key,operation);FormationReceiptPolicy.AddCurrent(data,key,operation);
     }
 
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         ValidateShape(data);
         if(data.SeaTrialRuleVersion is null)return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         foreach(var(key,operation)in data.Operations.Where(row=>IsReceipt(row.Value)))
         {
             var receipt=RequireReceipt(operation,key,operation.RequestSha256,operation.SeaTrialReceipt!.Command);

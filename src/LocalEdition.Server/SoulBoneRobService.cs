@@ -96,10 +96,11 @@ public sealed partial class SoulBoneRobService
     }
 
     private (AccountRecord Account, EnterWorldResponse World, DLHH.Protocol.Formation.V1.HeroSummary Hero,
-        GetPartnerDevelopmentStateResponse Partners, PartnerDevelopmentState Partner) Read(SaveData data, ulong accountId)
+        GetPartnerDevelopmentStateResponse Partners, PartnerDevelopmentState Partner) Read(SaveData data, ulong accountId,
+        Func<ulong, IReadOnlyList<string>>? equipmentKeys = null)
     {
         _catalog.ValidateSource(); RequireCurrent(data);
-        var result = _heroes.ReadRole(data, accountId);
+        var result = _heroes.ReadRole(data, accountId, committedEquipmentKeys: equipmentKeys?.Invoke(accountId));
         ValidateAccountSource(result.Account, result.World);
         if (result.World.Profile.Baseline.Role.Level < _catalog.SoulBones.Source.FeatureGates.FeatureLevel)
             throw Reject(ResultCode.SoulBoneFeatureLocked, "Soul-bone robbery requires the current published level15 gate.");

@@ -136,9 +136,12 @@ public sealed partial class ForbiddenFriendService(LocalStore store, TimeProvide
         }
         return result;
     }
-    internal SocialBaseline Project(SaveData data, ulong accountId, DateTimeOffset? observedAt = null)
+    internal SocialBaseline Project(SaveData data, ulong accountId, DateTimeOffset? observedAt = null) =>
+        Project(data, accountId, EnterWorldResponse.Parser.ParseFrom(Role(data, accountId).World), observedAt);
+
+    internal SocialBaseline Project(SaveData data, ulong accountId, EnterWorldResponse world, DateTimeOffset? observedAt = null)
     {
-        var world = EnterWorldResponse.Parser.ParseFrom(Role(data, accountId).World); var baseline = world.Social.Clone(); var graph = data.Forbidden!.Friends;
+        var baseline = world.Social.Clone(); var graph = data.Forbidden!.Friends;
         if (data.Chat is not null) baseline.ChatAccess = ChatService.ProjectAccess(world);
         baseline.Friends.Clear(); baseline.IncomingRequests.Clear();
         baseline.FriendLimit = 70;

@@ -27,13 +27,70 @@ public sealed partial class GuildDungeonResetService(LocalStore store,TimeProvid
     public static uint EligibleHighest(GuildDungeonCatalog source,uint highest,uint level)=>source.Chapters.Values.Where(row=>row.Id<=highest && row.MinimumGuildLevel<=level).Max(row=>row.Id);
     public static uint Target(uint highest,uint style)=>style==0?highest:Math.Max(1u,highest-1);
     public static uint HighestAt(SaveData data,ulong guild,ulong economy,ulong research,ulong dungeon)=>Math.Min(90u,checked(GuildDungeonChapterRewardService.CompletedChapters(data,guild,dungeon,economy,research).DefaultIfEmpty(0u).Max()+1));
-    internal static uint DayStart(SaveData data,GuildDungeonCatalog source,ulong guild,uint highest,uint level,string day,ulong sequence)=>
-        data.GuildDungeonReset is not { } state || sequence<state.DungeonSequenceFloor ? highest : Target(EligibleHighest(source,highest,level),StyleAt(data,guild,day));
-    internal static void ValidateDungeonClock(SaveData data,ulong sequence,long at)
+    internal static bool Applies(SaveData data,ulong sequence) =>
+        data.GuildDungeonReset is {} state && sequence>=state.DungeonSequenceFloor;
+    internal static uint DayStart(SaveData data,GuildDungeonCatalog source,ulong guild,uint highest,uint level,string day,ulong sequence,History? history=null) =>
+        Applies(data,sequence) ? Target(EligibleHighest(source,highest,level),history?.StyleAt(guild,day)??StyleAt(data,guild,day)) : highest;
+
+    internal static (uint Effective,uint Selected) ViewStyles(SaveData data,ulong guild,string day)
     {
-        if(data.GuildDungeonReset is not { } state || sequence<state.DungeonSequenceFloor)return;
-        var observed=Receipts(data).Where(row=>row.DungeonNextSequence<=sequence).Select(row=>row.AtMs).Append(state.ActivatedAtMs).Max();
-        if(at<observed)throw new InvalidDataException("Dungeon operation precedes its exact reset journal prefix observation.");
+        GuildDungeonResetReceipt? effective=null,selected=null;
+        foreach(var row in Receipts(data))
+        {
+            if(row.Expected.GuildId!=guild)continue;
+            if(selected is null || row.Sequence>=selected.Sequence)selected=row;
+            if(string.CompareOrdinal(row.EffectiveDay,day)<=0 && (effective is null || row.Sequence>=effective.Sequence))effective=row;
+        }
+        return(effective?.Style??0,selected?.Style??0);
+    }
+
+    internal sealed class History
+    {
+        private readonly GuildDungeonResetWorldState _state;
+        private readonly (ulong Sequence,long At)[] _observed;
+        private readonly Dictionary<ulong,(string Day,uint Style)[]> _styles;
+
+        internal History(SaveData data)
+        {
+            _state=Require(data);
+            var rows=Receipts(data).ToArray();
+            var latest=_state.ActivatedAtMs;
+            _observed=rows.OrderBy(row=>row.DungeonNextSequence).Select(row=>(row.DungeonNextSequence,latest=Math.Max(latest,row.AtMs))).ToArray();
+            _styles=rows.GroupBy(row=>row.Expected.GuildId).ToDictionary(group=>group.Key,group=>
+            {
+                GuildDungeonResetReceipt? current=null;
+                return group.OrderBy(row=>row.EffectiveDay,StringComparer.Ordinal).ThenBy(row=>row.Sequence).Select(row=>
+                {
+                    if(current is null || row.Sequence>=current.Sequence)current=row;
+                    return(row.EffectiveDay,current.Style);
+                }).ToArray();
+            });
+        }
+
+        internal uint StyleAt(ulong guild,string day)
+        {
+            if(!_styles.TryGetValue(guild,out var rows))return 0;
+            var lo=0;var hi=rows.Length;
+            while(lo<hi)
+            {
+                var mid=lo+(hi-lo)/2;
+                if(string.CompareOrdinal(rows[mid].Day,day)<=0)lo=mid+1;else hi=mid;
+            }
+            return lo==0?0:rows[lo-1].Style;
+        }
+
+        internal void ValidateDungeonClock(ulong sequence,long at)
+        {
+            if(sequence<_state.DungeonSequenceFloor)return;
+            var lo=0;var hi=_observed.Length;
+            while(lo<hi)
+            {
+                var mid=lo+(hi-lo)/2;
+                if(_observed[mid].Sequence<=sequence)lo=mid+1;else hi=mid;
+            }
+            if(at<(lo==0?_state.ActivatedAtMs:_observed[lo-1].At))
+                throw new InvalidDataException("Dungeon operation precedes its exact reset journal prefix observation.");
+        }
     }
     private static string Tomorrow(string day)=>DateOnly.ParseExact(day,"yyyy-MM-dd",CultureInfo.InvariantCulture).AddDays(1).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
     private static void Request(GuildFeatureActionRequest request,GuildExpectation expected)
@@ -83,7 +140,7 @@ public sealed partial class GuildDungeonResetService(LocalStore store,TimeProvid
             var record=new OperationRecord {ReceiptFormat=Version,GuildDungeonResetReceipt=receipt,RequestSha256=requestHash,Response=[],CommittedAtMs=at};data.Operations.Add(key,record);
             grant=GuildResearchPublication.Stamp(grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);
             var response=GuildProtocol.Bind(new GuildFeatureActionResponse {Grant=grant,JsonPayload=Mutation(data,id,expected,false)},expected);var bytes=response.ToByteArray();record.Response=bytes;record.GuildDungeonResetReceipt=receipt with {Response=bytes};
-            FormationReceiptPolicy.AddCurrent(data,key,record);return response;
+            store.RegisterFinalReceipt(data,key,record);return response;
         });
     }
 }

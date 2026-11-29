@@ -83,7 +83,7 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
                 throw Reject(ResultCode.ActivityUnavailable, "节日兑换期次已结束或已更新，请重新打开活动页面。");
             var world = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, accountId));
             ResourceRecovery.Settle(world, now);
-            var purchasedByOffer = PurchasedCounts(data, activation, accountId, window.WindowId);
+            var (purchasedByOffer, _) = ExchangeHistory(data, activation, accountId, window.WindowId);
             var detail = new ValueSaleDetail
             {
                 ActivityId = ActivityId,
@@ -156,7 +156,8 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
             ResourceRecovery.Settle(world, now);
 
             var atMs = now.ToUnixTimeMilliseconds();
-            if (LastExchangeAtMs(data, activation, accountId) > atMs)
+            var (purchased, lastAt) = ExchangeHistory(data, activation, accountId, request.WindowId);
+            if (lastAt > atMs)
                 throw new InvalidDataException("Festival exchange commit clock predates the latest signed exchange.");
 
             var window = FestivalActivityCatalog.Shared.ActiveWindow(now);
@@ -166,7 +167,7 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
             var offer = window.Cycle.Offers.SingleOrDefault(o => o.OfferId == request.OfferId)
                 ?? throw Reject(ResultCode.BadPayload, "当前节日兑换期次不存在该兑换项。");
 
-            var purchasedBefore = PurchasedCounts(data, activation, accountId, window.WindowId).GetValueOrDefault(offer.OfferId);
+            var purchasedBefore = purchased.GetValueOrDefault(offer.OfferId);
             if (request.Quantity > offer.PersonalLimit - purchasedBefore)
                 throw Reject(ResultCode.ActivityUnavailable, "该商品已达到限购次数。");
 
@@ -232,15 +233,18 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
             ValidateOperation(operation, key, (ushort)CommandId.PurchaseValueSaleOffer);
             data.Operations.Add(key, operation);
             FormationReceiptPolicy.AddCurrent(data, key, operation);
-            RefreshHome(data, world, now);
+            purchased[offer.OfferId] = purchasedAfter;
+            PublishHome(world, now, window, CanRedeem(window, ItemQuantity(world, window.Cycle.TokenItemId), purchased));
             account.World = world.ToByteArray();
             return response;
         });
     }
 
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.Validate(data);
+        FormationReceiptPolicy.Validate(data, startupAudit);
         FestivalActivityMigration.ValidateState(data);
         _ = _rewards.Value;
         var activation = data.FormationReceiptAudit?.FestivalExchange;
@@ -344,12 +348,65 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
         }
     }
 
-    internal static void RefreshHome(SaveData data, EnterWorldResponse world, DateTimeOffset now, string? beforeOperationKey = null)
+    internal static void RefreshHome(SaveData data, EnterWorldResponse world, DateTimeOffset now, string? beforeOperationKey = null) =>
+        RefreshHomeCore(data, world, now, beforeOperationKey, null);
+
+    // The reducer cannot change the signed prefix; only its detached world and clock advance.
+    internal sealed class HomeReplay(SaveData data, ulong owner, string beforeOperationKey)
+    {
+        private ILookup<uint, FestivalExchangeTransaction>? _byWindow;
+        private readonly Dictionary<uint, Dictionary<uint, uint>> _counts = [];
+
+        internal void Refresh(EnterWorldResponse world, DateTimeOffset now)
+        {
+            if (world.Profile.Baseline.Role.PlayerId != owner)
+                throw new InvalidDataException("Festival replay history belongs to another role.");
+            RefreshHomeCore(data, world, now, beforeOperationKey, this);
+        }
+
+        internal Dictionary<uint, uint> ForWindow(FestivalExchangeActivation activation, uint windowId)
+        {
+            if (_counts.TryGetValue(windowId, out var counts)) return counts;
+            _byWindow ??= ExchangeFacts(data, activation, owner, beforeOperationKey).ToLookup(row => row.Transaction.WindowId, row => row.Transaction);
+            counts = [];
+            foreach (var tx in _byWindow[windowId])
+                counts[tx.OfferId] = checked(counts.GetValueOrDefault(tx.OfferId) + tx.Quantity);
+            _counts.Add(windowId, counts);
+            return counts;
+        }
+    }
+
+    private static void RefreshHomeCore(SaveData data, EnterWorldResponse world, DateTimeOffset now, string? beforeOperationKey, HomeReplay? replay)
     {
         if (data.FormationReceiptAudit?.FestivalExchange is not { } activation) return;
         if (now.ToUnixTimeMilliseconds() < activation.AtMs)
             throw new InvalidDataException("Festival exchange clock predates explicit activation.");
         var window = FestivalActivityCatalog.Shared.ActiveWindow(now);
+        var tokens = ItemQuantity(world, window.Cycle.TokenItemId);
+        var canRedeem = false;
+        if (window.Cycle.Offers.Any(offer => tokens >= offer.Cost.Quantity))
+        {
+            var owner = world.Profile.Baseline.Role.PlayerId;
+            if (replay is null && beforeOperationKey is null && ActivityReceiptReadIndex.Festival(data) is { } verified)
+                canRedeem = window.Cycle.Offers.Any(offer => tokens >= offer.Cost.Quantity &&
+                    verified.GetValueOrDefault((owner, window.WindowId, offer.OfferId)) < offer.PersonalLimit);
+            else
+            {
+                var purchased = replay is null
+                    ? ExchangeHistory(data, activation, owner, window.WindowId, beforeOperationKey).Purchased
+                    : replay.ForWindow(activation, window.WindowId);
+                canRedeem = CanRedeem(window, tokens, purchased);
+            }
+        }
+        PublishHome(world, now, window, canRedeem);
+    }
+
+    private static bool CanRedeem(FestivalWindow window, ulong tokens, Dictionary<uint, uint> purchased) =>
+        window.Cycle.Offers.Any(offer =>
+            purchased.GetValueOrDefault(offer.OfferId) < offer.PersonalLimit && tokens >= offer.Cost.Quantity);
+
+    private static void PublishHome(EnterWorldResponse world, DateTimeOffset now, FestivalWindow window, bool canRedeem)
+    {
         var home = world.Home.Baseline;
         var entry = home.Activities.SingleOrDefault(row => row.DefinitionId == DefinitionId);
         if (entry is not null && entry.ActivityId != ActivityId)
@@ -360,10 +417,7 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
             home.Activities.Add(entry);
         }
         entry.WindowId = window.WindowId;
-        var tokenBalance = ItemQuantity(world, window.Cycle.TokenItemId);
-        var purchased = PurchasedCounts(data, activation, world.Profile.Baseline.Role.PlayerId, window.WindowId, beforeOperationKey);
-        entry.RedDot = window.Cycle.Offers.Any(offer =>
-            purchased.GetValueOrDefault(offer.OfferId) < offer.PersonalLimit && tokenBalance >= offer.Cost.Quantity);
+        entry.RedDot = canRedeem;
         var nowMs = checked((ulong)now.ToUnixTimeMilliseconds());
         if (home.NextBoundaryMs <= nowMs || home.NextBoundaryMs > window.EndsAtMs)
             home.NextBoundaryMs = window.EndsAtMs;
@@ -660,7 +714,7 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
         rewards.Reconcile(grant, world);
     }
 
-    private static Dictionary<uint, uint> PurchasedCounts(
+    private static (Dictionary<uint, uint> Purchased, long LastAt) ExchangeHistory(
         SaveData data,
         FestivalExchangeActivation activation,
         ulong owner,
@@ -668,6 +722,19 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
         string? beforeOperationKey = null)
     {
         var result = new Dictionary<uint, uint>();
+        var lastAt = 0L;
+        foreach (var (tx, at) in ExchangeFacts(data, activation, owner, beforeOperationKey))
+        {
+            lastAt = Math.Max(lastAt, at);
+            if (tx.WindowId == windowId)
+                result[tx.OfferId] = checked(result.GetValueOrDefault(tx.OfferId) + tx.Quantity);
+        }
+        return (result, lastAt);
+    }
+
+    private static IEnumerable<(FestivalExchangeTransaction Transaction, long At)> ExchangeFacts(
+        SaveData data, FestivalExchangeActivation activation, ulong owner, string? beforeOperationKey)
+    {
         var signed = data.FormationReceiptAudit!.CurrentReceipts;
         for (var index = activation.BeforeAuditCount; index < signed.Length; index++)
         {
@@ -676,29 +743,10 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
                 break;
             if (entry.AccountId != owner || entry.Command != (ushort)CommandId.PurchaseValueSaleOffer)
                 continue;
-            if (data.Operations.TryGetValue(entry.OperationKey, out var op) &&
-                op.FestivalExchangeTransaction is { } tx && tx.WindowId == windowId)
-            {
-                result[tx.OfferId] = checked(result.GetValueOrDefault(tx.OfferId) + tx.Quantity);
-            }
-        }
-        return result;
-    }
-
-    private static long LastExchangeAtMs(SaveData data, FestivalExchangeActivation activation, ulong owner)
-    {
-        var last = 0L;
-        var signed = data.FormationReceiptAudit!.CurrentReceipts;
-        for (var index = activation.BeforeAuditCount; index < signed.Length; index++)
-        {
-            var entry = signed[index];
-            if (entry.AccountId != owner || entry.Command != (ushort)CommandId.PurchaseValueSaleOffer)
-                continue;
             var op = data.Operations[entry.OperationKey];
-            if (op.FestivalExchangeTransaction is not null && op.CommittedAtMs > last)
-                last = op.CommittedAtMs;
+            if (op.FestivalExchangeTransaction is { } tx)
+                yield return (tx, op.CommittedAtMs);
         }
-        return last;
     }
 
     private static FestivalExchangeActivation RequireActivation(SaveData data, DateTimeOffset now)

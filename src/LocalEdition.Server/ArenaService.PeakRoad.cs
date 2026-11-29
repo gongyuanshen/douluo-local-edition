@@ -53,9 +53,15 @@ public sealed partial class ArenaService
         var raw = request.ToByteArray();
         var key = Key(accountId, PeakRoadCommand, request.OperationId);
         var hash = Hash(raw);
+        Func<ulong, IReadOnlyList<string>>? equipmentForOwner = null;
         return _store.ResolveOrCommit(data =>
         {
-            if (!data.Operations.TryGetValue(key, out var prior)) return null;
+            if (!data.Operations.TryGetValue(key, out var prior))
+            {
+                // The published root remains held by ResolveOrCommit until this fresh battle uses its keys.
+                if (request.Action == "challenge") equipmentForOwner = owner => ActivityReceiptReadIndex.PublishedEquipmentKeys(data, owner);
+                return null;
+            }
             if (!IsPeakRoadReceipt(prior) || prior.RequestSha256 != hash)
                 throw Reject(ResultCode.RequestConflict, "巅峰之路操作号已属于另一份真实请求。");
             var (_, world) = PeakOwner(data, accountId);
@@ -95,7 +101,8 @@ public sealed partial class ArenaService
                 TitleService.RefreshWorld(data, owner, world, now);
             }
             var result = request.Action == "challenge" ?
-                PeakFight(data, owner, world, state, player, request, quote, now) :
+                PeakFight(data, owner, world, state, player, request, quote, now,
+                    equipmentForOwner ?? throw new InvalidOperationException("Fresh Peak Road battle has no published equipment source.")) :
                 PeakBuy(data, owner, world, state, player, quote, now);
             owner.World = world.ToByteArray();
             var receipt = new PeakRoadReceipt(request.Action, quote.Period, accountId, at, raw, Challenge: result.Challenge, Purchase: result.Purchase);
@@ -106,7 +113,7 @@ public sealed partial class ArenaService
 
     private (ExecuteFeatureActionResponse Response, PeakRoadChallenge? Challenge, PeakRoadPurchase? Purchase) PeakFight(SaveData data,
         AccountRecord owner, EnterWorldResponse world, PeakRoadPeriodState state, PeakRoadParticipant player, ExecuteFeatureActionRequest request,
-        PeakQuote quote, DateTimeOffset now)
+        PeakQuote quote, DateTimeOffset now, Func<ulong, IReadOnlyList<string>> equipmentForOwner)
     {
         if (quote.Target == owner.AccountId || !state.Players.TryGetValue(quote.Target, out var target))
             throw Reject(ResultCode.RequestConflict, "巅峰之路只能挑战本期同服真实对手。");
@@ -118,7 +125,8 @@ public sealed partial class ArenaService
         TitleService.RefreshWorld(data, opponent, defenseWorld, now);
         var before = FreezePeak(data, owner, world);
         var enemyBefore = FreezePeak(data, opponent, defenseWorld);
-        var run = PlayPeak(data, owner, world, opponent, defenseWorld, now, request.OperationId, _battleDraw);
+        var run = PlayPeak(data, owner, world, opponent, defenseWorld, now, request.OperationId, _battleDraw,
+            equipmentKeys: equipmentForOwner(owner.AccountId), defenderEquipmentKeys: equipmentForOwner(opponent.AccountId));
         var win = run.Script.Completion == BattleCompletionReason.Victory;
         var transferred = win ? loss is null ? PeakRoadRules.Risk(target.Mobile) : Math.Min(target.Mobile, loss.Lost) : 0;
         var battleId = run.Script.BattleId.ToString(CultureInfo.InvariantCulture);
@@ -190,10 +198,11 @@ public sealed partial class ArenaService
 
     private DungeonBattleRun PlayPeak(SaveData data, AccountRecord attacker, EnterWorldResponse world, AccountRecord defender,
         EnterWorldResponse opponent, DateTimeOffset now, ByteString operation, Func<int, int> draw,
-        SoulCoreBattleRoleInputs.HistorySelection? history = null, SoulCoreBattleRoleInputs.HistorySelection? defenderHistory = null)
+        SoulCoreBattleRoleInputs.HistorySelection? history = null, SoulCoreBattleRoleInputs.HistorySelection? defenderHistory = null,
+        IReadOnlyList<string>? equipmentKeys = null, IReadOnlyList<string>? defenderEquipmentKeys = null)
     {
-        var allies = Prepare(data, attacker, world, now, history);
-        var enemies = Prepare(data, defender, opponent, now, defenderHistory)
+        var allies = Prepare(data, attacker, world, now, history, equipmentKeys: equipmentKeys);
+        var enemies = Prepare(data, defender, opponent, now, defenderHistory, equipmentKeys: defenderEquipmentKeys)
             .Select(actor => actor with { Position = actor.HiddenWeapon is null ? checked(actor.Position + 6) : 14u });
         return DungeonBattleSimulation.Simulate(BattleIdentity(attacker.AccountId, PeakRoadCommand, operation, 1),
             new BattleScenario(PeakRoadRules.StageId, PeakRoadRules.Version) { BattleType = PeakRoadRules.BattleType }, allies.Concat(enemies).ToArray(), draw);

@@ -105,7 +105,7 @@ public sealed partial class LevelGiftService
             LevelGiftExchangePurchase = fact
         };
         data.Operations.Add(key, record);
-        FormationReceiptPolicy.AddCurrent(data, key, record);
+        _store.RegisterFinalReceipt(data, key, record);
         return response;
     });
 

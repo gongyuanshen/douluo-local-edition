@@ -66,7 +66,7 @@ public sealed partial class DivineWingService(LocalStore store,TimeProvider cloc
             var record=new OperationRecord{ReceiptFormat=Version,RequestSha256=Hash(request.ToByteArray()),Response=JsonSerializer.SerializeToUtf8Bytes(receiptAfter),CommittedAtMs=at.ToUnixTimeMilliseconds()};
             data.Operations.Add(key,record);
             ValidateCommitted(data,record,ByteString.CopyFrom(Convert.FromHexString(key.Split('/')[2])),accountId,command);
-            FormationReceiptPolicy.AddCurrent(data,key,record);
+            store.RegisterFinalReceipt(data,key,record);
             return parser.ParseFrom(response.ToByteArray());
         });
     }

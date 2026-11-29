@@ -61,7 +61,7 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
         return store.Commit(data=>
         {
             FormationReceiptPolicy.RequireCurrent(data);
-            var (account,world,hero,partners,_)=heroes.ReadRole(data,accountId,request.HeroInstanceId);
+            var (account,world,hero,partners,_)=heroes.ReadRole(data,accountId,request.HeroInstanceId, soulToolAuditAlreadyChecked: true);
             if(PartnerCatalog.IsWhiteMaterialDefinition(hero.HeroDefinitionId))throw Reject(ResultCode.UnsupportedCommand,"Experience-material partners cannot wear or cultivate soul tool inscriptions.");
             var old=Replay(data,accountId,82,request.OperationId,request);
             if(old is not null){var replay=ChangeSoulToolPlacementResponse.Parser.ParseFrom(old.Response);ReconcileReplay(data,accountId,replay.Mutation,world);return replay;}
@@ -98,7 +98,7 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
         return store.Commit(data=>
         {
             FormationReceiptPolicy.RequireCurrent(data);
-            var (account,world,_,partners,_)=heroes.ReadRole(data,accountId);
+            var (account,world,_,partners,_)=heroes.ReadRole(data,accountId, soulToolAuditAlreadyChecked: true);
             var old=Replay(data,accountId,83,request.OperationId,request);
             if(old is not null){var replay=StrengthenSoulToolResponse.Parser.ParseFrom(old.Response);ReconcileReplay(data,accountId,replay.Mutation,world);return replay;}
             var target=Owned(world,request.SoulToolInstanceId);
@@ -155,7 +155,7 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
         return store.Commit(data=>
         {
             FormationReceiptPolicy.RequireCurrent(data);
-            var (account,world,_,partners,_)=heroes.ReadRole(data,accountId);
+            var (account,world,_,partners,_)=heroes.ReadRole(data,accountId, soulToolAuditAlreadyChecked: true);
             var old=Replay(data,accountId,85,request.OperationId,request);
             if(old is not null){var replay=ConfirmSoulToolDecomposeResponse.Parser.ParseFrom(old.Response);ReconcileReplay(data,accountId,replay.Mutation,world);return replay;}
             var payload=request.PreviewToken.Span[..^32];
@@ -237,16 +237,21 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
         var receipt=JsonSerializer.Deserialize<SoulToolFrozenReceipt>(saved.Response)??throw new InvalidDataException("Soul tool frozen receipt is malformed.");
         if(!IsReceiptFormat(saved.ReceiptFormat) || receipt.Version!=Version || receipt.SourceSha256!=SoulToolSourceCatalog.SourceSha256 || receipt.PolicySha256!=SoulToolSourceCatalog.PolicySha256 || receipt.AccountId!=accountId || receipt.Command!=command || !receipt.Request.SequenceEqual(request.ToByteArray()))
             throw new InvalidDataException("Soul tool receipt/source/request identity differs.");
-        ValidateCommitted(data,saved,id,accountId,command);ValidateSourceReceipt(receipt);
+        ValidateCommittedBody(data,saved,id,accountId,command,receipt);ValidateSourceReceipt(receipt);
         return receipt;
     }
     private void Save(SaveData data,AccountRecord account,EnterWorldResponse world,ushort command,ByteString id,IMessage request,IMessage response,byte[] before,byte[] investments,byte[] partnersBefore,HeartMethodProgress? heartBefore,DateTimeOffset at)
     {
         ValidateInvestments(account,world);account.World=world.ToByteArray();
         var receipt=new SoulToolFrozenReceipt(Version,SoulToolSourceCatalog.SourceSha256,SoulToolSourceCatalog.PolicySha256,account.AccountId,command,request.ToByteArray(),response.ToByteArray(),before,investments,InvestmentBytes(account),account.SoulCore is null?FormationContextVersion:SoulCoreService.FormationContextVersion,partnersBefore,heartBefore,at.ToUnixTimeSeconds(),SoulCoreService.CombatContext(account.SoulCore),TitleEffects.Capture(account,WorldService.ReadSavedWorld(account),at));
-        data.Operations.Add(Key(account.AccountId,command,id),new OperationRecord {ReceiptFormat=account.SoulCore is null?HeartContextReceiptFormat:CoreContextReceiptFormat,RequestSha256=Hash(request.ToByteArray()),Response=JsonSerializer.SerializeToUtf8Bytes(receipt),TitleContext=receipt.TitleBefore,CommittedAtMs=at.ToUnixTimeMilliseconds()});
-        FormationReceiptPolicy.AddCurrent(data,Key(account.AccountId,command,id),data.Operations[Key(account.AccountId,command,id)]);
-        ValidateHistory(data,account,world);ValidateSourceReceipt(receipt);
+        var key = Key(account.AccountId, command, id);
+        var history = ActivityReceiptReadIndex.SoulToolKeys(data)
+            ?? throw new InvalidDataException("Soul tool mutation has no authenticated pre-operation ledger.");
+        var record = new OperationRecord {ReceiptFormat=account.SoulCore is null?HeartContextReceiptFormat:CoreContextReceiptFormat,RequestSha256=Hash(request.ToByteArray()),Response=JsonSerializer.SerializeToUtf8Bytes(receipt),TitleContext=receipt.TitleBefore,CommittedAtMs=at.ToUnixTimeMilliseconds()};
+        data.Operations.Add(key, record);
+        store.RegisterFinalReceipt(data, key, record);
+        ValidateHistoryInTransaction(data, account, world, (history.GetValueOrDefault(account.AccountId) ?? []).Append(key));
+        ValidateSourceReceipt(receipt);
     }
     private static void Reconcile(SoulToolMutation mutation,EnterWorldResponse world,bool replayed)
     {
@@ -262,17 +267,22 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
         if(command is 82 or 83 or 85 && !IsReceiptFormat(operation.ReceiptFormat) || command is not (82 or 83 or 85) && IsReceiptFormat(operation.ReceiptFormat))
             throw new InvalidDataException("Soul tool receipt format is missing or attached to an incompatible command.");
     }
-    public static void ValidateCommitted(SaveData data,OperationRecord operation,ByteString operationId,ulong accountId,ushort command)
+    public static void ValidateCommitted(SaveData data,OperationRecord operation,ByteString operationId,ulong accountId,ushort command) =>
+        ValidateCommitted(data, operation, operationId, accountId, command, null);
+
+    internal static void ValidateCommitted(SaveData data, OperationRecord operation, ByteString operationId,
+        ulong accountId, ushort command, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         ValidateCommittedBody(data,operation,operationId,accountId,command);
     }
-    private static void ValidateCommittedBody(SaveData data,OperationRecord operation,ByteString operationId,ulong accountId,ushort command)
+    private static void ValidateCommittedBody(SaveData data,OperationRecord operation,ByteString operationId,ulong accountId,ushort command,
+        SoulToolFrozenReceipt? parsed = null)
     {
         if(operation.ReceiptFormat==Version)
             FormationReceiptPolicy.RequireLegacy(data,Key(accountId,command,operationId),operation);
         ValidateOperationSource(operation,command);
-        var receipt=JsonSerializer.Deserialize<SoulToolFrozenReceipt>(operation.Response)??throw new InvalidDataException("Malformed soul tool receipt.");
+        var receipt=parsed??JsonSerializer.Deserialize<SoulToolFrozenReceipt>(operation.Response)??throw new InvalidDataException("Malformed soul tool receipt.");
         if(receipt.Version!=Version || receipt.SourceSha256!=SoulToolSourceCatalog.SourceSha256 || receipt.PolicySha256!=SoulToolSourceCatalog.PolicySha256 || receipt.AccountId!=accountId || receipt.Command!=command || Hash(receipt.Request)!=operation.RequestSha256)
             throw new InvalidDataException("Frozen soul tool source/owner/request hash differs.");
         using var frozenJson=JsonDocument.Parse(operation.Response);
@@ -330,6 +340,7 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
                 break;
             case 85:
                 var confirm=ConfirmSoulToolDecomposeRequest.Parser.ParseFrom(receipt.Request);id=confirm.OperationId;
+                if(confirm.PreviewToken.Length<=32)throw new InvalidDataException("Committed soul tool preview has no signed payload.");
                 var result=ConfirmSoulToolDecomposeResponse.Parser.ParseFrom(receipt.Response);mutation=result.Mutation;
                 var preview=JsonSerializer.Deserialize<SoulToolPreview>(confirm.PreviewToken.Span[..^32])??throw new InvalidDataException("Frozen soul tool preview payload differs.");
                 var refund=preview.Ids.Aggregate(0uL,(sum,tool)=>checked(sum+Refund(before[tool])));

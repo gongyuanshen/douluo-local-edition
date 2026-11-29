@@ -10,9 +10,12 @@ public static class SaveMaintenance
         var candidate=Path.GetFullPath(args[1]);
         using var package=Path.GetExtension(candidate).Equals(".zip",StringComparison.OrdinalIgnoreCase)?SaveBackupPackage.Extract(candidate):null;
         if(package is not null)candidate=package.SavePath;
-        var selected=LocalStore.Open(candidate);var snapshot=File.ReadAllBytes(candidate);
+        var selected=LocalStore.Open(candidate);var snapshot=selected.ExportPersistedSnapshot();
         var sourceAuthority=File.Exists(candidate+FormationReceiptPolicy.AuthoritySuffix)?File.ReadAllBytes(candidate+FormationReceiptPolicy.AuthoritySuffix):null;
         var overview=SaveManagement.DescribeSnapshot(snapshot,selected.Read());
+        if (selected.Read().FormationReceiptAudit is { } selectedAudit &&
+            (selectedAudit.CrossFoundation is not null || selectedAudit.CrossHomeZone is not null))
+            throw new InvalidDataException("Cross-server saves require their complete cross-set archive, not single-store verification/restore.");
         if(args[0]=="--verify-store")
         {
             Console.WriteLine($"Verified complete save and its explicit authority: schema={overview.SchemaVersion}, sha256={overview.Sha256}");return true;
@@ -20,8 +23,13 @@ public static class SaveMaintenance
         var active=Path.GetFullPath(savePath);
         if(active.Equals(candidate,StringComparison.OrdinalIgnoreCase))throw new ArgumentException("Restore requires a separate explicitly selected complete backup.");
         using var lease=LocalStore.AcquireWriterLease(active);
+        if (SaveCheckpointStorage.HasPointer(active))
+            throw new InvalidOperationException("Do not restore over a checkpoint root. Restore the complete backup into a new directory with --restore-checkpoint-backup or --restore-cross-set.");
         var before=File.ReadAllBytes(active);
         var activeHeader=System.Text.Json.JsonSerializer.Deserialize<SaveData>(before)??throw new InvalidDataException("Restore target is null.");
+        if (activeHeader.FormationReceiptAudit is { } activeAudit &&
+            (activeAudit.CrossFoundation is not null || activeAudit.CrossHomeZone is not null))
+            throw new InvalidDataException("A cross-server save cannot be restored independently of its shared store and home zones.");
         if(activeHeader.TicketSigningKey is not {Length:32} || FormationReceiptPolicy.Identity(activeHeader)!=FormationReceiptPolicy.Identity(selected.Read()))
             throw new InvalidDataException("The selected save/authority belongs to a different store identity.");
         var currentValid=true;

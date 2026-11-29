@@ -14,7 +14,7 @@ public sealed partial class ArenaService
     {
         Operation(request.OperationId);
         if (!request.Equals(new StartGodKingBattleRequest { OperationId = request.OperationId })) throw Reject(ResultCode.BadPayload, "神王匹配不接受伪造目标或额外字段。");
-        return _store.Commit(data =>
+        return _store.CommitWithBattleEquipmentOwners((data, equipmentForOwner) =>
         {
             var now = _clock.GetUtcNow(); RequireGodKingCurrent(data); SettleDue(data, now);
             var (account, world) = ReadGodKing(data, id, now); var key = Key(id, 208, request.OperationId);
@@ -36,8 +36,11 @@ public sealed partial class ArenaService
                 return new GodKingMatchCandidate(frozenCandidate, SoulCoreBattleRoleInputs.Capture(data, value.Account));
             }).ToArray();
             var inputs = SoulCoreBattleRoleInputs.Capture(data, account); var targetInputs = SoulCoreBattleRoleInputs.Capture(data, target);
-            var run = PlayGodKing(data, account, world, target, request, now, null, null, null);
-            var response = ApplyGodBattle(data, data.GodKing!, account, world, target, run, now);
+            var equipment = equipmentForOwner(id);
+            var targetEquipment = equipmentForOwner(target.AccountId);
+            var run = PlayGodKing(data, account, world, target, request, now, null, null, null, equipment, targetEquipment);
+            var response = ApplyGodBattle(data, data.GodKing!, account, world, target, run, now,
+                equipmentKeys: equipment, targetEquipmentKeys: targetEquipment);
             account.World = world.ToByteArray();
             SaveGodKing(data, "battle", id, now.ToUnixTimeMilliseconds(), request.ToByteArray(), response.ToByteArray(), before, frozen, target,
                 account.World, inputs, targetInputs, GodEvidence(run), candidates, key);
@@ -45,10 +48,12 @@ public sealed partial class ArenaService
         });
     }
     private DungeonBattleRun PlayGodKing(SaveData data, AccountRecord account, EnterWorldResponse world, AccountRecord target, StartGodKingBattleRequest request,
-        DateTimeOffset now, SeaTrialBattleEvidence? frozen, SoulCoreBattleRoleInputs.HistorySelection? history, SoulCoreBattleRoleInputs.HistorySelection? targetHistory)
+        DateTimeOffset now, SeaTrialBattleEvidence? frozen, SoulCoreBattleRoleInputs.HistorySelection? history, SoulCoreBattleRoleInputs.HistorySelection? targetHistory,
+        IReadOnlyList<string>? equipmentKeys = null, IReadOnlyList<string>? targetEquipmentKeys = null)
     {
-        var attackers = Prepare(data, account, world, now, history); var defenderWorld = World(target);
-        var enemies = Prepare(data, target, defenderWorld, now, targetHistory).Select(x => x with { Position = x.HiddenWeapon is null ? checked(x.Position + 6) : 14u });
+        var attackers = Prepare(data, account, world, now, history, equipmentKeys: equipmentKeys); var defenderWorld = World(target);
+        var enemies = Prepare(data, target, defenderWorld, now, targetHistory, equipmentKeys: targetEquipmentKeys)
+            .Select(x => x with { Position = x.HiddenWeapon is null ? checked(x.Position + 6) : 14u });
         var cursor = 0;
         int Draw(int upper)
         {
@@ -72,9 +77,11 @@ public sealed partial class ArenaService
             throw Reject(ResultCode.ShopPurchaseLimit, "今日神王匹配次数已用完。");
     }
     private static SeaTrialBattleEvidence GodEvidence(DungeonBattleRun run) => new(run.Script.BattleId, 9000003, run.Script.ToByteArray(), run.Actors, run.Draws, run.Impacts, run.AttributeDraws, run.RandomDraws, run.Targets, run.Effects, run.FinalHealthByPosition.OrderBy(x => x.Key).ToDictionary(x => x.Key, x => x.Value));
-    private BattleResult ApplyGodBattle(SaveData data, GodKingWorldState state, AccountRecord account, EnterWorldResponse world, AccountRecord target, DungeonBattleRun run, DateTimeOffset now, SoulCoreBattleRoleInputs.HistorySelection? history = null, SoulCoreBattleRoleInputs.HistorySelection? targetHistory = null)
+    private BattleResult ApplyGodBattle(SaveData data, GodKingWorldState state, AccountRecord account, EnterWorldResponse world, AccountRecord target, DungeonBattleRun run, DateTimeOffset now,
+        SoulCoreBattleRoleInputs.HistorySelection? history = null, SoulCoreBattleRoleInputs.HistorySelection? targetHistory = null,
+        IReadOnlyList<string>? equipmentKeys = null, IReadOnlyList<string>? targetEquipmentKeys = null)
     {
-        var season = GodSeason(state, now); var player = PlayerForWorld(data, account, world, 0, false, now, history);
+        var season = GodSeason(state, now); var player = PlayerForWorld(data, account, world, 0, false, now, history, equipmentKeys);
         var participant = GodParticipant(season, account.AccountId, player); var quota = GodQuota(participant, now);
         if (quota.BoughtUsed < quota.Bought) quota.BoughtUsed++;
         else if (quota.FreeUsed < GodKingRules.DailyFreeMatches) quota.FreeUsed++;
@@ -86,7 +93,7 @@ public sealed partial class ArenaService
         if (won) participant.Wins = checked(participant.Wins + 1); else participant.Losses = checked(participant.Losses + 1);
         participant.ReachedSequence = state.NextSequence;
         var commit = new ArenaCommit { RankBefore = account.Arena?.Rank ?? 0, BattleCompletion = run.Script.Completion, GodKingWon = won, GodKingPointChange = change,
-            GodKingTarget = PlayerForWorld(data, target, World(target), 0, true, now, targetHistory) };
+            GodKingTarget = PlayerForWorld(data, target, World(target), 0, true, now, targetHistory, targetEquipmentKeys) };
         ReconcileRuler(commit, account, world); SetGodCommit(commit, data, state, account, world, now);
         return Envelope(run, commit);
     }

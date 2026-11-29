@@ -56,12 +56,17 @@ public sealed partial class GuildDungeonTreasureService
             data.Guilds is null || data.GuildEconomy is null || data.GuildResearch is null || data.GuildDungeon is null || roles.Any(account=>account.GuildDungeonTreasureRuleVersion!=Version) || data.Accounts.Any(account=>account.World is null && account.GuildDungeonTreasureRuleVersion is not null))throw new InvalidDataException("Treasure activation,seed,source,role or sequence is invalid.");
         if(!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(state.ActivationSignature),Convert.FromHexString(ActivationSignature(data,state))))throw new InvalidDataException("Treasure activation identity/seed differs from its independent authority signature.");
         var replay=NewState(state.ActivatedAtMs,state.ActivationBeforeSha256,Convert.FromHexString(state.SeedHex));replay.ActivationSignature=state.ActivationSignature;
+        GuildWarIncome.History? warPrefixes=null;
+        GuildService.ResearchHistory? research=null;
         foreach(var (key,record) in records.OrderBy(pair=>pair.Value.GuildDungeonTreasureReceipt?.Sequence))
         {
             ValidateCommitted(data,key,record);var r=record.GuildDungeonTreasureReceipt!;var poolKey=PoolKey(r.Expected.GuildId,r.BusinessDay,r.Chapter,r.Group);var pool=replay.Pools.GetValueOrDefault(poolKey);
             if(r.Sequence!=replay.NextSequence || r.AtMs<replay.ObservedAtMs || r.BeforeStateSha256!=Hash(replay) || replay.Claims.ContainsKey(ClaimKey(r.AccountId,r.BusinessDay,r.Chapter,r.Group)) || pool?.Positions.ContainsKey(r.Position)==true || Select(state,poolKey,r.Sequence,pool?.Used??new uint[5])!=r.Draw)throw new InvalidDataException("Treasure claim,position,RNG,clock or before-state chain differs.");
-            var spent=data.Operations.Values.Select(operation=>operation.GuildResearchReceipt).OfType<GuildResearchReceipt>().Where(receipt=>receipt.Expected.GuildId==r.Expected.GuildId && receipt.Sequence<r.ResearchNextSequence).Aggregate(0uL,(sum,receipt)=>checked(sum+receipt.FundsBefore-receipt.FundsAfter));
-            var progress=GuildService.ResearchProgressAt(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,GuildWarIncome.Before(data,r.AccountId,r.Command,r.Request));
+            research??=new(data);
+            var spent=research.Debits[r.Expected.GuildId].Where(receipt=>receipt.Sequence<r.ResearchNextSequence)
+                .Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.FundsBefore-receipt.FundsAfter));
+            var warBound=(warPrefixes??=new(data)).Before(r.AccountId,r.Command,r.Request);
+            var progress=GuildService.ResearchProgress(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,warBound,research);
             var publication=GuildResearchPublication.Read(GuildFeatureActionResponse.Parser.ParseFrom(r.Response).Grant)!;
             if(r.GuildLevel!=progress.Rule.Level || r.GuildLevel<Math.Max(2u,MinimumLevels.Value[r.Chapter]) ||
                 !Killed(data,r.Expected.GuildId,r.BusinessDay,r.Chapter,r.Group,r.DungeonNextSequence,r.EconomyNextSequence,r.ResearchNextSequence) || publication.Entry.Guild.Level!=r.GuildLevel || publication.Entry.Guild.Experience!=progress.Experience || publication.Entry.Guild.MaximumExperience!=progress.Rule.MaximumExperience)
@@ -70,9 +75,11 @@ public sealed partial class GuildDungeonTreasureService
         }
         if(Hash(replay)!=Hash(state))throw new InvalidDataException("Treasure shared positions,inventory,personal claims and seed cannot be rebuilt from exact protected openings.");
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        ValidateState(data);if(data.GuildDungeonTreasure is null)return;FormationReceiptPolicy.RequireCurrent(data);
+        ValidateState(data);if(data.GuildDungeonTreasure is null)return;FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         foreach(var record in data.Operations.Values.Where(IsReceipt))
         {
             var r=record.GuildDungeonTreasureReceipt!;var input=r.BeforeGrant;var world=EnterWorldResponse.Parser.ParseFrom(input.World);

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -43,12 +44,42 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
     public const string FormationContextVersion = "formation-heart-context-v1";
     public static bool IsReceiptFormat(string? format) => format is HiddenWeaponSourceCatalog.Version or HeartContextReceiptFormat or CoreContextReceiptFormat;
     private readonly HiddenWeaponSourceCatalog catalog = new();
+    private const int LifecycleProofCapacity = 512;
+    private readonly object lifecycleProofGate = new();
+    private readonly Dictionary<(string Key,string ReceiptSha,string TicketSha), ulong[]> lifecycleProofs = new();
+    private readonly Dictionary<ulong, LifecycleAggregate> lifecycleAggregates = new();
+    private readonly ConditionalWeakTable<SaveData, CommittedLifecycleHistory> committedLifecycle = new();
+    private sealed record LifecycleAggregate(FormationReceiptAuthority Authority, string TicketSha, LegacyFormationReceipt[] Receipts, ulong[] Removals);
+
+    // Used only after authenticating the store's exact committed root, under its gate. Drafts prove their own history.
+    private sealed class CommittedLifecycleHistory(SaveData data)
+    {
+        internal readonly IReadOnlyDictionary<string, IReadOnlyList<string>> KeysByOwner =
+            ActivityReceiptReadIndex.PublishedHiddenLifecycleKeys(data);
+        private readonly Dictionary<string, LegacyFormationReceipt> signedRecovery = data.FormationReceiptAudit!.LegacyReceipts
+            .Concat(data.FormationReceiptAudit.CurrentReceipts).Where(row => row.Command == 80)
+            .ToDictionary(row => row.OperationKey, StringComparer.Ordinal);
+        internal readonly Dictionary<ulong,ulong[]> RemovalsByOwner = new();
+
+        internal LegacyFormationReceipt[]? Authenticate(string[] keys, ulong owner)
+        {
+            var receipts = new LegacyFormationReceipt[keys.Length];
+            for (var i = 0; i < keys.Length; i++)
+            {
+                if (!signedRecovery.TryGetValue(keys[i], out var receipt) || receipt.AccountId != owner) return null;
+                receipts[i] = receipt;
+            }
+            return receipts;
+        }
+    }
     private sealed record LifecyclePreview(string Version, string SourceSha256, ulong AccountId, HiddenWeaponLifecycleKind Kind,
         ulong[] InstanceIds, long ExpiresAtMs, string StateSha256, HiddenWeaponPaidResource[] Refunds, HiddenWeaponPaidResource[] Costs);
 
     public GetHiddenWeaponMasteryResponse GetMastery(ulong accountId)
     {
-        var data = store.Read(); var (account, world, _, _, _) = heroes.ReadRole(data, accountId); ValidateState(account, world, catalog);
+        var (data, equipmentKeys) = store.ReadBattleHistory(accountId);
+        var (account, world, _, _, _) = heroes.ReadRole(data, accountId, committedEquipmentKeys: equipmentKeys);
+        ValidateState(account, world, catalog);
         if (world.Profile.Baseline.Role.Level < catalog.Source.FeatureGates.FeatureLevel) throw Reject(ResultCode.HiddenWeaponFeatureLocked, "暗器在玩家20级开放。");
         var guards = Loadouts(world).Where(row => row.Mode == HiddenWeaponLoadoutMode.Guard).OrderBy(row => row.Position).ToArray();
         var result = new GetHiddenWeaponMasteryResponse { GuardCount = checked((uint)guards.Length) };
@@ -129,7 +160,8 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
             request.Kind == HiddenWeaponLifecycleKind.Rebirth && request.HiddenWeaponInstanceIds.Count != 1 ||
             request.HiddenWeaponInstanceIds.Distinct().Count() != request.HiddenWeaponInstanceIds.Count)
             throw Reject(ResultCode.BadPayload, "分解须选1～5件不重复暗器，重生须选1件。");
-        var data = store.Read(); var (account, world, _, _, _) = heroes.ReadRole(data, accountId);
+        var (data, equipmentKeys) = store.ReadBattleHistory(accountId);
+        var (account, world, _, _, _) = heroes.ReadRole(data, accountId, committedEquipmentKeys: equipmentKeys);
         if (world.Profile.Baseline.Role.Level < catalog.Source.FeatureGates.FeatureLevel) throw Reject(ResultCode.UnsupportedCommand, "暗器在玩家20级开放。");
         ValidateState(account, world, catalog);
         var ids = request.HiddenWeaponInstanceIds.Order().ToArray();
@@ -157,37 +189,26 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
     {
         var key = $"{accountId}/{command}/{Convert.ToHexString(id.Span)}";
         var hash = Hash(request.ToByteArray());
-        return store.Commit(data =>
+        return store.ResolveHiddenWeaponMutation<T>(accountId,
+            (data, equipmentKeys) => Replay(data, equipmentKeys, committedRoot: true), (data, equipmentKeys) =>
         {
+            if (Replay(data, equipmentKeys, committedRoot: false) is { } replay) return (replay, null);
             FormationReceiptPolicy.RequireCurrent(data);
-            if (data.Operations.TryGetValue(key, out var committed) && committed.RequestSha256 != hash)
-                throw Reject(ResultCode.RequestConflict, "暗器操作ID已用于不同参数。");
-            var (account, world, _, partners, _) = heroes.ReadRole(data, accountId);
+            var (account, world, _, partners, _) = heroes.ReadRole(data, accountId, committedEquipmentKeys: equipmentKeys);
             ValidateState(account, world, catalog);
-            if (committed is not null)
-            {
-                var saved = ValidateCommitted(data,committed, id, command, accountId, data.TicketSigningKey); ValidateSourceReceipt(saved);
-                var replay = new MessageParser<T>(() => new T()).ParseFrom(saved.Response);
-                var replayMutation = Mutation(replay); Reconcile(replayMutation, world);
-                replayMutation.RemovedHiddenWeaponInstanceIds.Clear();
-                replayMutation.RemovedHiddenWeaponInstanceIds.Add(data.Operations.Where(pair => pair.Key.StartsWith($"{accountId}/80/", StringComparison.Ordinal))
-                    .SelectMany(pair =>
-                    {
-                        var parts = pair.Key.Split('/');
-                        var receipt = ValidateCommitted(data,pair.Value, ByteString.CopyFrom(Convert.FromHexString(parts[2])), 80, accountId, data.TicketSigningKey);
-                        ValidateSourceReceipt(receipt);
-                        return ConfirmHiddenWeaponLifecycleResponse.Parser.ParseFrom(receipt.Response).Mutation.RemovedHiddenWeaponInstanceIds;
-                    }).Where(removedId => !replayMutation.HiddenWeaponUpserts.Any(row => row.HiddenWeaponInstanceId == removedId)).Distinct().Order());
-                replayMutation.Replayed = true; return replay;
-            }
             if (world.Profile.Baseline.Role.Level < catalog.Source.FeatureGates.FeatureLevel)
                 throw Reject(ResultCode.UnsupportedCommand, "暗器在玩家20级开放。");
             var at = clock.GetUtcNow();
             var heartBefore = account.HeartMethods is null ? null : JsonSerializer.Deserialize<HeartMethodProgress>(JsonSerializer.SerializeToUtf8Bytes(account.HeartMethods))!;
+            var coreBefore = SoulCoreService.CombatContext(account.SoulCore);
+            var titleBefore = TitleEffects.Capture(account,world,at);
             NightMarketBuffEffects.Evaluate(world, at);
-            var context = HeartMethodService.Context(heartBefore,at,SoulCoreService.CombatContext(account.SoulCore),TitleEffects.Capture(account,world,at));
+            var context = HeartMethodService.Context(heartBefore,at,coreBefore,titleBefore);
             growth.ApplyFormation(world, partners, context);
-            var before = world.ToByteArray(); var beforePartners = partners.ToByteArray();
+            // Formation rebuild changes the power projection, not the already checked weapon inventory and paid ledger.
+            ValidatePowerProjection(world,Items(world),Loadouts(world));
+            var sourceWorld = world.Clone(); var sourcePartners = partners.Clone();
+            var before = sourceWorld.ToByteArray(); var beforePartners = sourcePartners.ToByteArray();
             var beforeState = Copy(account.HiddenWeaponState);
             var state = account.HiddenWeaponState ??= new HiddenWeaponAccountState();
             if (command == 80)
@@ -199,10 +220,10 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
             }
             var day = BusinessDay(at);
             var response = (T)Apply(command, request, id, world, partners, state, day, context);
-            account.World = world.ToByteArray();
+            var exactWorld = account.World = world.ToByteArray();
             var receipt = new HiddenWeaponReceipt(HiddenWeaponSourceCatalog.Version, HiddenWeaponSourceCatalog.SourceSha256,
                 accountId, command, request.ToByteArray(), response.ToByteArray(), before, beforePartners, beforeState, Copy(state)!, day,
-                HiddenWeaponBattleCatalog.SourceSha256, HiddenWeaponBattleCatalog.PolicySha256, account.SoulCore is null?FormationContextVersion:SoulCoreService.FormationContextVersion, heartBefore, at.ToUnixTimeSeconds(),SoulCoreService.CombatContext(account.SoulCore),TitleEffects.Capture(account,world,at));
+                HiddenWeaponBattleCatalog.SourceSha256, HiddenWeaponBattleCatalog.PolicySha256, account.SoulCore is null?FormationContextVersion:SoulCoreService.FormationContextVersion, heartBefore, at.ToUnixTimeSeconds(),coreBefore,titleBefore);
             data.Operations.Add(key, new OperationRecord
             {
                 ReceiptFormat = account.SoulCore is null?HeartContextReceiptFormat:CoreContextReceiptFormat, HiddenWeaponRuleVersion = HiddenWeaponSourceCatalog.Version,
@@ -210,14 +231,108 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
                 HiddenWeaponBattleSourceSha256 = HiddenWeaponBattleCatalog.SourceSha256, HiddenWeaponPolicySha256 = HiddenWeaponBattleCatalog.PolicySha256, RequestSha256 = hash,
                 Response=JsonSerializer.SerializeToUtf8Bytes(receipt),TitleContext=receipt.TitleBefore,CommittedAtMs = at.ToUnixTimeMilliseconds()
             });
-            FormationReceiptPolicy.AddCurrent(data,key,data.Operations[key]);
-            ValidateSourceReceipt(receipt);
-            return response;
+            var committed = data.Operations[key];
+            FormationReceiptPolicy.AddCurrent(data,key,committed);
+            Action? rememberRemoval = command == 80
+                ? () => RememberRemoval(key, committed, Hash(data.TicketSigningKey), Mutation(response).RemovedHiddenWeaponInstanceIds.ToArray())
+                : null;
+            return (response, new HiddenWeaponProof(
+                () => ValidateSourceApplication(receipt, sourceWorld, sourcePartners, SourceContext(receipt), exactWorld),
+                rememberRemoval));
         });
+
+        T? Replay(SaveData data, IReadOnlyList<string> equipmentKeys, bool committedRoot)
+        {
+            if (!data.Operations.TryGetValue(key, out var committed)) return null;
+            FormationReceiptPolicy.RequireCurrent(data);
+            if (committed.RequestSha256 != hash)
+                throw Reject(ResultCode.RequestConflict, "暗器操作ID已用于不同参数。");
+            var (account, world, _, _, _) = heroes.ReadRole(data, accountId,
+                committedEquipmentKeys: equipmentKeys);
+            ValidateState(account, world, catalog);
+            var saved = ReadCommittedAfterRegistry(data, committed, id, command, accountId, data.TicketSigningKey);
+            ValidateSourceReceipt(saved);
+            var replay = new MessageParser<T>(() => new T()).ParseFrom(saved.Response);
+            var replayMutation = Mutation(replay);
+            var currentRemoval = command == 80 ? replayMutation.RemovedHiddenWeaponInstanceIds.ToArray() : [];
+            Reconcile(replayMutation, world);
+            var removals = LifecycleRemovals(data, accountId, key, currentRemoval, committedRoot);
+            var currentlyOwned = replayMutation.HiddenWeaponUpserts.Select(row => row.HiddenWeaponInstanceId).ToHashSet();
+            replayMutation.RemovedHiddenWeaponInstanceIds.Clear();
+            replayMutation.RemovedHiddenWeaponInstanceIds.Add(removals.Where(removedId => !currentlyOwned.Contains(removedId)));
+            replayMutation.Replayed = true;
+            return replay;
+        }
+    }
+
+    private ulong[] LifecycleRemovals(SaveData data, ulong account, string currentKey, ulong[] currentRemoval, bool committedRoot)
+    {
+        var owner = account.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var prefix = $"{owner}/80/";
+        var index = committedRoot ? committedLifecycle.GetValue(data, root => new(root)) : null;
+        if (index is not null && index.RemovalsByOwner.TryGetValue(account, out var existing)) return existing;
+
+        var keys = (index is null
+            ? data.Operations.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal))
+            : index.KeysByOwner.GetValueOrDefault(owner) ?? []).ToArray();
+        if (keys.Length == 0)
+        {
+            if (index is not null) lifecycleAggregates.Remove(account);
+            return [];
+        }
+        var ticketHash = Hash(data.TicketSigningKey);
+        var receipts = index?.Authenticate(keys, account);
+        var authority = receipts is { Length: > 0 } ? data.FormationReceiptAuthority : null;
+        ulong[] provedRemovals = [];
+        var provedCount = 0;
+        if (receipts is not null && authority is not null && lifecycleAggregates.TryGetValue(account, out var previous) &&
+            ReferenceEquals(previous.Authority, authority) && previous.TicketSha == ticketHash && receipts.AsSpan().StartsWith(previous.Receipts))
+        {
+            if (receipts.Length == previous.Receipts.Length)
+            {
+                index!.RemovalsByOwner.Add(account, previous.Removals);
+                return previous.Removals;
+            }
+            provedCount = previous.Receipts.Length;
+            provedRemovals = previous.Removals;
+        }
+        var removals = provedRemovals.Concat(keys.Skip(provedCount).SelectMany((key, offset) => key == currentKey ? currentRemoval :
+                VerifiedRemoval(data, key, data.Operations[key], account, ticketHash, receipts?[provedCount + offset].RecordSha256)))
+            .Distinct().Order().ToArray();
+        index?.RemovalsByOwner.Add(account, removals);
+        if (authority is not null)
+            lifecycleAggregates[account] = new(authority, ticketHash, receipts!, removals);
+        else if (index is not null)
+            lifecycleAggregates.Remove(account);
+        return removals;
+    }
+
+    private ulong[] VerifiedRemoval(SaveData data, string key, OperationRecord operation, ulong owner, string ticketHash, string? authenticatedHash)
+    {
+        // Formation already hashed this signed record; unproved entries still go through the original exact hash/receipt path.
+        var identity = (key, authenticatedHash ?? FormationReceiptPolicy.RecordHash(operation), ticketHash);
+        lock (lifecycleProofGate)
+            if (lifecycleProofs.TryGetValue(identity, out var known)) return known;
+        var parts = key.Split('/');
+        var receipt = ReadCommittedAfterRegistry(data, operation, ByteString.CopyFrom(Convert.FromHexString(parts[2])), 80, owner, data.TicketSigningKey);
+        ValidateSourceReceipt(receipt);
+        var removed = ConfirmHiddenWeaponLifecycleResponse.Parser.ParseFrom(receipt.Response).Mutation.RemovedHiddenWeaponInstanceIds.ToArray();
+        RememberRemoval(identity, removed);
+        return removed;
+    }
+
+    private void RememberRemoval(string key, OperationRecord operation, string ticketHash, ulong[] removed) =>
+        RememberRemoval((key, FormationReceiptPolicy.RecordHash(operation), ticketHash), removed);
+
+    private void RememberRemoval((string Key,string ReceiptSha,string TicketSha) identity, ulong[] removed)
+    {
+        lock (lifecycleProofGate)
+            if (lifecycleProofs.Count < LifecycleProofCapacity) lifecycleProofs.TryAdd(identity, removed);
     }
 
     private IMessage Apply(ushort command, IMessage request, ByteString id, EnterWorldResponse world,
-        GetPartnerDevelopmentStateResponse partners, HiddenWeaponAccountState state, uint day, HeartMethodContext? heartMethods)
+        GetPartnerDevelopmentStateResponse partners, HiddenWeaponAccountState state, uint day, HeartMethodContext? heartMethods,
+        ReadOnlySpan<byte> exactValidatedWorld = default)
     {
         var mutation = new HiddenWeaponMutation();
         IMessage response;
@@ -260,8 +375,11 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
                     if (row.MasteryBreakthrough ? roleLevel < row.MasteryLevel * 5 : beforeLevel - beforeLevel / 11 >= roleLevel / 5 * 10 + 10)
                         throw Reject(ResultCode.HiddenWeaponFeatureLocked, "完整强化批次中的原始角色等级门槛未达到。");
                 }
-                Spend(world, mutation, rows.SelectMany(row => Costs(row.Costs, strengthened.HiddenWeaponDefinitionId)));
-                foreach (var row in rows) state.Investments[strengthened.HiddenWeaponInstanceId].Steps.Add(new("level", row.Level - 1, row.Level, Convert.ToHexString(id.Span), Costs(row.Costs, strengthened.HiddenWeaponDefinitionId)));
+                var stepCosts = rows.Select(row => Costs(row.Costs, strengthened.HiddenWeaponDefinitionId)).ToArray();
+                Spend(world, mutation, stepCosts.SelectMany(step => step));
+                var steps = state.Investments[strengthened.HiddenWeaponInstanceId].Steps;
+                var operationHex = Convert.ToHexString(id.Span);
+                for (var i = 0; i < rows.Length; i++) steps.Add(new("level", rows[i].Level - 1, rows[i].Level, operationHex, stepCosts[i]));
                 strengthened.Level = checked(strengthened.Level + strengthen.DesiredTotal); mutation.HiddenWeaponUpserts.Add(strengthened);
                 response = new StrengthenHiddenWeaponResponse { Mutation = mutation, ActionId = strengthen.ActionId, ProcessedTotal = strengthen.DesiredTotal,
                     AppliedTotal = strengthen.DesiredTotal, LevelGain = strengthen.DesiredTotal, BreakthroughCount = checked((uint)rows.Count(row => row.MasteryBreakthrough)),
@@ -318,7 +436,10 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
         }
         foreach (var item in mutation.HiddenWeaponUpserts) { catalog.Apply(item); state.Investments[item.HiddenWeaponInstanceId].CurrentSha256 = Hash(item.ToByteArray()); }
         growth.ApplyFormation(world, partners, heartMethods); Reconcile(mutation, world);
-        ValidateState(state, world, catalog); return response;
+        if (exactValidatedWorld.IsEmpty) ValidateState(state, world, catalog);
+        else if (!world.ToByteArray().AsSpan().SequenceEqual(exactValidatedWorld))
+            throw new InvalidDataException("Hidden-weapon independent source application differs from the exact validated full world.");
+        return response;
     }
 
     private HiddenWeaponPaidResource[] Costs(IEnumerable<HiddenWeaponResourceCost> costs, uint id) => costs.Select(cost => new HiddenWeaponPaidResource(
@@ -404,16 +525,20 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
     internal static IEnumerable<HiddenWeaponLoadout> Loadouts(EnterWorldResponse world) => world.HiddenWeapons.SelectMany(block => block.Loadouts);
     private static HiddenWeaponInstance RequireItem(EnterWorldResponse world, ulong id) => Items(world).SingleOrDefault(row => row.HiddenWeaponInstanceId == id) ?? throw Reject(ResultCode.ItemNotFound, "暗器实例不属于当前角色。");
     public static void ValidateState(AccountRecord account, EnterWorldResponse world, HiddenWeaponSourceCatalog catalog) => ValidateState(account.HiddenWeaponState, world, catalog);
-    private static void ValidateState(HiddenWeaponAccountState? state, EnterWorldResponse world, HiddenWeaponSourceCatalog catalog)
+    private static void ValidatePowerProjection(EnterWorldResponse world,IEnumerable<HiddenWeaponInstance> items,IEnumerable<HiddenWeaponLoadout> loadouts)
     {
-        if (world.HiddenWeapons.Count != 1 || world.HiddenWeapons[0].BaselineChunk.ChunkCount != 1 || world.HiddenWeapons[0].BaselineChunk.ChunkIndex != 0)
-            throw new InvalidDataException("Local hidden-weapon domain must retain its complete canonical single baseline.");
-        var items = Items(world).ToArray(); var loadouts = Loadouts(world).ToArray();
         var battle = loadouts.SingleOrDefault(row => row.Mode == HiddenWeaponLoadoutMode.Battle);
         var powerWeapon = FormationHiddenWeaponPower.Read(world.Formation.Baseline);
         if (battle is null ? powerWeapon is not null : powerWeapon is null ||
             !items.Any(item => item.HiddenWeaponInstanceId == battle.HiddenWeaponInstanceId && item.Equals(powerWeapon)))
             throw new InvalidDataException("Formation hidden-weapon power contribution differs from the actual battle loadout.");
+    }
+    private static void ValidateState(HiddenWeaponAccountState? state, EnterWorldResponse world, HiddenWeaponSourceCatalog catalog)
+    {
+        if (world.HiddenWeapons.Count != 1 || world.HiddenWeapons[0].BaselineChunk.ChunkCount != 1 || world.HiddenWeapons[0].BaselineChunk.ChunkIndex != 0)
+            throw new InvalidDataException("Local hidden-weapon domain must retain its complete canonical single baseline.");
+        var items = Items(world).ToArray(); var loadouts = Loadouts(world).ToArray();
+        ValidatePowerProjection(world,items,loadouts);
         if (state is null)
         {
             if (items.Length != 0 || loadouts.Length != 0 || world.HiddenWeapons.Any(block => block.DiscoveredDefinitionIds.Count != 0 || block.AncientShopPurchases.Count != 0))
@@ -454,14 +579,20 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
             throw new InvalidDataException("Hidden-weapon permanent discovery state has missing or invalid source identities.");
     }
 
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.Validate(data);
+        FormationReceiptPolicy.Validate(data, startupAudit);
         ValidateHistory(data);
         foreach (var account in data.Accounts.Where(row => row.World is not null)) ValidateState(account, EnterWorldResponse.Parser.ParseFrom(account.World), catalog);
         foreach (var (key, record) in data.Operations.Where(pair => IsReceiptFormat(pair.Value.ReceiptFormat)))
         {
-            var parts = key.Split('/'); ValidateSourceReceipt(ValidateCommitted(data,record, ByteString.CopyFrom(Convert.FromHexString(parts[2])), ushort.Parse(parts[1]), ulong.Parse(parts[0]), data.TicketSigningKey));
+            var parts = key.Split('/');
+            var receipt = ValidateCommitted(data,record,ByteString.CopyFrom(Convert.FromHexString(parts[2])),ushort.Parse(parts[1]),ulong.Parse(parts[0]),data.TicketSigningKey,startupAudit);
+            ValidateSourceReceipt(receipt);
+            if (receipt.Command == 80)
+                RememberRemoval(key, record, Hash(data.TicketSigningKey), ConfirmHiddenWeaponLifecycleResponse.Parser.ParseFrom(receipt.Response).Mutation.RemovedHiddenWeaponInstanceIds.ToArray());
         }
     }
     public static void ValidateHistory(SaveData data)
@@ -628,23 +759,46 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
             observed.Any(node => !produced.Contains(node)))
             throw new InvalidDataException("Hidden-weapon paid state is lost or has no actual acquisition/cultivation predecessor.");
     }
+    private static HeartMethodContext? SourceContext(HiddenWeaponReceipt receipt) => receipt.FormationContextVersion is null ? null :
+        HeartMethodService.Context(receipt.HeartMethodBefore,DateTimeOffset.FromUnixTimeSeconds(receipt.HeartMethodAtSeconds!.Value),receipt.SoulCoreBefore,receipt.TitleBefore);
+
     private void ValidateSourceReceipt(HiddenWeaponReceipt receipt)
     {
-        var world = EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore); var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(receipt.PartnersBefore);
-        ValidateState(receipt.StateBefore, world, catalog);
-        var context = receipt.FormationContextVersion is null ? null : HeartMethodService.Context(receipt.HeartMethodBefore, DateTimeOffset.FromUnixTimeSeconds(receipt.HeartMethodAtSeconds!.Value),receipt.SoulCoreBefore,receipt.TitleBefore);
-        growth.ApplyFormation(world, partners, context);
-        if (!world.ToByteArray().SequenceEqual(receipt.WorldBefore) || world.Profile.Baseline.Role.Level < catalog.Source.FeatureGates.FeatureLevel)
+        var world = EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);
+        var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(receipt.PartnersBefore);
+        ValidateState(receipt.StateBefore,world,catalog);
+        var context = SourceContext(receipt);
+        growth.ApplyFormation(world,partners,context);
+        if (!world.ToByteArray().AsSpan().SequenceEqual(receipt.WorldBefore))
+            throw new InvalidDataException("Hidden-weapon frozen predecessor lacks source-derived complete formation.");
+        ValidateSourceApplication(receipt,world,partners,context);
+    }
+
+    private void ValidateSourceApplication(HiddenWeaponReceipt receipt,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,HeartMethodContext? context,
+        ReadOnlySpan<byte> exactValidatedWorld = default)
+    {
+        // Live writes freeze this exact detached predecessor; cold replays derive and compare it above.
+        if (world.Profile.Baseline.Role.Level < catalog.Source.FeatureGates.FeatureLevel)
             throw new InvalidDataException("Hidden-weapon frozen predecessor lacks source-derived complete formation or feature eligibility.");
         var state = Copy(receipt.StateBefore) ?? new HiddenWeaponAccountState();
         var request = ParseRequest(receipt.Command, receipt.Request); var id = OperationId(request);
-        var response = Apply(receipt.Command, request, id, world, partners, state, receipt.BusinessDay, context);
+        var response = Apply(receipt.Command, request, id, world, partners, state, receipt.BusinessDay, context, exactValidatedWorld);
         if (!response.ToByteArray().SequenceEqual(receipt.Response) || !JsonSerializer.SerializeToUtf8Bytes(state).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(receipt.StateAfter)))
             throw new InvalidDataException("Hidden-weapon frozen receipt differs from complete exact source execution.");
     }
-    public static HiddenWeaponReceipt ValidateCommitted(SaveData data,OperationRecord record, ByteString id, ushort command, ulong owner, byte[]? signingKey = null)
+    public static HiddenWeaponReceipt ValidateCommitted(SaveData data,OperationRecord record, ByteString id, ushort command, ulong owner, byte[]? signingKey = null) =>
+        ValidateCommitted(data, record, id, command, owner, signingKey, null);
+
+    internal static HiddenWeaponReceipt ValidateCommitted(SaveData data, OperationRecord record, ByteString id,
+        ushort command, ulong owner, byte[]? signingKey, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
+        return ReadCommittedAfterRegistry(data,record,id,command,owner,signingKey);
+    }
+
+    private static HiddenWeaponReceipt ReadCommittedAfterRegistry(SaveData data,OperationRecord record,ByteString id,
+        ushort command,ulong owner,byte[]? signingKey)
+    {
         if(record.ReceiptFormat==HiddenWeaponSourceCatalog.Version)
             FormationReceiptPolicy.RequireLegacy(data,$"{owner}/{command}/{Convert.ToHexString(id.Span)}",record);
         var receipt = JsonSerializer.Deserialize<HiddenWeaponReceipt>(record.Response) ?? throw new InvalidDataException("Hidden-weapon receipt is null.");

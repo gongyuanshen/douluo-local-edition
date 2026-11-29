@@ -11,13 +11,14 @@ public sealed partial class ArenaService
     {
         if (data.GodKing is not { } state) return false;
         var at = now.ToUnixTimeMilliseconds();
-        return at < state.ObservedAtMs || state.Seasons.Values.Any(x => !x.Settled && (x.SettlesAtMs <= at || x.NextDailyAtMs <= at && x.NextDailyAtMs <= x.SettlesAtMs));
+        DurableClockBehindException.ThrowIfBehind("GodKing", at, state.ObservedAtMs);
+        return state.Seasons.Values.Any(x => !x.Settled && (x.SettlesAtMs <= at || x.NextDailyAtMs <= at && x.NextDailyAtMs <= x.SettlesAtMs));
     }
     public void SettleGodKingDue(SaveData data, DateTimeOffset now)
     {
         if (data.GodKing is not { } state) return;
         var at = now.ToUnixTimeMilliseconds();
-        if (at < state.ObservedAtMs) throw new InvalidDataException("GodKing clock moved behind a committed observation.");
+        DurableClockBehindException.ThrowIfBehind("GodKing", at, state.ObservedAtMs);
         foreach (var season in state.Seasons.Values.Where(x => !x.Settled).OrderBy(x => x.OpensAtMs).ToArray())
         {
             var owner = season.Participants.Keys.Min();
@@ -64,15 +65,28 @@ public sealed partial class ArenaService
         if (owner == 0 || rank == 0 || rewards.Length == 0) throw new InvalidDataException("GodKing settlement cannot fabricate a recipient or reward band.");
         return mail;
     }
-    public GodKingChangedPush? GodKingChange(ulong accountId) => _store.ReadActivityProjection(data =>
-    {
-        if (data.GodKing is not { } state) return null;
-        var now = _clock.GetUtcNow(); var participant = CurrentGodSeason(state, now)?.Participants.GetValueOrDefault(accountId);
-        if (participant is null || participant.Matches == 0) return null;
-        var quota = participant.Quotas.GetValueOrDefault(GodDay(now));
-        var pending = state.Seasons.Values.SelectMany(x => x.DailyAwards).Where(x => x.AccountId == accountId && !x.Claimed).OrderBy(x => x.CutoffMs).FirstOrDefault();
-        return new GodKingChangedPush { GradeId = GodKingRules.Grade(participant.Points).GradeId, Points = participant.Points,
-            MatchCount = checked(GodKingRules.DailyFreeMatches - (quota?.FreeUsed ?? 0) + (quota?.Bought ?? 0) - (quota?.BoughtUsed ?? 0)),
-            DailyRewardState = pending is not null ? 1u : state.Seasons.Values.SelectMany(x => x.DailyAwards).Any(x => x.AccountId == accountId && x.Claimed && GodDay(DateTimeOffset.FromUnixTimeMilliseconds(x.CutoffMs)) == GodDay(now)) ? 2u : 0u };
-    });
+    internal sealed record GodKingPollPoint(object StoreVersion, ulong AccountId, string BusinessDay);
+
+    public GodKingChangedPush? GodKingChange(ulong accountId) => PollGodKingChange(accountId, null).Push;
+
+    internal (GodKingChangedPush? Push, GodKingPollPoint? Point) PollGodKingChange(ulong accountId, GodKingPollPoint? prior) =>
+        _store.ReadActivityProjectionWithVersion<(GodKingChangedPush?, GodKingPollPoint?)>((data, version) =>
+        {
+            if (data.GodKing is not { } state) return (null, null);
+            var now = _clock.GetUtcNow();
+            var day = GodDay(now);
+            if (prior is not null && ReferenceEquals(prior.StoreVersion, version) && prior.AccountId == accountId && prior.BusinessDay == day)
+                return (null, prior);
+            var point = new GodKingPollPoint(version, accountId, day);
+            var participant = CurrentGodSeason(state, now)?.Participants.GetValueOrDefault(accountId);
+            if (participant is null || participant.Matches == 0) return (null, point);
+            var quota = participant.Quotas.GetValueOrDefault(day);
+            var awards = state.Seasons.Values.SelectMany(season => season.DailyAwards).Where(award => award.AccountId == accountId);
+            var reward = awards.Any(award => !award.Claimed) ? 1u :
+                awards.Any(award => GodDay(DateTimeOffset.FromUnixTimeMilliseconds(award.CutoffMs)) == day) ? 2u : 0u;
+            var push = new GodKingChangedPush { GradeId = GodKingRules.Grade(participant.Points).GradeId, Points = participant.Points,
+                MatchCount = checked(GodKingRules.DailyFreeMatches - (quota?.FreeUsed ?? 0) + (quota?.Bought ?? 0) - (quota?.BoughtUsed ?? 0)),
+                DailyRewardState = reward };
+            return (push, point);
+        });
 }

@@ -128,6 +128,7 @@ public static class FestivalActivityMigration
             if (FestivalActivityService.HasSoulBoneRobDrop(record) && record.CommittedAtMs < activation.AtMs)
                 throw new InvalidDataException($"SoulBoneRob receipt {entry.OperationKey} carries F06 drops before F06 activation.");
         }
+        ActivityReceiptReadIndex.RecordFestival(data, cumulative);
     }
 
     private sealed class FixedMigrationClock(DateTimeOffset now) : TimeProvider

@@ -58,7 +58,7 @@ public sealed partial class DressService(LocalStore store, TimeProvider clock, H
             var record = new OperationRecord { ReceiptFormat = receiptAfter.Version, RequestSha256 = Hash(request.ToByteArray()), Response = JsonSerializer.SerializeToUtf8Bytes(receiptAfter), CommittedAtMs = at.ToUnixTimeMilliseconds() };
             data.Operations.Add(key, record);
             ValidateCommitted(data, record, request.OperationId, accountId, Command);
-            FormationReceiptPolicy.AddCurrent(data, key, record);
+            store.RegisterFinalReceipt(data, key, record);
             return response;
         });
         return TimedDressProtocol.ReadRequest(request.ToByteArray()).SourceCommodityId is not null || store.Read().Accounts.Single(x => x.AccountId == accountId).DressState?.Timed is not null ? PublishTimed(accountId, result, request.DressId) : result;

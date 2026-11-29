@@ -65,14 +65,19 @@ public sealed partial class GuildDungeonResetService
         if(dungeon.Any(row=>row.Sequence<state.DungeonSequenceFloor && row.AtMs>state.ActivatedAtMs) || dungeon.Any(row=>row.Sequence>=state.DungeonSequenceFloor && row.AtMs<state.ActivatedAtMs))throw new InvalidDataException("Reset activation floor crosses historical dungeon time.");
         var replay=NewState(state.ActivatedAtMs,state.ActivationBeforeSha256,state.DungeonSequenceFloor);replay.ActivationSignature=state.ActivationSignature;
         var oldGuild=1UL;var oldEconomy=1UL;var oldResearch=1UL;var oldDungeon=state.DungeonSequenceFloor;
+        GuildWarIncome.History? warPrefixes=null;
+        GuildService.ResearchHistory? research=null;
         foreach(var (key,operation) in records.OrderBy(pair=>pair.Value.GuildDungeonResetReceipt?.Sequence))
         {
             ValidateCommitted(data,key,operation);var r=operation.GuildDungeonResetReceipt!;
             if(r.Sequence!=replay.NextSequence || r.AtMs<replay.ObservedAtMs || r.BeforeStateSha256!=Hash(replay) || r.GuildNextSequence<oldGuild || r.EconomyNextSequence<oldEconomy || r.ResearchNextSequence<oldResearch || r.DungeonNextSequence<oldDungeon)
                 throw new InvalidDataException("Reset journal order, clock, prefix or before-state chain is discontinuous.");
             PrefixClock(data,r);oldGuild=r.GuildNextSequence;oldEconomy=r.EconomyNextSequence;oldResearch=r.ResearchNextSequence;oldDungeon=r.DungeonNextSequence;
-            var spent=data.Operations.Values.Select(row=>row.GuildResearchReceipt).OfType<GuildResearchReceipt>().Where(row=>row.Expected.GuildId==r.Expected.GuildId && row.Sequence<r.ResearchNextSequence).Aggregate(0UL,(sum,row)=>checked(sum+row.FundsBefore-row.FundsAfter));
-            var progress=GuildService.ResearchProgressAt(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,GuildWarIncome.Before(data,r.AccountId,r.Command,r.Request));
+            research??=new(data);
+            var spent=research.Debits[r.Expected.GuildId].Where(receipt=>receipt.Sequence<r.ResearchNextSequence)
+                .Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.FundsBefore-receipt.FundsAfter));
+            var warBound=(warPrefixes??=new(data)).Before(r.AccountId,r.Command,r.Request);
+            var progress=GuildService.ResearchProgress(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,warBound,research);
             var publication=GuildResearchPublication.Read(GuildFeatureActionResponse.Parser.ParseFrom(r.Response).Grant)!;
             if(progress.Rule.Level!=r.GuildLevel || publication.Entry.Guild.Level!=r.GuildLevel || publication.Entry.Guild.Experience!=progress.Experience || publication.Entry.Guild.MaximumExperience!=progress.Rule.MaximumExperience ||
                 r.HighestChapter!=HighestAt(data,r.Expected.GuildId,r.EconomyNextSequence,r.ResearchNextSequence,r.DungeonNextSequence))throw new InvalidDataException("Reset historical guild qualification, H or publication differs from its exact three income prefixes.");
@@ -81,9 +86,11 @@ public sealed partial class GuildDungeonResetService
         }
         if(Hash(replay)!=Hash(state))throw new InvalidDataException("Reset state cannot be rebuilt from its exact protected journal.");
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        ValidateState(data);if(data.GuildDungeonReset is null)return;FormationReceiptPolicy.RequireCurrent(data);
+        ValidateState(data);if(data.GuildDungeonReset is null)return;FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         foreach(var r in Receipts(data))
         {
             if(r.ResetHighestChapter!=EligibleHighest(catalog.Value,r.HighestChapter,r.GuildLevel))throw new InvalidDataException("Reset R differs from the captured level-filtered source chapter.");

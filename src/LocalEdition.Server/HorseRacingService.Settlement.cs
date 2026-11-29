@@ -96,6 +96,13 @@ public sealed partial class HorseRacingService
         VerifyMail(award, accountId, mail);
     }
 
+    internal static Action<ulong, MailEntry> CreateMailVerifier(SaveData data) =>
+        MailService.IndexedVerifier<ulong, HorseRacingAward>(
+            () => data.HorseRacing?.Settlements.SelectMany(row => row.Awards).ToLookup(row => row.MailId),
+            (_, mail) => mail.MailId, mail => mail.Title == MailTitle || mail.Attachments.Any(row => row.RewardType == 86),
+            () => HorseRacingMigration.Validate(data),
+            (owner, mail, award) => VerifyMail(award ?? throw new InvalidDataException($"Horse racing mail {mail.MailId} has no real signed payout."), owner, mail));
+
     private static void VerifyMail(HorseRacingAward award, ulong accountId, MailEntry mail)
     {
         var source = mail.Clone();
@@ -176,12 +183,12 @@ public sealed partial class HorseRacingService
     private sealed record BetSource(ulong AccountId, string Key, long AtMs, HorseRacingBet Fact);
 }
 
-public sealed class HorseRacingWorker(WorldService worlds) : BackgroundService
+public sealed class HorseRacingWorker(WorldService worlds, ILogger<HorseRacingWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        worlds.HorseRacing.SettleNow();
+        ZoneSettlement.TickWorlds(logger, nameof(HorseRacingWorker), worlds, zone => zone.HorseRacing.SettleNow());
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
-        while (await timer.WaitForNextTickAsync(stoppingToken)) worlds.HorseRacing.SettleNow();
+        while (await timer.WaitForNextTickAsync(stoppingToken)) ZoneSettlement.TickWorlds(logger, nameof(HorseRacingWorker), worlds, zone => zone.HorseRacing.SettleNow());
     }
 }

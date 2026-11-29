@@ -18,46 +18,43 @@ public sealed partial class SoulToolService
         public int Current { get; set; }
         public string[] Inputs { get; set; }=[];
     }
-    public static void ValidateHistory(SaveData data)
+    public static void ValidateHistory(SaveData data) => ValidateHistory(data, null);
+
+    internal static void ValidateHistory(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         foreach(var account in data.Accounts)
         {
-            if(account.World is not null)ValidateHistory(data,account,EnterWorldResponse.Parser.ParseFrom(account.World));
+            if(account.World is not null)ValidateHistory(data, account, EnterWorldResponse.Parser.ParseFrom(account.World), null, startupAudit);
             else if(account.SoulToolInvestments is not null || account.NextSoulToolInstanceId is not null)
                 throw new InvalidDataException("Soul tool allocation or investment exists without an owned role.");
         }
     }
     public static void ValidateHistory(SaveData data,AccountRecord account,EnterWorldResponse world)=>ValidateHistory(data,account,world,null);
-    internal static void ValidateHistory(SaveData data,AccountRecord account,EnterWorldResponse world,SoulCoreBattleRoleInputs.HistorySelection? historyKeys)
+    internal static void ValidateHistory(SaveData data,AccountRecord account,EnterWorldResponse world,SoulCoreBattleRoleInputs.HistorySelection? historyKeys,
+        FormationReceiptPolicy.StartupAudit? startupAudit = null)
     {
         var receipts=SelectHistory(data,account.AccountId,historyKeys);
         // Empty legacy histories never required an activated receipt domain.
-        if(receipts.Length!=0)FormationReceiptPolicy.RequireCurrent(data);
+        if(receipts.Length!=0)FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         ValidateHistoryBody(data,account,world,receipts);
     }
-    // Only the existing LocalStore.Commit world projection calls this; its final full validation remains mandatory.
-    internal static void ValidateHistoryInTransaction(SaveData data,AccountRecord account,EnterWorldResponse world)
-        =>ValidateHistoryBody(data,account,world,SelectHistory(data,account.AccountId,null));
+
+    // Only store transactions use this; their final full ledger validation remains mandatory.
+    internal static void ValidateHistoryInTransaction(SaveData data, AccountRecord account, EnterWorldResponse world,
+        IEnumerable<string>? exactKeys = null)
+        => ValidateHistoryBody(data, account, world, HistoryReceipts(data, account.AccountId, exactKeys: exactKeys).ToArray());
     private static void ValidateHistoryBody(SaveData data,AccountRecord account,EnterWorldResponse world,HistoryReceipt[] receipts)
     {
         ValidateInvestments(account,world);
-        var states=new Dictionary<string,PaidState>(StringComparer.Ordinal);
-        string State(SoulToolInstance item,SoulToolInvestment investment)
-        {
-            var quality=Catalog.Definition(item.SoulToolDefinitionId).Quality;
-            var experience=investment.Materials.Aggregate(0uL,(sum,m)=>checked(sum+MaterialExperience(m)));
-            if(investment.DefinitionId!=item.SoulToolDefinitionId || experience!=checked(Catalog.CumulativeExperience(quality,item.StrengthenLevel)+item.StrengthenExperience) ||
-                !investment.ExtraDraws.Select(d=>d.Milestone).SequenceEqual(Enumerable.Range(1,(int)item.StrengthenLevel/5).Select(n=>(uint)n*5)) ||
-                investment.ExtraDraws.Any(d=>d.GroupIndex<0 || d.GroupIndex>=Catalog.ExtraPool(quality).Count) ||
-                !BuildExtra(quality,investment.ExtraDraws).Equals(item.ExtraAttributes??new SoulToolAttributes()))
-                throw new InvalidDataException("Soul tool paid-history state differs from its full source experience and draws.");
-            var key=Hash(item.ToByteArray().Concat(JsonSerializer.SerializeToUtf8Bytes(investment)).ToArray());
-            states.TryAdd(key,new PaidState(item.SoulToolInstanceId,investment.Materials.Count==0));
-            return key;
-        }
+        ValidateCurrentHistory(account, world, ReadPaidPrefix(data, account.AccountId, receipts));
+    }
+
+    private static Dictionary<string,PaidState> ReadPaidPrefix(SaveData data, ulong owner, HistoryReceipt[] receipts)
+    {
+        var states = new Dictionary<string,PaidState>(StringComparer.Ordinal);
         foreach(var (operation,id,command,receipt) in receipts)
         {
-            ValidateCommittedBody(data,operation,id,account.AccountId,command);
+            ValidateCommittedBody(data,operation,id,owner,command,receipt);
             if(command==82)continue;
             var before=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);
             var investments=JsonSerializer.Deserialize<Dictionary<ulong,SoulToolInvestment>>(receipt.InvestmentBefore)!;
@@ -66,32 +63,50 @@ public sealed partial class SoulToolService
                 var request=StrengthenSoulToolRequest.Parser.ParseFrom(receipt.Request);
                 var response=StrengthenSoulToolResponse.Parser.ParseFrom(receipt.Response);
                 var inputs=request.MaterialSoulToolInstanceIds.Prepend(request.SoulToolInstanceId)
-                    .Select(tool=>State(Owned(before,tool),investments[tool])).ToArray();
+                    .Select(tool=>State(states,Owned(before,tool),investments[tool])).ToArray();
                 foreach(var input in inputs)states[input].Consumed++;
                 var after=JsonSerializer.Deserialize<Dictionary<ulong,SoulToolInvestment>>(receipt.InvestmentAfter)!;
                 var target=response.Mutation.SoulToolUpserts.Single(tool=>tool.SoulToolInstanceId==request.SoulToolInstanceId);
-                var output=State(target,after[request.SoulToolInstanceId]);
+                var output=State(states,target,after[request.SoulToolInstanceId]);
                 states[output].Produced++;states[output].Inputs=inputs;
             }
             else
             {
                 var request=ConfirmSoulToolDecomposeRequest.Parser.ParseFrom(receipt.Request);
-                if(request.PreviewToken.Length<=32)throw new InvalidDataException("Committed soul tool preview has no signed payload.");
                 var payload=request.PreviewToken.Span[..^32];
                 if(!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(data.TicketSigningKey,payload),request.PreviewToken.Span[^32..]))
                     throw new InvalidDataException("Committed soul tool decomposition preview signature differs.");
                 var preview=JsonSerializer.Deserialize<SoulToolPreview>(payload)!;
                 RequireIds(preview.Ids);
-                if(preview.Ids.Length>5 || preview.AccountId!=account.AccountId || preview.Version!=Version ||
+                if(preview.Ids.Length>5 || preview.AccountId!=owner || preview.Version!=Version ||
                     preview.SourceSha256!=SoulToolSourceCatalog.SourceSha256 || preview.PolicySha256!=SoulToolSourceCatalog.PolicySha256 ||
                     operation.CommittedAtMs<0 || (ulong)operation.CommittedAtMs>=preview.ExpiresAtMs ||
                     !preview.Ids.Select(tool=>Hash(Unworn(before,tool).ToByteArray().Concat(JsonSerializer.SerializeToUtf8Bytes(investments[tool])).ToArray())).SequenceEqual(preview.Fingerprints))
                     throw new InvalidDataException("Committed soul tool preview identity, expiry or actual paid state differs.");
-                foreach(var tool in preview.Ids)states[State(Unworn(before,tool),investments[tool])].Consumed++;
+                foreach(var tool in preview.Ids)states[State(states,Unworn(before,tool),investments[tool])].Consumed++;
             }
         }
+        return states;
+    }
+
+    private static string State(Dictionary<string,PaidState> states,SoulToolInstance item,SoulToolInvestment investment)
+    {
+        var quality=Catalog.Definition(item.SoulToolDefinitionId).Quality;
+        var experience=investment.Materials.Aggregate(0uL,(sum,m)=>checked(sum+MaterialExperience(m)));
+        if(investment.DefinitionId!=item.SoulToolDefinitionId || experience!=checked(Catalog.CumulativeExperience(quality,item.StrengthenLevel)+item.StrengthenExperience) ||
+            !investment.ExtraDraws.Select(d=>d.Milestone).SequenceEqual(Enumerable.Range(1,(int)item.StrengthenLevel/5).Select(n=>(uint)n*5)) ||
+            investment.ExtraDraws.Any(d=>d.GroupIndex<0 || d.GroupIndex>=Catalog.ExtraPool(quality).Count) ||
+            !BuildExtra(quality,investment.ExtraDraws).Equals(item.ExtraAttributes??new SoulToolAttributes()))
+            throw new InvalidDataException("Soul tool paid-history state differs from its full source experience and draws.");
+        var key=Hash(item.ToByteArray().Concat(JsonSerializer.SerializeToUtf8Bytes(investment)).ToArray());
+        states.TryAdd(key,new PaidState(item.SoulToolInstanceId,investment.Materials.Count==0));
+        return key;
+    }
+
+    private static void ValidateCurrentHistory(AccountRecord account, EnterWorldResponse world, Dictionary<string,PaidState> states)
+    {
         foreach(var item in world.SoulTools.SelectMany(block=>block.BaselineChunk.SoulTools))
-            states[State(item,account.SoulToolInvestments![item.SoulToolInstanceId])].Current++;
+            states[State(states,item,account.SoulToolInvestments![item.SoulToolInstanceId])].Current++;
         if(states.Values.Any(s=>s.Produced>1 || s.Consumed+s.Current!=1 || s.Produced==0 && !s.Pristine) ||
             states.Values.Where(s=>s.Pristine).GroupBy(s=>s.InstanceId).Any(group=>group.Count()!=1))
             throw new InvalidDataException("Soul tool actual cultivation receipts and current investments contain a missing, duplicated or spent state.");
@@ -107,18 +122,84 @@ public sealed partial class SoulToolService
     }
     private readonly record struct HistoryReceipt(OperationRecord Operation,ByteString Id,ushort Command,SoulToolFrozenReceipt Receipt);
     private static HistoryReceipt[] SelectHistory(SaveData data,ulong accountId,SoulCoreBattleRoleInputs.HistorySelection? historyKeys)
-        =>HistoryReceipts(data,accountId).Where(row=>historyKeys is null||historyKeys.Contains(Key(accountId,row.Command,row.Id))).ToArray();
-    private static IEnumerable<HistoryReceipt> HistoryReceipts(SaveData data,ulong accountId)
+        =>HistoryReceipts(data,accountId,historyKeys).ToArray();
+    private static IEnumerable<string> HistoryKeys(SaveData data, ulong accountId)
     {
-        foreach(var (key,operation) in data.Operations)
+        var index = ActivityReceiptReadIndex.SoulToolKeys(data);
+        if (index is not null) return index.GetValueOrDefault(accountId) ?? [];
+        var prefix = FormattableString.Invariant($"{accountId}/");
+        return data.Operations.Where(pair => IsReceiptFormat(pair.Value.ReceiptFormat) && pair.Key.StartsWith(prefix, StringComparison.Ordinal)).Select(pair => pair.Key);
+    }
+    private static IEnumerable<HistoryReceipt> HistoryReceipts(SaveData data, ulong accountId,
+        SoulCoreBattleRoleInputs.HistorySelection? selection = null, IEnumerable<string>? exactKeys = null)
+    {
+        foreach (var key in exactKeys ?? HistoryKeys(data, accountId))
         {
-            if(!key.StartsWith(accountId+"/",StringComparison.Ordinal) || !IsReceiptFormat(operation.ReceiptFormat))continue;
-            var parts=key.Split('/');var command=ushort.Parse(parts[1],System.Globalization.CultureInfo.InvariantCulture);
-            var id=ByteString.CopyFrom(Convert.FromHexString(parts[2]));
-            var receipt=JsonSerializer.Deserialize<SoulToolFrozenReceipt>(operation.Response)??throw new InvalidDataException("Soul tool paid-history receipt is malformed.");
-            yield return new(operation,id,command,receipt);
+            if (selection is not null && !selection.Contains(key)) continue;
+            var operation = data.Operations[key];
+            var parts = key.Split('/');
+            var command = ushort.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
+            var id = ByteString.CopyFrom(Convert.FromHexString(parts[2]));
+            var receipt = JsonSerializer.Deserialize<SoulToolFrozenReceipt>(operation.Response)
+                ?? throw new InvalidDataException("Soul tool paid-history receipt is malformed.");
+            yield return new(operation, id, command, receipt);
         }
     }
+    // Only one live arena action owns this scope. Cold/frozen callers and authorized v1 receipts use the full source path.
+    internal sealed class BattlePaidHistory
+    {
+        private sealed record Input(string Key, string Format, string RequestHash, long CommittedAtMs, byte[] Response);
+        private sealed record Proof(SaveData Source, byte[] SigningKey, Input[] Receipts, Dictionary<string,PaidState> States);
+        private readonly Dictionary<ulong,Proof> _owners = [];
+
+        internal static void Validate(SaveData data, AccountRecord account, EnterWorldResponse world, BattlePaidHistory? scope)
+        {
+            var keys = HistoryKeys(data, account.AccountId).ToArray();
+            var prefix = scope?.Match(data, account.AccountId, keys);
+            var receipts = prefix is null ? HistoryReceipts(data, account.AccountId, exactKeys: keys).ToArray() : [];
+            if (keys.Length != 0) FormationReceiptPolicy.RequireCurrent(data);
+            ValidateInvestments(account, world);
+            var states = prefix is null ? ReadPaidPrefix(data, account.AccountId, receipts) : Copy(prefix);
+            if (prefix is null) scope?.Remember(data, account.AccountId, keys, states);
+            ValidateCurrentHistory(account, world, states);
+            BattleInputAudit.Log.SoulToolHistory(keys.Length, prefix is not null);
+        }
+
+        // Each current world must close against its own graph, without changing historical counts.
+        private static Dictionary<string,PaidState> Copy(Dictionary<string,PaidState> prefix) =>
+            prefix.ToDictionary(row => row.Key, row => new PaidState(row.Value.InstanceId, row.Value.Pristine)
+            {
+                Produced = row.Value.Produced, Consumed = row.Value.Consumed, Inputs = row.Value.Inputs
+            }, StringComparer.Ordinal);
+
+        private Dictionary<string,PaidState>? Match(SaveData data, ulong owner, string[] keys)
+        {
+            if (!_owners.TryGetValue(owner, out var proof) || !ReferenceEquals(proof.Source, data) ||
+                !proof.SigningKey.AsSpan().SequenceEqual(data.TicketSigningKey) || proof.Receipts.Length != keys.Length)
+                return null;
+            for (var i = 0; i < keys.Length; i++)
+            {
+                var old = proof.Receipts[i];
+                var actual = data.Operations[keys[i]];
+                if (old.Key != keys[i] || old.Format != actual.ReceiptFormat || old.RequestHash != actual.RequestSha256 ||
+                    old.CommittedAtMs != actual.CommittedAtMs || !old.Response.AsSpan().SequenceEqual(actual.Response))
+                    return null;
+            }
+            return proof.States;
+        }
+
+        private void Remember(SaveData data, ulong owner, string[] keys, Dictionary<string,PaidState> states)
+        {
+            if (keys.Length == 0 || keys.Any(key => data.Operations[key].ReceiptFormat == Version)) return;
+            if (_owners.Count == 2 && !_owners.ContainsKey(owner)) return;
+            _owners[owner] = new(data, data.TicketSigningKey.ToArray(), keys.Select(key =>
+            {
+                var row = data.Operations[key];
+                return new Input(key, row.ReceiptFormat!, row.RequestSha256, row.CommittedAtMs, row.Response.ToArray());
+            }).ToArray(), Copy(states));
+        }
+    }
+
     private static void ReconcileReplay(SaveData data,ulong accountId,SoulToolMutation mutation,EnterWorldResponse world)
     {
         Reconcile(mutation,world,true);
@@ -132,9 +213,11 @@ public sealed partial class SoulToolService
             throw new InvalidDataException("A currently owned soul tool has a committed consumption or decomposition receipt.");
         mutation.RemovedSoulToolInstanceIds.Clear();mutation.RemovedSoulToolInstanceIds.Add(removed.Order());
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.Validate(data);
+        FormationReceiptPolicy.Validate(data, startupAudit);
         foreach(var account in data.Accounts)
         {
             var receipts=SelectHistory(data,account.AccountId,null);

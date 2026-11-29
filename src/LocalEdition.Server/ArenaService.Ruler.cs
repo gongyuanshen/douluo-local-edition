@@ -93,7 +93,8 @@ public sealed partial class ArenaService
     {
         if (data.Ruler is not { } state) return false;
         var at = now.ToUnixTimeMilliseconds(); var local = now.ToOffset(TimeSpan.FromHours(8));
-        return at < state.ObservedAtMs || state.Periods.Values.Any(x => !x.Settled && (x.ClosesAtMs <= at || x.RestUntilMs > 0 && x.RestUntilMs <= at)) ||
+        DurableClockBehindException.ThrowIfBehind("Ruler", at, state.ObservedAtMs);
+        return state.Periods.Values.Any(x => !x.Settled && (x.ClosesAtMs <= at || x.RestUntilMs > 0 && x.RestUntilMs <= at)) ||
             local.Hour is >= 12 and < 18 && data.Accounts.Any(x => x.World is not null) && !state.Periods.ContainsKey(local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
     }
     private static void SaveRuler(SaveData data, string key, ArenaRulerReceipt receipt)
@@ -107,7 +108,7 @@ public sealed partial class ArenaService
     {
         if (data.Ruler is not { } state) return;
         var at = now.ToUnixTimeMilliseconds();
-        if (at < state.ObservedAtMs) throw new InvalidDataException("Ruler clock moved behind its last committed observation.");
+        DurableClockBehindException.ThrowIfBehind("Ruler", at, state.ObservedAtMs);
         foreach (var old in state.Periods.Values.Where(x => !x.Settled && x.ClosesAtMs <= at).ToArray()) SettleRuler(data, old, old.ClosesAtMs);
         var local = now.ToOffset(TimeSpan.FromHours(8));
         if (local.Hour is >= 12 and < 18 && !state.Periods.ContainsKey(local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)) && data.Accounts.Any(x => x.World is not null))

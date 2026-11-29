@@ -72,7 +72,7 @@ public sealed partial class BeastService
         ValidatePayload(request.Action, payload);
         var key = $"{accountId}/259/{Convert.ToHexString(request.OperationId.Span)}";
         var hash = Hash(request.ToByteArray());
-        return store.Commit(data =>
+        return store.CommitWithBattleEquipmentKeys(accountId, (data, equipmentKeys) =>
         {
             var (account, world, state, now) = Read(data, accountId, requireOpen: true);
             if (data.Operations.TryGetValue(key, out var saved))
@@ -106,7 +106,8 @@ public sealed partial class BeastService
                     break;
                 }
                 case "beast-attack":
-                    Attack(data, account, world, state, now, payload, result);
+                    AttackAt(data, account, world, state, now, payload, result, checked((ulong)data.Operations.Count + 1), _draw,
+                        committedEquipmentKeys: equipmentKeys);
                     break;
                 case "claim-beast":
                 case "claim-all-beast":
@@ -141,17 +142,14 @@ public sealed partial class BeastService
                 TaskRuleVersion = request.Action is "share" or "beast-attack" ? TaskCatalog.Version : null,
                 TaskSourceSha256 = request.Action is "share" or "beast-attack" ? TaskCatalog.ManifestSha256 : null,
                 BeastRuleVersion = BeastCatalog.Version, BeastSourceSha256 = BeastCatalog.ManifestSha256 });
-            if(coreBefore is not null||titleBefore is not null)FormationReceiptPolicy.AddCurrent(data,key,data.Operations[key]);
+            if(coreBefore is not null||titleBefore is not null)store.RegisterFinalReceipt(data,key,data.Operations[key]);
             return response;
         });
     }
 
-    private void Attack(SaveData data, AccountRecord account, EnterWorldResponse world, BeastWorldState state,
-        DateTimeOffset now, BeastActionPayload payload, BeastActionOutcome result)
-        => AttackAt(data, account, world, state, now, payload, result, checked((ulong)data.Operations.Count + 1), _draw);
-
     private void AttackAt(SaveData data, AccountRecord account, EnterWorldResponse world, BeastWorldState state,
-        DateTimeOffset now, BeastActionPayload payload, BeastActionOutcome result, ulong battleId, Func<int,int> battleDraw,TitleCombatContext? frozenTitle=null)
+        DateTimeOffset now, BeastActionPayload payload, BeastActionOutcome result, ulong battleId, Func<int,int> battleDraw,TitleCombatContext? frozenTitle=null,
+        IReadOnlyList<string>? committedEquipmentKeys = null)
     {
         var invasion = LiveInvasion(state, payload.invasion_id, now);
         if (invasion.OwnerAccountId != account.AccountId && !invasion.Shared)
@@ -159,7 +157,9 @@ public sealed partial class BeastService
         var cost = payload.attack_type == 1 || HalfCost(now) ? 1uL : 2uL;
         DailyTaskService.EnsureDay(account,world,now);
         SpendCurrency(world, 9, cost);
-        var players = dungeon.PrepareBattlePlayers(account, world,frozenTitle,now);
+        var players = committedEquipmentKeys is null
+            ? dungeon.PrepareBattlePlayers(account, world, frozenTitle, now)
+            : dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world, now, committedEquipmentKeys);
         var before = invasion.CurrentHp.ToArray();
         var battle = BeastBattleSimulation.Run(battleId, _catalog, invasion.DefinitionId,
             invasion.MonsterLevel, before, players, payload.attack_type == 2, battleDraw);

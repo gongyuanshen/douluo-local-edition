@@ -155,7 +155,7 @@ public sealed class SoulSpiritService(LocalStore store,TimeProvider clock,HeroDe
                 }
                 previous[before.HeroInstanceId]=Cursor(after);
             }
-            foreach(var claim in record.PartnerInvestment?.Claims??[])used[(claim.OriginalOperationKey,claim.CostIndex)]=checked(used.GetValueOrDefault((claim.OriginalOperationKey,claim.CostIndex))+claim.Quantity);
+            if(record.PartnerInvestment is{Kind:HeroMirrorService.Kind} mirror&&definitions.ContainsKey(mirror.HeroInstanceId))definitions[mirror.HeroInstanceId]=HeroMirrorService.Target(mirror);foreach(var claim in record.PartnerInvestment?.Claims??[])used[(claim.OriginalOperationKey,claim.CostIndex)]=checked(used.GetValueOrDefault((claim.OriginalOperationKey,claim.CostIndex))+claim.Quantity);
         }
         foreach(var hero in All(world))
         {

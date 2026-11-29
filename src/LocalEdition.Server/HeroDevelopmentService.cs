@@ -37,6 +37,7 @@ public sealed class HeroDevelopmentService
     public HeroAwakeningService Awakening { get; }
     public PartnerDevelopmentService Partners { get; }
     public PartnerRecoveryService Recovery { get; }
+    public HeroMirrorService Mirror { get; }
     public FormationService Formation { get; }
     public EquipmentService Equipment { get; }
     public SoulBoneService SoulBones { get; }
@@ -56,6 +57,7 @@ public sealed class HeroDevelopmentService
         Awakening = new(store, clock, this, growth);
         Partners = new(store, clock, this, growth);
         Recovery = new(store, clock, this, growth);
+        Mirror = new(store, clock, this, growth);
         Formation = new(store, this, growth);
         Equipment = new(store, clock, this, growth);
         SoulBones = new(store, clock, this, growth);
@@ -97,9 +99,9 @@ public sealed class HeroDevelopmentService
         var canonical = new PlayerLevelSetRequest(operationId.ToString("D"), request.Level);
         var key = $"{accountId}/admin.level.set/{Convert.ToHexString(operationId.ToByteArray())}";
         var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(canonical)));
-        return store.Commit(data =>
+        return store.CommitWithBattleEquipmentKeys(accountId, (data, equipmentKeys) =>
         {
-            var (account, world, hero, partners, partner) = ReadRole(data, accountId);
+            var (account, world, hero, partners, partner) = ReadRole(data, accountId, committedEquipmentKeys: equipmentKeys);
             if (data.Operations.TryGetValue(key, out var committed))
             {
                 if (committed.RequestSha256 != hash)
@@ -123,7 +125,7 @@ public sealed class HeroDevelopmentService
             hero.Experience = 0;
             growth.ApplyFormation(world, partners, HeartMethodService.Context(account, clock.GetUtcNow()));
             account.World = world.ToByteArray();
-            _ = ReadRole(data, accountId);
+            _ = ReadRole(data, accountId, committedEquipmentKeys: equipmentKeys);
             var response = Summary(accountId, world, hero, partner, canonical.OpId, previous, false);
             data.Operations.Add(key, new OperationRecord
             {
@@ -141,9 +143,9 @@ public sealed class HeroDevelopmentService
         if (request.HeroInstanceId != 1) return Partners.Breakthrough(accountId, request);
         var key = $"{accountId}/73/{Convert.ToHexString(request.OperationId.Span)}";
         var hash = Convert.ToHexString(SHA256.HashData(request.ToByteArray()));
-        return store.Commit(data =>
+        return store.CommitWithBattleEquipmentKeys(accountId, (data, equipmentKeys) =>
         {
-            var (account, world, hero, partners, partner) = ReadRole(data, accountId);
+            var (account, world, hero, partners, partner) = ReadRole(data, accountId, committedEquipmentKeys: equipmentKeys);
             if (data.Operations.TryGetValue(key, out var committed))
             {
                 if (committed.RequestSha256 != hash)
@@ -189,7 +191,8 @@ public sealed class HeroDevelopmentService
 
     internal (AccountRecord Account, EnterWorldResponse World, HeroSummary Hero,
         GetPartnerDevelopmentStateResponse Partners, PartnerDevelopmentState Partner) ReadRole(SaveData data, ulong accountId, ulong heroId = 1,
-            bool allowExperienceCultivation = false, DateTimeOffset? projectionTime = null)
+            bool allowExperienceCultivation = false, DateTimeOffset? projectionTime = null, bool soulToolAuditAlreadyChecked = false,
+            IReadOnlyList<string>? committedEquipmentKeys = null)
     {
         if (accountId == 0)
             throw new CommandRejectedException(ResultCode.AuthenticationRequired, "Hero management requires an authenticated account.");
@@ -238,13 +241,15 @@ public sealed class HeroDevelopmentService
         InventoryRewards.ValidateEquipment(account, world);
         foreach (var item in world.Equipment.SelectMany(block => block.BaselineChunk.Equipment)) growth.Equipment.Validate(item);
         EquipmentService.ValidateInvestments(account, world, growth.Equipment);
-        EquipmentService.ValidatePaidHistory(data,account,world,growth.Equipment);
+        if (committedEquipmentKeys is null) EquipmentService.ValidatePaidHistory(data,account,world,growth.Equipment);
+        else EquipmentService.ValidatePaidHistoryWithCommittedKeys(data,account,world,growth.Equipment,committedEquipmentKeys);
         SoulBoneService.ValidateShape(account, world);
         SoulBoneService.ValidateInvestments(account, world, growth.SoulBones);
         HiddenWeaponService.ValidateState(account, world, growth.HiddenWeapons);
         SoulToolService.ValidateInvestments(account,world);
         DivineWingService.ValidateInvestments(account,world);
-        SoulToolService.ValidateHistory(data,account,world);
+        if (soulToolAuditAlreadyChecked) SoulToolService.ValidateHistoryInTransaction(data, account, world);
+        else SoulToolService.ValidateHistory(data,account,world);
         foreach (var owned in heroes)
         {
             growth.Training.Validate(owned, partners.States.Single(state => state.HeroInstanceId == owned.HeroInstanceId));

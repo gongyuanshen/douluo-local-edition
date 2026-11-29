@@ -88,9 +88,11 @@ public sealed partial class SourceMineService
         }
         if(seen.Count!=data.Operations.Values.Count(IsReceipt) || data.Accounts.Any(account=>!Same(account.SourceMine,states.GetValueOrDefault(account.AccountId)) || account.World is not null && account.CreationId is not null && !states.ContainsKey(account.AccountId))) throw new InvalidDataException("Source-mine physical role/attempt/offer history differs from complete signed history.");
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.Validate(data);
+        FormationReceiptPolicy.Validate(data, startupAudit);
         if(data.FormationReceiptAudit?.SourceMine is null) return;
         ValidateState(data);
         foreach(var entry in data.FormationReceiptAudit.CurrentReceipts)

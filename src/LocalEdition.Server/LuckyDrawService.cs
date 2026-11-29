@@ -120,19 +120,45 @@ public sealed class LuckyDrawService(LocalStore store, TimeProvider clock, strin
 
     public (HomeChangedPush? Push, LuckyDrawHomeStamp Stamp) ObserveHomeChange(ulong accountId, LuckyDrawHomeStamp? previous)
     {
+        var (push, stamp, _) = ObserveHomeChangeCore(accountId, previous);
+        return (push, stamp);
+    }
+
+    internal sealed record HomePollPoint(object StoreVersion, ulong AccountId, DateTimeOffset ObservedAt,
+        LuckyDrawWindowEvaluation Window, LuckyDrawHomeStamp Stamp);
+
+    internal (HomeChangedPush? Push, HomePollPoint? Point) PollHomeChange(ulong accountId,
+        LuckyDrawHomeStamp? acknowledged, HomePollPoint? prior)
+    {
+        var scope = store.ReadActivityProjectionWithVersion<(object Version, DateTimeOffset At)?>(
+            (data, version) => LuckyDrawMigration.IsActivated(data) ? (version, clock.GetUtcNow()) : null);
+        if (scope is not { } current) return (null, null);
+        var window = Catalog.EvaluateWindow(current.At);
+        if (prior is not null && ReferenceEquals(prior.StoreVersion, current.Version) && prior.AccountId == accountId &&
+            acknowledged == prior.Stamp && current.At >= prior.ObservedAt && prior.Window == window)
+            return (null, prior);
+
+        // A concurrent commit or a refresh that writes publishes a different version, so this point can only be reused for the same root.
+        var (push, stamp, at) = ObserveHomeChangeCore(accountId, acknowledged);
+        return (push, new HomePollPoint(current.Version, accountId, at, Catalog.EvaluateWindow(at), stamp));
+    }
+
+    private (HomeChangedPush? Push, LuckyDrawHomeStamp Stamp, DateTimeOffset At) ObserveHomeChangeCore(ulong accountId,
+        LuckyDrawHomeStamp? previous)
+    {
         HomeChangedPush? emitted = null;
         LuckyDrawHomeStamp nextStamp = default;
+        DateTimeOffset observedAt = default;
         store.ResolveOrCommit<object>(data =>
         {
             var account = WorldService.RequireAccount(data, accountId);
             var world = WorldService.ReadSavedWorld(account);
-            var now = clock.GetUtcNow();
-            var beforeBytes = world.Home.ToByteArray();
-            var checkWorld = world.Clone();
-            RefreshHome(data, checkWorld, now);
-            var entry = checkWorld.Home.Baseline.Activities.SingleOrDefault(x => x.DefinitionId == DefinitionId);
+            var now = observedAt = clock.GetUtcNow();
+            var before = world.Home.Clone();
+            RefreshHome(data, world, now);
+            var entry = world.Home.Baseline.Activities.SingleOrDefault(x => x.DefinitionId == DefinitionId);
             nextStamp = entry is null ? new LuckyDrawHomeStamp(false, 0, false) : new LuckyDrawHomeStamp(true, entry.WindowId, entry.RedDot);
-            if (!beforeBytes.AsSpan().SequenceEqual(checkWorld.Home.ToByteArray())) return null;
+            if (!before.Equals(world.Home)) return null;
             if (previous is { } prior && prior != nextStamp)
             {
                 emitted = BuildHomePush(world);
@@ -142,7 +168,7 @@ public sealed class LuckyDrawService(LocalStore store, TimeProvider clock, strin
         {
             var account = WorldService.RequireAccount(data, accountId);
             var world = WorldService.ReadSavedWorld(account);
-            var now = clock.GetUtcNow();
+            var now = observedAt = clock.GetUtcNow();
             ResourceRecovery.Settle(world, now);
             RefreshHome(data, world, now);
             account.World = world.ToByteArray();
@@ -152,7 +178,7 @@ public sealed class LuckyDrawService(LocalStore store, TimeProvider clock, strin
                 emitted = BuildHomePush(world);
             return new object();
         });
-        return (emitted, nextStamp);
+        return (emitted, nextStamp, observedAt);
     }
 
     private static HomeChangedPush BuildHomePush(EnterWorldResponse world) => new()
@@ -262,7 +288,7 @@ public sealed class LuckyDrawService(LocalStore store, TimeProvider clock, strin
             };
             ValidateOperation(record, key, 259, _growth.Value);
             data.Operations.Add(key, record);
-            FormationReceiptPolicy.AddCurrent(data, key, record);
+            store.RegisterFinalReceipt(data, key, record);
             return response;
         });
     }
@@ -426,9 +452,11 @@ public sealed class LuckyDrawService(LocalStore store, TimeProvider clock, strin
         };
     }
 
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         LuckyDrawMigration.ValidateState(data);
         var randomBoxes = new RandomBoxCatalog(catalogRoot);
         var dungeonCatalog = new DungeonCatalog(catalogRoot);

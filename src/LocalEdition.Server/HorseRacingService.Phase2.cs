@@ -93,7 +93,7 @@ public sealed partial class HorseRacingService
             var operation = new OperationRecord { RequestSha256 = hash, Response = reply.ToByteArray(), CommittedAtMs = at, ReceiptFormat = format,
                 ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256, HorseRacingExtra = extra };
             data.Operations.Add(key, operation);
-            FormationReceiptPolicy.AddCurrent(data, key, operation);
+            store.RegisterFinalReceipt(data, key, operation);
             return reply;
         });
     }

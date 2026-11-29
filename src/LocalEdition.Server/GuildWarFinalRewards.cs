@@ -11,14 +11,15 @@ public sealed record GuildWarFinalMailAward(string Key,string EventId,string Sco
 
 public static class GuildWarFinalRewards
 {
-    private static IEnumerable<(string Scope,ulong AccountId,ulong GuildId,uint Rank,IReadOnlyList<ResourceRewardSummary> Rewards)> Expected(SaveData data,string eventId,GuildWarCatalog catalog)
+    private static IEnumerable<(string Scope,ulong AccountId,ulong GuildId,uint Rank,IReadOnlyList<ResourceRewardSummary> Rewards)> Expected(GuildWarEventState period,string eventId,GuildWarCatalog catalog,GuildWarService.AttackHistory history)
     {
-        foreach(var row in GuildWarService.FinalGuildRanks(data,eventId))
+        var scores=new GuildWarService.AttackScores(history.ForEvent(eventId));
+        foreach(var row in scores.GuildRanks(period))
         {
             if(row.Rank>100)continue;var reward=catalog.GuildRankRewards.Single(x=>row.Rank>=x.MinimumRank&&row.Rank<=x.MaximumRank);
             foreach(var id in row.AwardMemberIds)yield return ("guild-rank",id,row.GuildId,row.Rank,reward.Rewards);
         }
-        foreach(var row in GuildWarService.FinalMemberRanks(data,eventId))
+        foreach(var row in scores.MemberRanks(period))
         {
             if(row.Rank>100)continue;var reward=catalog.MemberRankRewards.Single(x=>row.Rank>=x.MinimumRank&&row.Rank<=x.MaximumRank);
             yield return ("member-rank",row.AccountId,row.GuildId,row.Rank,reward.Rewards);
@@ -31,9 +32,10 @@ public static class GuildWarFinalRewards
         if(data.GuildWar is not {} state)return false;
         var due=state.Events.Values.Where(x=>x.SettlesAtMs<=now.ToUnixTimeMilliseconds()&&!state.FinalSettlements.Contains(x.EventId)).OrderBy(x=>x.SettlesAtMs).ToArray();
         if(due.Length==0)return false;var catalog=new GuildWarCatalog(catalogRoot);
+        var history=new GuildWarService.AttackHistory(data);
         foreach(var period in due)
         {
-            foreach(var row in Expected(data,period.EventId,catalog))
+            foreach(var row in Expected(period,period.EventId,catalog,history))
             {
                 var key=Key(period.EventId,row.Scope,row.AccountId);
                 if(state.FinalMailAwards.ContainsKey(key))throw new InvalidDataException("Guild War source award already exists before its unique settlement.");
@@ -55,10 +57,11 @@ public static class GuildWarFinalRewards
         if(data.GuildWar is not {} state)return;
         if(state.FinalMailAwards.Count==0&&state.FinalSettlements.Count==0)return;
         var catalog=new GuildWarCatalog(catalogRoot);var expectedKeys=new HashSet<string>(StringComparer.Ordinal);
+        var history=new GuildWarService.AttackHistory(data);
         foreach(var eventId in state.FinalSettlements.Order(StringComparer.Ordinal))
         {
             if(!state.Events.TryGetValue(eventId,out var period))throw new InvalidDataException("Guild War final settlement references a missing event.");
-            foreach(var row in Expected(data,eventId,catalog))
+            foreach(var row in Expected(period,eventId,catalog,history))
             {
                 var key=Key(eventId,row.Scope,row.AccountId);expectedKeys.Add(key);
                 if(!state.FinalMailAwards.TryGetValue(key,out var award)||award.Key!=key||award.EventId!=eventId||award.Scope!=row.Scope||award.AccountId!=row.AccountId||award.GuildId!=row.GuildId||award.Rank!=row.Rank||!award.Rewards.SequenceEqual(row.Rewards))throw new InvalidDataException("Guild War final mail differs from the actual source rank or frozen signup recipient.");

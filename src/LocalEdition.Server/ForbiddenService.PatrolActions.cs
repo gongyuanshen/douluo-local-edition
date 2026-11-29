@@ -102,8 +102,14 @@ public sealed partial class ForbiddenService
         DebitDiamonds(world, price);
         var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
         var end = checked(Math.Max(now, checked((long)(previous?.EndsAtMs ?? 0))) + checked((long)ForbiddenCatalog.U(row, "hours") * 3600000));
-        if (previous is null) world.ForbiddenLand.Baseline.Privileges.Add(new ForbiddenLandPrivilegeActivation { DefinitionId = request.DefinitionId, EndsAtMs = checked((ulong)end) });
+        RecordPrivilegePeriod(account, world, request.DefinitionId, now, end);
+    }
+
+    private static void RecordPrivilegePeriod(AccountRecord account, EnterWorldResponse world, uint definitionId, long now, long end)
+    {
+        var previous = world.ForbiddenLand.Baseline.Privileges.SingleOrDefault(value => value.DefinitionId == definitionId);
+        if (previous is null) world.ForbiddenLand.Baseline.Privileges.Add(new ForbiddenLandPrivilegeActivation { DefinitionId = definitionId, EndsAtMs = checked((ulong)end) });
         else previous.EndsAtMs = checked((ulong)end);
-        account.Forbidden!.PrivilegePeriods.Add(new(request.DefinitionId, now, end));
+        account.Forbidden!.PrivilegePeriods.Add(new(definitionId, now, end));
     }
 }

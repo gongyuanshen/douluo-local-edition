@@ -13,6 +13,10 @@ public sealed class SaveData
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AdminNoticeState? AdminNotices { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<Guid, OperatorMailJob>? OperatorMail { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<Guid, OperatorMailCycle>? OperatorMailCycles { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TemporaryVipActivation? TemporaryVipActivation { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FieldFightState? FieldFight { get; set; }
@@ -48,6 +52,8 @@ public sealed class SaveData
     public DragonLegendTitleActivation? DragonLegendTitleActivation { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DragonLegendTeamP2bActivation? DragonLegendTeamP2bActivation { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonLegendBotFillActivation? DragonLegendBotFillActivation { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public GuildWarWorldState? GuildWar {get;set;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
@@ -145,6 +151,10 @@ public sealed class SaveData
 public sealed class AccountRecord
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FoeInvasionProgress? FoeInvasions { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? OperatorMailRoleCreatedAtMs { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DragonTreasureAccountState? DragonTreasure { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TemporaryVipAccountState? TemporaryVip { get; set; }
@@ -158,6 +168,8 @@ public sealed class AccountRecord
     public OpeningFundAccountState? OpeningFund { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MonthCardAccountState? MonthCard { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ulong VoucherBalance { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PrivilegeInvestmentAccountState? PrivilegeInvestment { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -258,6 +270,14 @@ public sealed class AccountRecord
     public byte[]? CreationId { get; set; }
     public string? CreationRequestHash { get; set; }
     public byte[]? World { get; set; }
+    // B08: handbook reward keys (faction*10+color) and hall-of-fame worship/message state; absent on accounts that never used them.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<uint>? ClaimedHandbookRewardKeys { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HallOfFameProgress? HallOfFame { get; set; }
+    // Every partner definition this role ever owned, written once a definition would otherwise leave the handbook (mirror, material, recovery).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<uint>? DiscoveredHandbookDefinitions { get; set; }
     public byte[]? PartnerState { get; set; }
     // Created in the first ordinary-partner transaction; legacy single-protagonist saves retain their exact JSON shape.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -292,14 +312,24 @@ public sealed class AccountRecord
     public DailyTaskState? DailyTasks { get; set; }
 }
 
-public sealed class OperationRecord
+public sealed partial class OperationRecord
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SocialMailReceipt? SocialMail { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public P3cHomeCrossReceipt? P3cHomeCrossReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PeakArenaHomeTxReceipt? PeakArenaHomeTx { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HegemonyHomeActionReceipt? HegemonyHomeAction { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DragonTreasureReceipt? DragonTreasureReceipt { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TemporaryVipFact? TemporaryVipFact { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SevenDayRebateClaim? SevenDayRebateClaim { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FoeBattleFact? FoeBattle { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FieldFightTransaction? FieldFightTransaction { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -508,6 +538,10 @@ public sealed class OperationRecord
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MonthCardTransaction? MonthCardTransaction { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VoucherRedemptionTransaction? VoucherRedemptionTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VoucherCommerceTransaction? VoucherCommerce { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PrivilegeInvestmentTransaction? PrivilegeInvestmentTransaction { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NightMarketVoucherTransaction? NightMarketVoucherTransaction { get; set; }
@@ -577,24 +611,49 @@ public sealed class OperationRecord
     public GuildResearchIncomeAudit? GuildResearchIncome { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GodKingReceipt? GodKingReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DragonTreasureRankClaimReceipt? DragonTreasureRankReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CrossHomeMirrorReceipt? CrossMirrorReceipt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GroupDupCrossSettlementReceipt? GroupDupCrossSettlement { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CrossDragonLegendMirrorReceipt? CrossDragonLegendMirror { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CrossFieldFightTransaction? CrossFieldFightTransaction { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CrossFieldFightEvent? CrossFieldFightEvent { get; set; }
     public required string RequestSha256 { get; set; }
     public required byte[] Response { get; set; }
     public required long CommittedAtMs { get; set; }
 }
 
-public sealed class LocalStore
+public sealed partial class LocalStore
 {
+    private const int LegacySchemaVersion = 1;
+    private const int ProgressSchemaVersion = 2;
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions SaveWriteJson = new(Json) { DefaultBufferSize = 256 * 1024 };
     private readonly object _gate = new();
     private readonly CloneByteArrayConverter _cloneConverter = new();
     private readonly JsonSerializerOptions _cloneJson;
+    private MemoryStream? _worldCloneScratch;
     private bool _mutationOrCaptureActive;
+    private SaveData? _activeDraft;
+    private bool? _activeShopPreludeChanged;
+    private bool _crossBatchInvalidated;
     private readonly string _path;
+    private readonly SaveCheckpointStorage? _checkpoints;
+    internal string SavePath => _path;
+    internal object SyncGate => _gate;
     private SaveData _data;
+    private object _snapshotVersion = new();
+    private readonly Dictionary<ulong, ulong> _publishedTemporaryVipReady = new();
     private DateTimeOffset? _timedDressAcceptedAt;
     private DateTimeOffset? _timedDressBoundaryAt;
     private DateTimeOffset? _timedDressPreparedAt;
     private DateTimeOffset? _timedDressCaptureAt;
+    private (object? Version, long? AtSeconds) _timedDressExpiryBoundary;
     internal DateTimeOffset TimedDressPublicationTime() => _mutationOrCaptureActive && _timedDressCaptureAt is { } at ? at : throw new InvalidOperationException("Timed dress capture time requires its active publication.");
     private DateTimeOffset? _lastTimedDressBusinessAt;
     internal DateTimeOffset TimedDressMutationTime() => _mutationOrCaptureActive && _timedDressAcceptedAt is { } at ? at : throw new InvalidOperationException("Timed dress accepted time requires its active store transaction.");
@@ -618,6 +677,37 @@ public sealed class LocalStore
             _timedDressClock = clock; _timedDressSettlement = settlement; return true;
         }
     }
+    internal bool HasAutomaticSettlementWork()
+    {
+        lock (_gate)
+        {
+            ValidateAuthorityOnDisk();
+            return HasAutomaticSettlementWorkLocked();
+        }
+    }
+
+    private bool HasAutomaticSettlementWorkLocked()
+    {
+        if (_data.TemporaryVipActivation is not null)
+        {
+            var now = TemporaryVipBusinessTime();
+            TemporaryVipService.ValidateBusinessTime(_data, now);
+            if (TemporaryVipService.HasDue(_data, now)) return true;
+        }
+        if (!_data.Accounts.Any(a => a.DressState?.Timed is not null)) return false;
+        var at = _timedDressBoundaryAt ?? TimedDressBusinessTime();
+        return HasTimedDressExpiry(at);
+    }
+
+    private bool HasTimedDressExpiry(DateTimeOffset at)
+    {
+        DressService.ValidateTimedTime(_data, at);
+        var seconds = at.ToUnixTimeSeconds();
+        if (!ReferenceEquals(_timedDressExpiryBoundary.Version, _snapshotVersion))
+            _timedDressExpiryBoundary = (_snapshotVersion, DressService.FindTimedExpiryBoundary(_data, seconds));
+        return _timedDressExpiryBoundary.AtSeconds is { } boundary && boundary <= seconds;
+    }
+
     internal void SettleTimedDressBeforeBusiness()
     {
         lock (_gate)
@@ -629,8 +719,7 @@ public sealed class LocalStore
             }
             if (_mutationOrCaptureActive) throw new InvalidOperationException("Timed dress preparation cannot reenter mutation.");
             var at = TimedDressBusinessTime();
-            DressService.ValidateTimedTime(_data, at);
-            if (DressService.HasTimedDue(_data, at))
+            if (HasTimedDressExpiry(at))
             {
                 _timedDressBoundaryAt = at;
                 try { CommitCore(_ => true); }
@@ -671,16 +760,19 @@ public sealed class LocalStore
             if (_mutationOrCaptureActive) throw new InvalidOperationException("Temporary-VIP business preparation cannot reenter an active mutation/capture.");
             ValidateAuthorityOnDisk();
             var now = TemporaryVipBusinessTime();
-            TemporaryVipService.ValidateBusinessTime(_data, now);
+            TemporaryVipService.ValidateBusinessTime(_data, now, _publishedTemporaryVipReady);
             if (TemporaryVipService.HasDue(_data, now)) CommitCore(_ => true);
         }
     }
 
-    private LocalStore(string path, SaveData data)
+    private LocalStore(string path, SaveData data, SaveCheckpointStorage? checkpoints = null)
     {
         _path = Path.GetFullPath(path);
+        _checkpoints = checkpoints;
         _data = data;
-        _cloneJson = new JsonSerializerOptions(Json);
+        ActivityReceiptReadIndex.Publish(data);
+        // The detached clone never uses the save's human-readable indentation.
+        _cloneJson = new JsonSerializerOptions(Json) { WriteIndented = false };
         _cloneJson.Converters.Insert(0, _cloneConverter);
     }
 
@@ -690,7 +782,7 @@ public sealed class LocalStore
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
         var data = new SaveData
         {
-            SchemaVersion = 1,
+            SchemaVersion = LegacySchemaVersion,
             Forbidden=ForbiddenService.NewWorld(),
             DependencyRuleVersion=SixBoxDependencyCatalog.Version,
             MidasRuleVersion = MidasCatalog.Version,
@@ -713,38 +805,89 @@ public sealed class LocalStore
         FormationReceiptPolicy.ActivatePartnerRecovery(data,new(PartnerRecoveryService.Version,"NewStore",0,null,null,null));
         FormationReceiptPolicy.ActivateRecruitU06(data,new(RecruitU06Catalog.Version,"NewStore",0,null,null,null));
         FormationReceiptPolicy.WriteAuthority(fullPath,authority);
-        var complete=false;
-        try
+        try { WriteSnapshot(fullPath, data, create: true); }
+        catch (Exception error)
         {
-            WriteSnapshot(fullPath, data, create: true);complete=true;
-            return new LocalStore(fullPath, data);
+            StoreSnapshotWrite.DeleteAfterFailure(fullPath + FormationReceiptPolicy.AuthoritySuffix, error);
+            throw;
         }
-        finally
-        {
-            if(!complete)File.Delete(fullPath+FormationReceiptPolicy.AuthoritySuffix);
-        }
+        return new LocalStore(fullPath, data);
     }
 
     public static LocalStore Open(string path)
     {
-        return new LocalStore(path, ValidateSnapshot(File.ReadAllBytes(path),FormationReceiptPolicy.LoadAuthority(path),true));
+        path = Path.GetFullPath(path);
+        var wire = File.ReadAllBytes(path);
+        var authority = FormationReceiptPolicy.LoadAuthority(path);
+        if (!SaveCheckpointStorage.IsPointer(wire)) return new LocalStore(path, ValidateSnapshot(wire, authority, true));
+        var checkpoints = SaveCheckpointStorage.Open(path, wire, authority ??
+            throw new InvalidDataException("Checkpoint storage requires its independent formation authority."));
+        return new LocalStore(path, ValidateSnapshot(checkpoints.Snapshot.Span, authority, true), checkpoints);
+    }
+
+    internal bool UsesCheckpointStorage => _checkpoints is not null;
+
+    internal static void ActivateCheckpointStorage(string path, string expectedSha256)
+    {
+        var store = Open(path);
+        var root = store.PrepareCheckpointActivation(expectedSha256);
+        StoreSnapshotWrite.Publish(store._path, create: false, file => file.Write(root));
+    }
+
+    internal void StageCheckpointActivation(string stage, string expectedSha256)
+    {
+        var root = PrepareCheckpointActivation(expectedSha256);
+        using var file = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        file.Write(root); file.Flush(flushToDisk: true);
+    }
+
+    private byte[] PrepareCheckpointActivation(string expectedSha256)
+    {
+        lock (_gate)
+        {
+            if (_checkpoints is not null) throw new InvalidOperationException("This home already uses checkpoint storage.");
+            ValidateAuthorityOnDisk();
+            RequireNoPendingCrossBatch(_path, _data);
+            var bytes = File.ReadAllBytes(_path);
+            if (!string.Equals(FormationReceiptPolicy.Hash(bytes), expectedSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Checkpoint activation requires the exact backed-up legacy snapshot SHA256.");
+            var authority = _data.FormationReceiptAuthority ??
+                throw new InvalidDataException("Checkpoint activation requires an existing independent formation authority.");
+            _ = ValidateSnapshot(bytes, authority, true);
+            return SaveCheckpointStorage.StageActivation(_path, bytes, authority);
+        }
+    }
+
+    internal int PruneCheckpointSegments()
+    {
+        lock (_gate)
+        {
+            ValidateAuthorityOnDisk();
+            RequireNoPendingCrossBatch(_path, _data);
+            return (_checkpoints ?? throw new InvalidOperationException("This home does not use checkpoint storage.")).Prune();
+        }
     }
 
     public static SaveData ValidateSnapshot(byte[] snapshot)=>ValidateSnapshot(snapshot,null,false);
     public SaveData ValidateOwnedSnapshot(byte[] snapshot)=>ValidateSnapshot(snapshot,_data.FormationReceiptAuthority,true);
-    internal static SaveData ValidateSnapshot(byte[] snapshot,FormationReceiptAuthority? authority,bool requireAuthority)
+    internal static SaveData ValidateSnapshot(ReadOnlySpan<byte> snapshot,FormationReceiptAuthority? authority,bool requireAuthority)
     {
         var data = JsonSerializer.Deserialize<SaveData>(snapshot, Json)
             ?? throw new InvalidDataException("Save file contains null instead of a snapshot.");
-        if (data.SchemaVersion != 1 || data.NextAccountId == 0 || data.TicketSigningKey is not { Length: 32 } ||
+        if (data.SchemaVersion is not (LegacySchemaVersion or ProgressSchemaVersion))
+            throw new InvalidDataException($"Unsupported local save schema version {data.SchemaVersion}.");
+        if (data.NextAccountId == 0 || data.TicketSigningKey is not { Length: 32 } ||
             data.Accounts is null || data.Operations is null ||
             data.Accounts.Any(account => account is null) || data.Operations.Values.Any(operation => operation is null))
-            throw new InvalidDataException("Save header, schema version or account collections are invalid.");
+            throw new InvalidDataException("Save header or account collections are invalid.");
         data.FormationReceiptAuthority=authority;
         var ids = new HashSet<ulong>();
         var usernames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var account in data.Accounts)
         {
+            account.FoeInvasions?.Validate();
+            if (account.FoeInvasions is not null && account.World is null)
+                throw new InvalidDataException("Foe eligibility requires an existing role.");
             if (account.ObservedWorldInteractionAtMs is { } observed &&
                 (account.World is null || observed == 0 || observed > long.MaxValue))
                 throw new InvalidDataException("Observed authenticated world interaction requires an actual role and a positive timestamp; unknown history must remain absent.");
@@ -786,15 +929,21 @@ public sealed class LocalStore
         }
         // Domain audits consume parsed role state; validate that input before
         // following any protected cultivation history or derived projection.
-        FormationReceiptPolicy.Validate(data);
+        var receiptAudit = new FormationReceiptPolicy.StartupAudit(data);
         if (requireAuthority) AdminNoticeService.ValidateState(data);
         else AdminNoticeService.ValidateShape(data);
+        OperatorMailService.ValidateState(data, requireAuthority);
         if(requireAuthority)FormationReceiptPolicy.RequireOpenAuthority(data);
         foreach (var account in data.Accounts.Where(account => account.World is not null))
         {
-            SoulSpiritService.ValidateState(data, account.AccountId, EnterWorldResponse.Parser.ParseFrom(account.World));
-            PartnerStarService.ValidateState(data,account.AccountId,EnterWorldResponse.Parser.ParseFrom(account.World));
-            PartnerDevelopmentService.ValidateFengshenResetState(data,account.AccountId,EnterWorldResponse.Parser.ParseFrom(account.World));
+            var world = WorldService.ReadSavedWorldDomains(account.World!,
+                [EnterWorldResponse.MailboxFieldNumber, EnterWorldResponse.HeroesFieldNumber]);
+            OperatorMailService.ValidateMailboxSources(data, account.AccountId, world.Mailbox.Baseline.Mails);
+            SoulSpiritService.ValidateState(data, account.AccountId, world);
+            PartnerStarService.ValidateState(data, account.AccountId, world);
+            // FormationReceiptPolicy already validated the legacy envelope. Fengshen history exists only in the signed investment domain.
+            if (data.FormationReceiptAudit is not null)
+                PartnerDevelopmentService.ValidateFengshenResetState(data, account.AccountId, world);
         }
         ResourceMigration.ValidateMetadata(data);
         SixBoxDependencyService.ValidateShape(data);
@@ -836,8 +985,6 @@ public sealed class LocalStore
         WeekendDiamondRouletteMigration.ValidateState(data);
         LevelGiftExchangeMigration.ValidateState(data);
         LevelGiftDiamondMigration.ValidateState(data);
-        FieldFightService.ValidateState(data);
-        WonderlandCheckpointService.ValidateState(data);
         SevenDayRebateService.ValidateCoverage(data);
         FriendEnergyMigration.Validate(data);
         SoulBoneRobService.ValidateShape(data);
@@ -845,15 +992,37 @@ public sealed class LocalStore
         DailyDungeonMigration.Validate(data);
         PeakRoadMigration.Validate(data);
         BeastMigration.ValidateMetadata(data);
+        var checkedDressTransitions = new Dictionary<string, DressService.CheckedHistoryStep>(StringComparer.Ordinal);
         foreach (var (key, operation) in data.Operations)
         {
             var parts = key.Split('/');
             if (parts.Length != 3 || !ulong.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var owner) ||
                 !ids.Contains(owner) || !(ushort.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var command) && command != 0 ||
-                    parts[1].StartsWith("admin.", StringComparison.Ordinal) && parts[1].Length > 6 || parts[1] == ForbiddenService.PatrolSystemNamespace || parts[1] == ForbiddenService.SweepStepNamespace || parts[1] == MineService.WeeklyNamespace || parts[1] == ArenaService.RulerEventNamespace || parts[1] == ArenaService.GodKingEventNamespace || parts[1] == ArenaService.PeakRoadEventNamespace || parts[1] == ZeroPurchaseService.EventNamespace || parts[1] == SourceMineService.EventNamespace || parts[1] == FieldFightService.EventNamespace || parts[1] == TemporaryVipService.EventNamespace) ||
+                    parts[1].StartsWith("admin.", StringComparison.Ordinal) && parts[1].Length > 6 || CrossFoundationService.IsMirrorNamespace(parts[1]) || parts[1] == ForbiddenService.PatrolSystemNamespace || parts[1] == ForbiddenService.SweepStepNamespace || parts[1] == MineService.WeeklyNamespace || parts[1] == ArenaService.RulerEventNamespace || parts[1] == ArenaService.GodKingEventNamespace || parts[1] == ArenaService.PeakRoadEventNamespace || parts[1] == ZeroPurchaseService.EventNamespace || parts[1] == SourceMineService.EventNamespace || parts[1] == FieldFightService.EventNamespace || parts[1] == CrossFieldFightService.CrossEventNamespace || parts[1] == TemporaryVipService.EventNamespace) ||
                 !IsHex(parts[2], 32) || operation is null || !IsHex(operation.RequestSha256, 64) ||
                 operation.Response is not { Length: > 0 } || operation.CommittedAtMs < 0)
                 throw new InvalidDataException("Saved operation ledger contains an invalid owner, operation ID or receipt header.");
+            if ((operation.FoeBattle is not null) != (operation.ReceiptFormat == DungeonService.FoeReceiptFormat) ||
+                operation.FoeBattle is not null && command!=259)
+                throw new InvalidDataException("Foe battle receipt lost its exact format, command or source fact.");
+            if (command == SocialMailService.Command || SocialMailService.IsReceipt(operation))
+            {
+                SocialMailService.ValidateOperation(data, owner, key, operation);
+                continue;
+            }
+            if (operation.P3cHomeCrossReceipt is not null || parts[1] is "cross.peakarena" or "cross.hegemony")
+            {
+                P3cMultiZoneHost.ValidateHomeCrossOperation(data, key, operation, command);
+                continue;
+            }
+            if (PeakArenaService.IsHomeReceipt(operation) || CrossServerHegemonyService.IsHomeReceipt(operation) || command is 213 or 214 or 232)
+            {
+                P3cMultiZoneHost.ValidateTournamentAction(data, key, operation, command);
+                continue;
+            }
+            CrossFoundationService.ValidateCrossMirrorOperation(operation, key, command);
+            if (CrossFoundationService.IsMirrorReceipt(operation))
+                continue;
             if ((parts[1] == TemporaryVipService.EventNamespace) != (operation.ReceiptFormat == TemporaryVipService.EventFormat))
                 throw new InvalidDataException("Temporary-VIP namespace and protected system format disagree.");
             if (TemporaryVipService.IsReceipt(operation))
@@ -866,6 +1035,13 @@ public sealed class LocalStore
             if (FieldFightService.IsReceipt(operation))
             {
                 FieldFightService.ValidateOperation(operation, key, command);
+                continue;
+            }
+            if ((parts[1] == CrossFieldFightService.CrossEventNamespace) != (operation.ReceiptFormat == CrossFieldFightService.CrossEventFormat))
+                throw new InvalidDataException("Cross field-fight namespace and exact terminal format disagree.");
+            if (CrossFieldFightService.IsHomeReceipt(operation))
+            {
+                CrossFieldFightService.ValidateHomeOperation(operation, key, command);
                 continue;
             }
             if (WonderlandCheckpointService.IsReceipt(operation))
@@ -887,7 +1063,7 @@ public sealed class LocalStore
             if ((parts[1] == ArenaService.PeakRoadEventNamespace) != ArenaService.IsPeakRoadEvent(operation))
                 throw new InvalidDataException("PeakRoad system namespace and protected event format disagree.");
             if (ArenaService.IsPeakRoadReceipt(operation)) { ArenaService.ValidatePeakRoadOperation(key, operation, command); continue; }
-            if ((command == 221) != GroupDupService.IsReceipt(operation))
+            if ((command == 221) != (GroupDupService.IsReceipt(operation) || CrossGroupDupService.IsLeaderReceipt(operation)))
                 throw new InvalidDataException("GroupDup operation and protected command 221 disagree.");
             if ((command == 203) != DragonLegendService.IsReceipt(operation))
                 throw new InvalidDataException("Dragon Legend operation and protected command 203 disagree.");
@@ -960,6 +1136,9 @@ public sealed class LocalStore
             DragonTreasureService.ValidateOperationSource(operation);
             if ((command == 195) != (operation.DragonTreasureReceipt is not null))
                 throw new InvalidDataException("Dragon-treasure canonical receipt must belong only to command195.");
+            DragonTreasureService.ValidateRankOperationSource(operation);
+            if ((command == 197) != (operation.DragonTreasureRankReceipt is not null))
+                throw new InvalidDataException("Dragon-treasure canonical rank claim receipt must belong only to command197.");
             ForbiddenService.ValidateOperationSource(operation, command);
             MidasCatalog.ValidateOperation(operation,command);
             HiddenWeaponService.ValidateOperationSource(operation,command);
@@ -1001,6 +1180,9 @@ public sealed class LocalStore
             NightMarketService.ValidateOperation(operation, key, command);
             NightMarketBuffService.ValidateOperation(operation, key, command);
             MonthCardService.ValidateOperation(operation, key, command);
+            VoucherCampaignService.ValidateOperation(operation, key, command);
+            VoucherRedemptionService.ValidateOperation(operation, key, command);
+            VoucherCommerceService.ValidateOperation(operation, key, command);
             PrivilegeInvestmentService.ValidateOperation(operation, key, command);
             NightMarketVoucherService.ValidateOperation(operation, key, command);
             HorseRacingService.ValidateOperation(operation, key, owner, command);
@@ -1018,7 +1200,8 @@ public sealed class LocalStore
             SoulToolService.ValidateOperationSource(operation,command);
             DivineWingService.ValidateOperationSource(operation,command);
             SoulWeaponService.ValidateOperationSource(operation,command);
-            DressService.ValidateOperationSource(operation,command);
+            if (command == 148 && operation.ReceiptFormat is not (DressService.Version or DressService.TimedUseFormat or DressService.TimedEventFormat))
+                DressService.ValidateOperationSource(operation,command);
             PrivateShopService.ValidateOperationSource(operation);
             BeastService.ValidateOperationSource(operation);
             BeastDiscoveryEvidence.Validate(operation, command);
@@ -1028,7 +1211,7 @@ public sealed class LocalStore
             if (command == 53 && DLHH.Protocol.ItemUse.V1.ItemUseMutation.Parser.ParseFrom(operation.Response).Rewards.Any(row => row.RewardType == 9) &&
                 operation.InventoryRuleVersion != BeastCatalog.Version)
                 throw new InvalidDataException("A beast-token use receipt lost its source policy.");
-            if (command == 259 && operation.ReceiptFormat!=ZeroPurchaseService.Version && operation.ReceiptFormat!=WorldBossService.ReceiptFormat && operation.BeastRuleVersion != BeastCatalog.Version && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version && operation.ReceiptFormat!=SourceSalesService.Version&&operation.ReceiptFormat!=TitleAcquisitionService.ReceiptFormat&&operation.ReceiptFormat!=PartnerStarService.Version&&operation.ReceiptFormat!=FunAnswerRules.Version&&operation.ReceiptFormat!=LuckyDrawCatalog.Version)
+            if (command == 259 && operation.ReceiptFormat!=DungeonService.FoeReceiptFormat && operation.ReceiptFormat!=ZeroPurchaseService.Version && operation.ReceiptFormat!=WorldBossService.ReceiptFormat && operation.BeastRuleVersion != BeastCatalog.Version && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version && operation.ReceiptFormat!=SourceSalesService.Version&&operation.ReceiptFormat!=TitleAcquisitionService.ReceiptFormat&&operation.ReceiptFormat!=PartnerStarService.Version&&operation.ReceiptFormat!=FunAnswerRules.Version&&operation.ReceiptFormat!=LuckyDrawCatalog.Version)
                 throw new InvalidDataException("A beast mutation lacks its published source and policy receipt.");
             if(operation.DependencyRuleVersion is not null && command is not(158 or 259) || operation.DependencySourceSha256 is not null && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version)
                 throw new InvalidDataException("Dependency provenance is attached to another command or lacks its exact version.");
@@ -1071,12 +1254,17 @@ public sealed class LocalStore
                     case NightMarketService.Version when command == 179:
                     case NightMarketBuffService.Version when command == 179:
                     case MonthCardService.Version when command is 53 or 152:
+                    case MonthCardService.PurchaseVersion when command == MonthCardService.PurchaseCommand:
+                    case VoucherCampaignService.Format when command == 179:
+                    case VoucherCommerceService.Version when command == VoucherCommerceService.Command:
+                    case VoucherRedemptionService.Version when command == VoucherRedemptionService.Command:
                     case PrivilegeInvestmentService.Version when command == 179:
                     case NightMarketVoucherService.Version when command == 179:
                     case OpeningFundService.Version when command is 245 or 246 or 247:
                     case SourceMineService.Version when command == 179:
                     case SourceMineService.EventFormat when command == 0:
                     case ClaimCenterService.FieldFightVersion when command == 257:
+                    case ClaimCenterService.VoucherClaimVersion when command == 257:
                     case ClaimCenterService.Version when command == 257:
                     case ZeroPurchaseService.Version when command == 259:
                     case ZeroPurchaseService.EventFormat when command == 0:
@@ -1109,7 +1297,10 @@ public sealed class LocalStore
                     case DressService.TimedEventFormat when command == 148:
                     case DressService.TimedUseFormat when command == 148:
                     case DressService.Version when command == 148:
-                        DressService.ValidateCommitted(data,operation,operationId,owner,command);
+                        checkedDressTransitions.Add(key, DressService.CheckHistoryStep(data, operation, operationId, owner, command));
+                        break;
+                    case DungeonService.FoeReceiptFormat when command==259:
+                        DungeonService.ValidateFoeBattle(operation,key);
                         break;
                     case WorldBossService.ReceiptFormat when command==259:
                         WorldBossService.ValidateOperation(key,operation);
@@ -1122,6 +1313,9 @@ public sealed class LocalStore
                         break;
                     case DragonTreasureCatalog.Version when command == 195:
                         DragonTreasureService.ValidateCommitted(operation, operationId, command);
+                        break;
+                    case DragonTreasureWireSchema.RankVersion when command == 197:
+                        DragonTreasureService.ValidateRankCommitted(operation, operationId, command);
                         break;
                     case MineService.ReceiptFormat when command==142:
                         MineService.ValidateReceipt(key,operation);
@@ -1145,7 +1339,7 @@ public sealed class LocalStore
                     case HiddenWeaponSourceCatalog.Version when command is 74 or 75 or 76 or 77 or 80 or 81:
                     case HiddenWeaponService.HeartContextReceiptFormat when command is 74 or 75 or 76 or 77 or 80 or 81:
                     case HiddenWeaponService.CoreContextReceiptFormat when command is 74 or 75 or 76 or 77 or 80 or 81:
-                        HiddenWeaponService.ValidateCommitted(data,operation, operationId, command, owner, data.TicketSigningKey);
+                        HiddenWeaponService.ValidateCommitted(data,operation, operationId, command, owner, data.TicketSigningKey, receiptAudit);
                         break;
                     case EquipmentService.PaidHistoryFormat when command is 37 or 39 or 119 or 120:
                         EquipmentService.ValidatePaidOperation(data,key,operation,EquipmentCatalog.HistorySource.Value);
@@ -1199,7 +1393,7 @@ public sealed class LocalStore
                     case SoulToolService.Version when command is 82 or 83 or 85:
                     case SoulToolService.HeartContextReceiptFormat when command is 82 or 83 or 85:
                     case SoulToolService.CoreContextReceiptFormat when command is 82 or 83 or 85:
-                        SoulToolService.ValidateCommitted(data,operation,operationId,owner,command);
+                        SoulToolService.ValidateCommitted(data, operation, operationId, owner, command, receiptAudit);
                         break;
                     case BeastCatalog.Version when command == 259:
                     case BeastService.CoreContextReceiptFormat when command==259:
@@ -1228,10 +1422,16 @@ public sealed class LocalStore
                     case HorseRacingPhase2Migration.ChatVersion when command == 219:
                     case FunAnswerRules.Version when command == 259:
                         break;
+                    case HeroMirrorService.Version when command == 190:
+                        HeroMirrorService.ValidateCommitted(operation, operationId);
+                        break;
+                    case ShopService.VipGiftReceiptFormat when command == 69:
+                        ShopService.ValidateVipGiftReceipt(operation);
+                        break;
                     case SoulCoreService.ReceiptFormat when command is 68 or 201 or 223 or 224:
                     case SoulCoreService.BattleReceiptFormat when command==261:
                     case DungeonService.CoreContextReceiptFormat when command==33:
-                        SoulCoreService.ValidateState(data);
+                        // The signed root above already verified the complete Core source sequence.
                         break;
                     default:
                         throw new InvalidDataException("Saved operation declares an unknown receipt format or incompatible command.");
@@ -1249,10 +1449,10 @@ public sealed class LocalStore
         }
         DivinityService.ValidateState(data);
         HiddenWeaponService.ValidateHistory(data);
-        SoulToolService.ValidateHistory(data);
+        SoulToolService.ValidateHistory(data, receiptAudit);
         DivineWingService.ValidateHistory(data);
         SoulWeaponService.ValidateHistory(data);
-        DressService.ValidateHistory(data);
+        DressService.ValidateHistory(data, checkedDressTransitions);
         TimedDressSupplyCatalog.ValidateHistory(data);
         LuckyDrawSupplyCatalog.ValidateHistory(data);
         FestivalSendSupplyCatalog.ValidateHistory(data);
@@ -1270,7 +1470,14 @@ public sealed class LocalStore
         return new FileStream(fullPath + ".writer-lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
-    public WorldPublicationCapture ReadPublished(ulong accountId, Func<SaveData, WorldPublicationStamp, byte[]> serialize)
+    public WorldPublicationCapture ReadPublished(ulong accountId, Func<SaveData, WorldPublicationStamp, byte[]> serialize) =>
+        ReadPublishedCore(accountId, (data, stamp, _) => new WorldPublicationCapture(stamp, serialize(data, stamp).ToArray()), detachRoot: true);
+
+    // The publisher returns detached data; the version is an opaque token for the exact committed root.
+    internal T ReadPublishedAccount<T>(ulong accountId, Func<AccountRecord, WorldPublicationStamp, object, T> project) =>
+        ReadPublishedCore(accountId, (data, stamp, version) => project(WorldService.RequireAccount(data, accountId), stamp, version), detachRoot: false);
+
+    private T ReadPublishedCore<T>(ulong accountId, Func<SaveData, WorldPublicationStamp, object, T> project, bool detachRoot)
     {
         lock (_gate)
         {
@@ -1281,9 +1488,9 @@ public sealed class LocalStore
             try
             {
                 ValidateAuthorityOnDisk();
-                var frozen = Clone(_data);
+                var frozen = detachRoot ? Clone(_data) : _data;
                 var stamp = WorldPublicationPolicy.ForAccount(frozen, accountId);
-                return new(stamp, serialize(frozen, stamp).ToArray());
+                return project(frozen, stamp, _snapshotVersion);
             }
             finally { _timedDressCaptureAt = null; _mutationOrCaptureActive = false; }
         }
@@ -1294,7 +1501,7 @@ public sealed class LocalStore
         {
             var stamp = WorldPublicationPolicy.ForAccount(data, accountId);
             var result = mutation(data);
-            FormationReceiptPolicy.Validate(data);
+            // Projection bytes stay private until the final full audit and durable write both succeed.
             return new WorldPublicationCapture(stamp, serialize(data, result, stamp).ToArray());
         });
 
@@ -1303,9 +1510,17 @@ public sealed class LocalStore
         lock (_gate) {ValidateAuthorityOnDisk();return JsonSerializer.SerializeToUtf8Bytes(_data, Json);}
     }
 
-    internal byte[] ExportBackupSnapshot()
+    internal byte[] ExportBackupSnapshot() => ExportPersistedSnapshot();
+
+    internal byte[] ExportPersistedSnapshot()
     {
-        lock (_gate) {ValidateAuthorityOnDisk();return File.ReadAllBytes(_path);}
+        lock (_gate)
+        {
+            ValidateAuthorityOnDisk();
+            RequireNoPendingCrossBatch(_path, _data);
+            if (_checkpoints is null) return File.ReadAllBytes(_path);
+            return _checkpoints.Export();
+        }
     }
 
     // Reusing a validated detached startup snapshot still checks its independently owned authority.
@@ -1324,16 +1539,63 @@ public sealed class LocalStore
         lock (_gate) {ValidateAuthorityOnDisk();return Clone(_data);}
     }
 
+    internal (SaveData Snapshot, IReadOnlyList<string> EquipmentKeys) ReadBattleHistory(ulong owner)
+    {
+        lock (_gate)
+        {
+            ValidateAuthorityOnDisk();
+            return (Clone(_data), ActivityReceiptReadIndex.PublishedEquipmentKeys(_data, owner));
+        }
+    }
+
+    // Cross-home inspection needs the post-settlement root and that exact root's owner keys.
+    internal (SaveData Snapshot, IReadOnlyList<string> EquipmentKeys) ReadBusinessBattleHistory(ulong owner) =>
+        ReadActivityProjection(published => (Clone(published), ActivityReceiptReadIndex.PublishedEquipmentKeys(published, owner)));
+
+    // Startup validators share a detached snapshot only until a committed root replaces it.
+    internal SaveData ReadStartupSnapshot(ref (object? Version, SaveData? Detached) cache)
+    {
+        lock (_gate)
+        {
+            ValidateAuthorityOnDisk();
+            if (ReferenceEquals(cache.Version, _snapshotVersion) && cache.Detached is { } current)
+                return current;
+            var detached = Clone(_data);
+            cache = (_snapshotVersion, detached);
+            return detached;
+        }
+    }
+
+    // Internal pure projections return detached data and never settle business state.
+    internal T ReadUnsettledProjection<T>(Func<SaveData, T> project)
+    {
+        lock (_gate) { ValidateAuthorityOnDisk(); return project(_data); }
+    }
+
+    internal T ReadUnsettledProjection<T>(Func<SaveData, object, T> project)
+    {
+        lock (_gate) { ValidateAuthorityOnDisk(); return project(_data, _snapshotVersion); }
+    }
+
     // Notice polling is strictly read-only, including when unrelated temporary VIP expiry is due.
     internal T ReadAdminNoticeProjection<T>(Func<SaveData, T> projection)
-    {
-        lock (_gate) { ValidateAuthorityOnDisk(); return projection(_data); }
-    }
+        => ReadUnsettledProjection(projection);
 
     // Activity polling returns detached projections without cloning unrelated battle history.
     internal T ReadActivityProjection<T>(Func<SaveData, T> projection)
     {
         lock (_gate) { ValidateAuthorityOnDisk(); SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness(); return projection(_data); }
+    }
+
+    internal T ReadActivityProjectionWithVersion<T>(Func<SaveData, object, T> projection)
+    {
+        lock (_gate)
+        {
+            ValidateAuthorityOnDisk();
+            SettleTemporaryVipBeforeBusiness();
+            SettleTimedDressBeforeBusiness();
+            return projection(_data, _snapshotVersion);
+        }
     }
 
     internal (uint Rank, uint HighestRank)? ReadArenaRanks(ulong accountId)
@@ -1355,6 +1617,37 @@ public sealed class LocalStore
 
     public T Commit<T>(Func<SaveData, T> mutation) => CommitCore(mutation);
 
+    // These battle entry points cannot change paid-equipment receipts before assembling their own formation.
+    internal T CommitWithBattleEquipmentKeys<T>(ulong owner, Func<SaveData, IReadOnlyList<string>, T> mutation) =>
+        CommitCore(draft => mutation(draft, ActivityReceiptReadIndex.PublishedEquipmentKeys(_data, owner)));
+
+    internal T CommitWithBattleEquipmentOwners<T>(Func<SaveData, Func<ulong, IReadOnlyList<string>>, T> mutation) =>
+        CommitCore(draft =>
+        {
+            var published = _data;
+            return mutation(draft, owner => ActivityReceiptReadIndex.PublishedEquipmentKeys(published, owner));
+        });
+
+    // Only the forbidden shop's exact transaction can use these keys before it appends its own receipt.
+    internal T CommitWithForbiddenShopKeys<T>(ulong owner, Func<SaveData, SaveData, IReadOnlyList<string>, T> mutation) =>
+        CommitCore(draft => mutation(draft, _data, ActivityReceiptReadIndex.PublishedForbiddenShopKeys(_data, owner)));
+
+    // World settlement does not append or change equipment-payment receipts.
+    internal T CommitWorldRead<T>(ulong owner, Func<SaveData, IReadOnlyList<string>, T> mutation, bool prepareCheckpoint = false)
+    {
+        var timing = StoreCommitEvents.Log.IsEnabled() ? new WorldCommitTiming() : null;
+        Action? prewrite = null;
+        var result = CommitCore(draft => mutation(draft, ActivityReceiptReadIndex.PublishedEquipmentKeys(_data, owner)),
+            timing: timing, checkpointWork: prepareCheckpoint ? work => prewrite = work : null, reuseWorldCloneScratch: true);
+        if (prewrite is not null)
+        {
+            prewrite();
+            if (timing is not null) timing.OutsideCheckpoint = timing.Split();
+        }
+        if (timing is not null) StoreCommitEvents.Log.Complete(timing);
+        return result;
+    }
+
     // Resolve exact idempotent receipts under the same lock as the first writer without advancing publication.
     internal T ResolveOrCommit<T>(Func<SaveData, T?> resolve, Func<SaveData, T> mutation) where T : class
     {
@@ -1367,47 +1660,169 @@ public sealed class LocalStore
         }
     }
 
-    private T CommitCore<T>(Func<SaveData, T> mutation)
+    // An exact no-op may reuse the published work, but a due settlement must remain in the original atomic draft.
+    internal T ResolveNoOpOrCommit<T>(Func<SaveData, T?> resolve, Func<SaveData, T> mutation,
+        Func<SaveData, bool>? canTryNoOp = null) where T : class
     {
         lock (_gate)
         {
+            if (_mutationOrCaptureActive)
+                throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
+            ValidateAuthorityOnDisk();
+            RequireNoPendingCrossBatch(_path, _data);
+            if (canTryNoOp?.Invoke(_data) == false || HasAutomaticSettlementWorkLocked())
+                return CommitCore(mutation);
+            return resolve(_data) ?? CommitCore(mutation);
+        }
+    }
+
+    internal WorldPublicationStamp ResolveUnchangedShopStamp(SaveData draft, WorldPublicationStamp draftStamp)
+    {
+        if (!Monitor.IsEntered(_gate) || !ReferenceEquals(draft, _activeDraft) || _activeShopPreludeChanged is not { } preludeChanged)
+            throw new InvalidOperationException("A shop publication stamp requires the current prepared shop draft.");
+        return preludeChanged ? draftStamp : WorldPublicationPolicy.ForAccount(_data, draftStamp.AccountId);
+    }
+
+    // Only battle draft paths that cannot change paid equipment receipts may use the published selection.
+    internal IReadOnlyList<string> ReadBattleEquipmentKeysInDraft(SaveData draft, ulong owner)
+    {
+        RequireActiveDraft(draft, "Battle equipment history selection");
+        return ActivityReceiptReadIndex.PublishedEquipmentKeys(_data, owner);
+    }
+
+    private void RequireActiveDraft(SaveData draft, string operation)
+    {
+        if (!Monitor.IsEntered(_gate) || _activeDraft is null || !ReferenceEquals(draft, _activeDraft))
+            throw new InvalidOperationException(operation + " requires the exact active store draft.");
+    }
+
+    internal void RegisterFinalReceipt(SaveData draft, string key, OperationRecord record)
+    {
+        RequireActiveDraft(draft, "Final receipt registration");
+        FormationReceiptPolicy.RegisterForStoreFinalAudit(draft, key, record);
+    }
+
+    internal void RegisterFinalFieldFightTransfer(SaveData draft, string key, OperationRecord action,
+        Func<(string Key, OperationRecord Record)> createTerminal)
+    {
+        RequireActiveDraft(draft, "Final receipt registration");
+        FormationReceiptPolicy.RegisterFieldFightTransferForStoreFinalAudit(draft, key, action, createTerminal);
+    }
+
+    internal void PrepareCrossMutation(Action<SaveData> mutation, Action<SaveData> keepDraft) =>
+        CommitCore(data => { mutation(data); return true; }, keepDraft);
+
+    internal void AdoptCrossSnapshot(SaveData data)
+    {
+        if (!Monitor.IsEntered(_gate))
+            throw new InvalidOperationException("Cross batch must hold all home-zone locks while publishing.");
+        PublishInMemorySnapshot(data);
+    }
+
+    private void PublishInMemorySnapshot(SaveData data)
+    {
+        _data = data;
+        _snapshotVersion = new();
+        // A validated Ready scalar is only valid for its owner in this exact published version.
+        _publishedTemporaryVipReady.Clear();
+    }
+
+    internal void InvalidateCrossBatch() => _crossBatchInvalidated = true;
+
+    private T CommitCore<T>(Func<SaveData, T> mutation, Action<SaveData>? keepCrossDraft = null, WorldCommitTiming? timing = null,
+        Action<Action?>? checkpointWork = null, Func<bool>? unchangedShopRead = null,
+        Func<SaveData, (DateTimeOffset? VipAt, DateTimeOffset? DressAt, T? Result)>? probeShopRead = null,
+        Func<SaveData, bool>? holdForHiddenProof = null, bool reuseWorldCloneScratch = false)
+    {
+        lock (_gate)
+        {
+            if (timing is not null) timing.Wait = timing.Split();
             if (_mutationOrCaptureActive) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
             _mutationOrCaptureActive = true;
             try
             {
                 ValidateAuthorityOnDisk();
-                var pending = Clone(_data);
+                RequireNoPendingCrossBatch(_path, _data);
+                if (timing is not null) timing.Guards = timing.Split();
+                var shopRead = probeShopRead?.Invoke(_data);
+                if (shopRead is { Result: { } unchanged }) return unchanged;
+                var pending = _activeDraft = Clone(_data, reuseWorldCloneScratch);
+                ActivityReceiptReadIndex.SeedDraft(_data, pending);
+                if (timing is not null) timing.Clone = timing.Split();
                 WorldPublicationPolicy.Advance(pending);
                 var publication = pending.PublicationState;
+                var preludeChanged = false;
                 if (pending.TemporaryVipActivation is not null)
                 {
-                    _temporaryVipAcceptedAt = TemporaryVipBusinessTime();
-                    TemporaryVipService.SettleDue(pending, _temporaryVipAcceptedAt.Value);
+                    _temporaryVipAcceptedAt = shopRead?.VipAt ?? TemporaryVipBusinessTime();
+                    preludeChanged = TemporaryVipService.SettleDue(pending, _temporaryVipAcceptedAt.Value);
                 }
-                if (_timedDressClock is not null) _timedDressAcceptedAt = _timedDressBoundaryAt ?? TimedDressBusinessTime();
+                if (_timedDressClock is not null)
+                    _timedDressAcceptedAt = shopRead?.DressAt ?? _timedDressBoundaryAt ?? TimedDressBusinessTime();
                 if (pending.Accounts.Any(x => x.DressState?.Timed is not null))
                 {
                     var timedAt = _timedDressAcceptedAt ?? throw new InvalidOperationException("Timed dress mutation requires explicit bound clock.");
-                    DressService.ValidateTimedTime(pending, timedAt); _timedDressSettlement!(pending, timedAt);
+                    // The VIP prelude changes profile and balances, not the committed dress ownership or deadline.
+                    if (HasTimedDressExpiry(timedAt))
+                    {
+                        _timedDressSettlement!(pending, timedAt);
+                        preludeChanged = true;
+                    }
                 }
+                if (unchangedShopRead is not null) _activeShopPreludeChanged = preludeChanged;
+                if (timing is not null) timing.Prelude = timing.Split();
                 var result = mutation(pending);
+                if (timing is not null) timing.Business = timing.Split();
                 if (pending.PublicationState != publication)
                     throw new InvalidDataException("Business mutation/capture cannot replace or roll back the store-owned publication clock.");
-                LevelGiftExchangeMigration.ObserveProgress(_data, pending);
-                SevenDayRebateService.ObserveProgress(_data, pending);
-                SevenDayRebateService.ValidateCoverage(pending);
-                FormationReceiptPolicy.Validate(pending);
-                AdminNoticeService.ValidateState(pending);
-                WriteSnapshot(_path, pending, create: false);
-                _data = pending;
+                if (pending.SchemaVersion != _data.SchemaVersion)
+                    throw new InvalidDataException("Business mutation cannot change the store-owned save format.");
+                // These shop-only observations made no world, shelf, recruit-state or receipt changes.
+                if (!preludeChanged && unchangedShopRead?.Invoke() == true) return result;
+                if (holdForHiddenProof?.Invoke(pending) != true)
+                    FinishMutation(pending, keepCrossDraft, timing, checkpointWork);
                 return result;
             }
-            finally { _temporaryVipAcceptedAt = null; _timedDressAcceptedAt = null; _mutationOrCaptureActive = false; }
+            finally { _activeDraft = null; _activeShopPreludeChanged = null; _temporaryVipAcceptedAt = null; _timedDressAcceptedAt = null; _mutationOrCaptureActive = false; }
         }
+    }
+
+    private void FinishMutation(SaveData pending, Action<SaveData>? keepCrossDraft = null,
+        WorldCommitTiming? timing = null, Action<Action?>? checkpointWork = null)
+    {
+        HandbookDiscovery.Observe(_data, pending);
+        LevelGiftExchangeMigration.ObserveProgress(_data, pending);
+        SevenDayRebateService.ObserveProgress(_data, pending);
+        if (timing is not null) timing.Observers = timing.Split();
+        FormationReceiptPolicy.ValidateCommit(pending, _data);
+        ForbiddenService.ValidatePrivilegeChanges(_data, pending);
+        AdminNoticeService.ValidateState(pending);
+        if (timing is not null) timing.Audit = timing.Split();
+        if (keepCrossDraft is not null)
+        {
+            keepCrossDraft(pending);
+            return;
+        }
+
+        if (_checkpoints is null)
+        {
+            WriteSnapshot(_path, pending, create: false);
+            if (timing is not null) timing.Publish = timing.Split();
+        }
+        else
+        {
+            var snapshot = RenderSnapshot(pending, _checkpoints.Snapshot.Length);
+            if (timing is not null) timing.Serialize = timing.Split();
+            _checkpoints.Publish(snapshot, timing);
+        }
+        PublishInMemorySnapshot(pending);
+        checkpointWork?.Invoke(_checkpoints?.ReserveCompaction());
     }
 
     private void ValidateAuthorityOnDisk()
     {
+        if (_crossBatchInvalidated)
+            throw new InvalidDataException("A committed cross-store batch needs recovery; close the host and reopen the full save set.");
         var actual=FormationReceiptPolicy.LoadAuthority(_path);var expected=_data.FormationReceiptAuthority;
         if(expected is null)
         {
@@ -1418,17 +1833,40 @@ public sealed class LocalStore
             !CryptographicOperations.FixedTimeEquals(actual.SigningKey,expected.SigningKey) || actual.PublicationActivationId != expected.PublicationActivationId || actual.TitleActivationSha256!=expected.TitleActivationSha256||actual.TitleAcquisitionActivationSha256!=expected.TitleAcquisitionActivationSha256 || actual.MineActivationSha256!=expected.MineActivationSha256)
             throw new InvalidDataException("The open store's independent formation authority was removed or changed.");
     }
-    private SaveData Clone(SaveData data)
+    private SaveData Clone(SaveData data, bool reuseWorldScratch = false)
     {
         _cloneConverter.Begin();
+        MemoryStream? scratch = null;
         try
         {
-            var copy=JsonSerializer.Deserialize<SaveData>(JsonSerializer.SerializeToUtf8Bytes(data, _cloneJson), _cloneJson)!;
-            copy.FormationReceiptAuthority=data.FormationReceiptAuthority;return copy;
+            ReadOnlySpan<byte> json;
+            if (reuseWorldScratch)
+            {
+                scratch = _worldCloneScratch ??= new(_cloneJson.DefaultBufferSize);
+                JsonSerializer.Serialize(scratch, data, _cloneJson);
+                json = scratch.GetBuffer().AsSpan(0, checked((int)scratch.Length));
+            }
+            else json = JsonSerializer.SerializeToUtf8Bytes(data, _cloneJson);
+
+            var copy = JsonSerializer.Deserialize<SaveData>(json, _cloneJson)!;
+            copy.FormationReceiptAuthority = data.FormationReceiptAuthority;
+            return copy;
         }
-        finally { _cloneConverter.End(); }
+        finally
+        {
+            try
+            {
+                // Only cleared capacity survives a world clone, never bytes or draft references.
+                if (scratch is not null)
+                {
+                    scratch.GetBuffer().AsSpan(0, checked((int)scratch.Length)).Clear();
+                    scratch.SetLength(0);
+                }
+            }
+            finally { _cloneConverter.End(); }
+        }
     }
-    // The store gate owns each temporary table; only serializer metadata survives a clone.
+    // Each clone owns its original byte-array table under the store gate.
     private sealed class CloneByteArrayConverter : JsonConverter<byte[]>
     {
         private readonly List<byte[]> _buffers = [];
@@ -1469,7 +1907,31 @@ public sealed class LocalStore
             finally { if (owned && !complete) File.Delete(target); }
         }
     }
-    internal static void WriteFormationMigration(string path,SaveData data)=>WriteSnapshot(path,data,create:false);
+    internal static void WriteFormationMigration(string path,SaveData data)
+    {
+        if (SaveCheckpointStorage.HasPointer(path))
+            throw new InvalidOperationException("This legacy-only migration requires a restored portable snapshot, not an active checkpoint root.");
+        RequireNoPendingCrossBatch(path, data);
+        WriteSnapshot(path, data, create:false);
+    }
+
+    private static void RequireNoPendingCrossBatch(string path, SaveData data)
+    {
+        if (data.FormationReceiptAudit?.CrossFoundation is not null)
+        {
+            if (File.Exists(CrossBatchJournal.IntentPath(CrossWorldStore.DefaultPathForPrimary(path))))
+                throw new InvalidDataException("Recover the pending cross-save batch before changing a primary home.");
+        }
+        else if (data.FormationReceiptAudit?.CrossHomeZone is not null)
+        {
+            for (var dir = Directory.GetParent(Path.GetFullPath(path)); dir is not null; dir = dir.Parent)
+            {
+                var shared = Path.Combine(dir.FullName, CrossWorldStore.FileName);
+                if (File.Exists(CrossBatchJournal.IntentPath(shared)))
+                    throw new InvalidDataException("Recover the pending cross-save batch before changing a secondary home.");
+            }
+        }
+    }
 
     private static bool IsHex(string value, int length) =>
         value is not null && value.Length == length && value.All(char.IsAsciiHexDigit);
@@ -1515,20 +1977,23 @@ public sealed class LocalStore
         // The local edition's approved common level range is 1..180.
         if (heroes.Any(hero => hero.HeroDefinitionId == 0 || hero.Level is < 1 or > 180 || hero.AwakeningItemIds.Count != 4))
             throw new InvalidDataException($"Saved account {account.AccountId} contains an invalid hero definition, level or awakening slot shape.");
-        var heroIds = heroes.Select(hero => hero.HeroInstanceId).ToArray();
-        if (heroIds.Length == 0 || heroIds.Any(id => id == 0) || heroIds.Distinct().Count() != heroIds.Length ||
-            partners.States.Count != heroIds.Length || partners.States.Select(state => state.HeroInstanceId).Distinct().Count() != heroIds.Length ||
-            partners.States.Any(state => !heroIds.Contains(state.HeroInstanceId)))
+        var heroIds = heroes.Select(hero => hero.HeroInstanceId).ToHashSet();
+        if (heroIds.Count == 0 || heroIds.Contains(0) || heroIds.Count != heroes.Length || partners.States.Count != heroes.Length)
             throw new InvalidDataException($"Saved account {account.AccountId} has inconsistent hero and partner identities.");
-        if (heroes.Length > PartnerCatalog.MaximumOwnedCount || (account.NextHeroInstanceId is null ? heroIds.Length != 1 || heroIds[0] != 1 :
+        var partnerById = new Dictionary<ulong, PartnerDevelopmentState>(partners.States.Count);
+        foreach (var partner in partners.States)
+            if (!heroIds.Contains(partner.HeroInstanceId) || !partnerById.TryAdd(partner.HeroInstanceId, partner))
+                throw new InvalidDataException($"Saved account {account.AccountId} has inconsistent hero and partner identities.");
+        if (heroes.Length > PartnerCatalog.MaximumOwnedCount || (account.NextHeroInstanceId is null ? heroes.Length != 1 || !heroIds.Contains(1) :
             account.NextHeroInstanceId < 2 || heroIds.Any(id => id >= account.NextHeroInstanceId)))
             throw new InvalidDataException($"Saved account {account.AccountId} has invalid partner capacity or allocation cursor.");
         foreach (var hero in heroes)
         {
-            CultivationCatalog.ValidateShape(partners.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId), hero);
-            TrainingCatalog.ValidateShape(partners.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId));
+            var partner = partnerById[hero.HeroInstanceId];
+            CultivationCatalog.ValidateShape(partner, hero);
+            TrainingCatalog.ValidateShape(partner);
             AwakeningCatalog.ValidateShape(hero);
-            PartnerCatalog.ValidateMaterialShape(hero, partners.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId));
+            PartnerCatalog.ValidateMaterialShape(hero, partner);
         }
         InventoryRewards.ValidateEquipment(account, world);
         SoulBoneService.ValidateShape(account, world);
@@ -1563,22 +2028,49 @@ public sealed class LocalStore
         if (recoveryEnabled) ResourceRecovery.Validate(world);
     }
 
-    private static void WriteSnapshot(string path, SaveData data, bool create)
+    private static void WriteSnapshot(string path, SaveData data, bool create) =>
+        StoreSnapshotWrite.Publish(path, create, file => SerializeSnapshot(file, data));
+
+    private static void SerializeSnapshot(Stream file, SaveData data)
     {
-        var pendingPath = path + ".pending-" + Guid.NewGuid().ToString("N");
-        try
+        // F31 rejects v2 instead of loading and dropping newer progress during its next write.
+        if (data.SchemaVersion == LegacySchemaVersion &&
+            (data.Accounts.Any(a => a.FoeInvasions is not null || a.ClaimedHandbookRewardKeys is not null ||
+                a.HallOfFame is not null || a.DiscoveredHandbookDefinitions is not null) ||
+             data.Operations.Values.Any(operation => operation.FoeBattle is not null)))
+            data.SchemaVersion = ProgressSchemaVersion;
+        JsonSerializer.Serialize(file, data, SaveWriteJson);
+    }
+
+    internal static void WriteCrossDraft(string path, SaveData data)
+    {
+        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        SerializeSnapshot(file, data);
+        file.Flush(flushToDisk: true);
+    }
+
+    private static ReadOnlyMemory<byte> RenderSnapshot(SaveData data, int previousSize)
+    {
+        // The old committed bytes remain immutable; reserve slack for normal growth and keep the exact written slice.
+        var capacity = previousSize <= int.MaxValue - 4096 ? previousSize + 4096 : previousSize;
+        using var buffer = new MemoryStream(capacity);
+        SerializeSnapshot(buffer, data);
+        if (!buffer.TryGetBuffer(out var written))
+            throw new InvalidOperationException("Snapshot serialization did not expose its owned byte buffer.");
+        return written.AsMemory();
+    }
+
+    internal Action? StageCrossSnapshot(string stage, SaveData draft)
+    {
+        if (!Monitor.IsEntered(_gate)) throw new InvalidOperationException("Cross publication requires its home writer lock.");
+        if (_checkpoints is null)
         {
-            using (var file = new FileStream(pendingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(file, data, Json);
-                file.Flush(flushToDisk: true);
-            }
-            if (create) File.Move(pendingPath, path, overwrite: false);
-            else File.Replace(pendingPath, path, destinationBackupFileName: null);
+            WriteCrossDraft(stage, draft);
+            _ = ValidateSnapshot(File.ReadAllBytes(stage), draft.FormationReceiptAuthority, requireAuthority: true);
+            return null;
         }
-        finally
-        {
-            if (File.Exists(pendingPath)) File.Delete(pendingPath);
-        }
+        var snapshot = RenderSnapshot(draft, _checkpoints.Snapshot.Length);
+        _ = ValidateSnapshot(snapshot.Span, draft.FormationReceiptAuthority, requireAuthority: true);
+        return _checkpoints.Stage(stage, snapshot);
     }
 }

@@ -27,6 +27,9 @@ public sealed partial class ArenaService
     private readonly uint[] _items;
     private readonly Func<int, int> _rewardDraw;
     private readonly Func<int, int> _battleDraw;
+    private uint _homeZoneId = 1;
+    private string _homeZoneName = "本地区";
+    internal void BindHomeZone(uint zoneId, string name) { _homeZoneId = zoneId; _homeZoneName = name; }
     public ArenaCatalog Catalog => _catalog;
     public ArenaService(LocalStore store, TimeProvider clock, string catalogRoot, Func<int, int>? rewardDraw = null, Func<int, int>? battleDraw = null)
     {
@@ -60,7 +63,12 @@ public sealed partial class ArenaService
     }
     private static AccountRecord Account(SaveData data, ulong id) => data.Accounts.SingleOrDefault(a => a.AccountId == id) ?? throw Reject(ResultCode.InvalidCredentials, "The arena account does not exist.");
     private static EnterWorldResponse World(AccountRecord account) => account.World is null ? throw Reject(ResultCode.RoleRequired, "Arena requires an actual created role.") : EnterWorldResponse.Parser.ParseFrom(account.World);
-    private (AccountRecord Account, EnterWorldResponse World) Read(SaveData data, ulong id, DateTimeOffset now)
+    private (AccountRecord Account, EnterWorldResponse World) Read(SaveData data, ulong id, DateTimeOffset now,
+        IReadOnlyList<string>? equipmentKeys = null, DungeonService.BattleTrainingInputs? training = null) =>
+        ReadPrepared(data, id, now, out _, equipmentKeys, training);
+
+    private (AccountRecord Account, EnterWorldResponse World) ReadPrepared(SaveData data, ulong id, DateTimeOffset now,
+        out IReadOnlyList<BattleCombatant> actors, IReadOnlyList<string>? equipmentKeys = null, DungeonService.BattleTrainingInputs? training = null)
     {
         RequireCurrent(data);
         var account = Account(data, id);
@@ -74,14 +82,14 @@ public sealed partial class ArenaService
         if (world.Wallet.Baseline.Currencies.Count(c => c.CurrencyId == 59) != 1)
             throw new InvalidDataException("Arena requires an explicit reputation59 balance; run the backed-up arena migration.");
         ResourceRecovery.Settle(world, now);
-        _ = Prepare(data, account, world, now);
+        actors = Prepare(data, account, world, now, equipmentKeys: equipmentKeys, training: training);
         return (account, world);
     }
     private void Enroll(SaveData data, AccountRecord account, EnterWorldResponse world, long now)
     {
         if (account.Arena is not null)
             return;
-        ValidateQuotaState(world.Shop.Baseline, LegacyPurchases(data, account.AccountId), [], 0, now, null);
+        ValidateQuotaState(world.Shop.Baseline, LegacyPurchases(data, account.AccountId), null, 0, now, null);
         var state = data.Arena!;
         var rank = state.NextRank;
         state.NextRank = checked(rank + 1);
@@ -96,45 +104,57 @@ public sealed partial class ArenaService
             Candidates = []
         };
     }
-    public GetArenaSnapshotResponse Snapshot(ulong accountId) => _store.Commit(data =>
+    public GetArenaSnapshotResponse Snapshot(ulong accountId) => _store.CommitWithBattleEquipmentOwners((data, equipmentKeys) =>
     {
         var now = _clock.GetUtcNow();
         SettleDue(data, now);
-        var (account, world) = Read(data, accountId, now);
+        var (account, world) = ReadPrepared(data, accountId, now, out var selfActors, equipmentKeys(accountId));
         Enroll(data, account, world, now.ToUnixTimeMilliseconds());
         RecruitService.Settle(world.Shop.Baseline, now);
-        var state = Projection(data, account, world, true, now);
+        var state = Projection(data, account, world, true, now, equipmentKeys, selfActors);
         account.World = world.ToByteArray();
         return new GetArenaSnapshotResponse { State = state };
     });
-    public ListArenaRankingsResponse Rankings(ulong accountId) => _store.Commit(data =>
+    public ListArenaRankingsResponse Rankings(ulong accountId) => _store.CommitWithBattleEquipmentOwners((data, equipmentKeys) =>
     {
         var now = _clock.GetUtcNow();
         SettleDue(data, now);
-        var (account, world) = Read(data, accountId, now);
+        var (account, world) = ReadPrepared(data, accountId, now, out var selfActors, equipmentKeys(accountId));
         Enroll(data, account, world, now.ToUnixTimeMilliseconds());
         RecruitService.Settle(world.Shop.Baseline, now);
-        var response = new ListArenaRankingsResponse { State = Projection(data, account, world, true, now) };
-        response.Rankings.Add(data.Arena!.Ranks.Where(p => p.Key <= 1000).OrderBy(p => p.Key).Select(p => Player(data, p.Value, p.Key, false, now)));
+        var response = new ListArenaRankingsResponse { State = Projection(data, account, world, true, now, equipmentKeys, selfActors) };
+        response.Rankings.Add(data.Arena!.Ranks.Where(p => p.Key <= 1000).OrderBy(p => p.Key).Select(p => Player(data, p.Value, p.Key, false, now, equipmentKeys)));
         account.Arena!.RankingCandidates = data.Arena.Ranks.Where(p => p.Key <= 1000).ToDictionary(p => p.Key, p => p.Value);
         account.World = world.ToByteArray();
         return response;
     });
-    public GetPublicPlayerFormationResponse Formation(ulong accountId, GetPublicPlayerFormationRequest request) => _store.Commit(data =>
+    public GetPublicPlayerFormationResponse Formation(ulong accountId, GetPublicPlayerFormationRequest request) => _store.CommitWithBattleEquipmentOwners((data, equipmentKeys) =>
     {
-        if (request.TargetZoneId is not (0 or 1) || request.TargetRank == 0 || !request.TargetRobot && request.TargetPlayerId == 0)
+        if (request.TargetZoneId != 0 && request.TargetZoneId != _homeZoneId || request.TargetRank == 0 || !request.TargetRobot && request.TargetPlayerId == 0)
             throw Reject(ResultCode.BadPayload, "竞技阵容目标身份不完整或不属于本地区。");
         var now = _clock.GetUtcNow();
         SettleDue(data, now);
-        var (account, world) = Read(data, accountId, now);
+        var (account, world) = Read(data, accountId, now, equipmentKeys(accountId));
         if (account.Arena is null)
             throw Reject(ResultCode.RequestConflict, "先读取真实竞技候选。");
         var seat = Target(data, account, request.TargetRank, request.TargetRobot, request.TargetPlayerId, inspect: true);
-        var result = new GetPublicPlayerFormationResponse { Player = Player(data, seat, request.TargetRank, true, now) };
+        var result = new GetPublicPlayerFormationResponse { Player = Player(data, seat, request.TargetRank, true, now, equipmentKeys) };
         account.World = world.ToByteArray();
         return result;
     });
-    private ArenaState Projection(SaveData data, AccountRecord account, EnterWorldResponse world, bool publish, DateTimeOffset now)
+
+    internal ArenaPlayer InspectPublicPlayer(SaveData data, ulong roleAccountId, uint zoneId, string zoneName, uint rank,
+        DateTimeOffset now, IReadOnlyList<string> equipmentKeys)
+    {
+        var account = Account(data, roleAccountId);
+        var world = World(account);
+        var player = PlayerForWorld(data, account, world, rank, lineup: true, now, equipmentKeys: equipmentKeys);
+        player.ZoneId = zoneId;
+        player.ZoneName = zoneName;
+        return player;
+    }
+    private ArenaState Projection(SaveData data, AccountRecord account, EnterWorldResponse world, bool publish, DateTimeOffset now,
+        Func<ulong,IReadOnlyList<string>>? equipmentKeys = null, IReadOnlyList<BattleCombatant>? selfActors = null)
     {
         var record = account.Arena!;
         var result = new ArenaState
@@ -160,12 +180,20 @@ public sealed partial class ArenaService
             ranks.Add(half);
         if (publish)
             record.Candidates = ranks.Where(r => r != record.Rank).ToDictionary(r => r, r => data.Arena!.Ranks[r]);
-        result.Opponents.Add(ranks.Order().Select(r => r == record.Rank ? PlayerForWorld(data, account, world, r, false, now) : Player(data, data.Arena!.Ranks[r], r, false, now)));
+        // Enrollment and recruit settlement do not change the accepted combat inputs.
+        result.Opponents.Add(ranks.Order().Select(rank =>
+        {
+            if (rank != record.Rank) return Player(data, data.Arena!.Ranks[rank], rank, false, now, equipmentKeys);
+            return selfActors is null
+                ? PlayerForWorld(data, account, world, rank, false, now, equipmentKeys: equipmentKeys?.Invoke(account.AccountId))
+                : PlayerForPreparedWorld(account, world, rank, false, selfActors);
+        }));
         result.RankRewards.Add(_catalog.RankRewards.Select(r => r.Clone()));
         result.PrestigePurchases.Add(_catalog.Products.Values.Select(p => PurchaseState(world, p, now)));
         return PublishPeakRoadEntry(data, world, result);
     }
-    private ArenaPlayer Player(SaveData data, ArenaSeat seat, uint rank, bool lineup, DateTimeOffset now)
+    private ArenaPlayer Player(SaveData data, ArenaSeat seat, uint rank, bool lineup, DateTimeOffset now,
+        Func<ulong,IReadOnlyList<string>>? equipmentKeys = null)
     {
         if (seat.Robot)
         {
@@ -182,8 +210,8 @@ public sealed partial class ArenaService
                 AvatarId = _catalog.MonsterAppearance(main.Hero.HeroDefinitionId).Icon,
                 Quality = main.DisplayQuality,
                 CombatPower = actors.Aggregate(0uL, (n, a) => checked(n + a.Hero.CombatPower)),
-                ZoneId = 1,
-                ZoneName = "本地区"
+                ZoneId = _homeZoneId,
+                ZoneName = _homeZoneName
             };
             if (lineup)
                 value.Lineup.Add(actors.Select(actor => new ArenaLineupMember
@@ -202,12 +230,14 @@ public sealed partial class ArenaService
         }
         var account = Account(data, seat.Identity);
         var world = World(account);
-        _ = Prepare(data, account, world, now);
-        return PlayerForWorld(data, account, world, rank, lineup, now);
+        return PlayerForWorld(data, account, world, rank, lineup, now, equipmentKeys: equipmentKeys?.Invoke(account.AccountId));
     }
-    private ArenaPlayer PlayerForWorld(SaveData data, AccountRecord account, EnterWorldResponse world, uint rank, bool lineup, DateTimeOffset now, SoulCoreBattleRoleInputs.HistorySelection? history = null)
+    private ArenaPlayer PlayerForWorld(SaveData data, AccountRecord account, EnterWorldResponse world, uint rank, bool lineup, DateTimeOffset now,
+        SoulCoreBattleRoleInputs.HistorySelection? history = null, IReadOnlyList<string>? equipmentKeys = null) =>
+        PlayerForPreparedWorld(account, world, rank, lineup, Prepare(data, account, world, now, history, equipmentKeys: equipmentKeys));
+
+    private ArenaPlayer PlayerForPreparedWorld(AccountRecord account, EnterWorldResponse world, uint rank, bool lineup, IReadOnlyList<BattleCombatant> actors)
     {
-        var actors = Prepare(data, account, world, now, history);
         var main = actors.Single(a => a.HiddenWeapon is null && a.Hero.HeroInstanceId == 1);
         var role = world.Profile.Baseline.Role;
         var result = new ArenaPlayer
@@ -222,8 +252,8 @@ public sealed partial class ArenaService
             AvatarId = role.AvatarId,
             Quality = main.DisplayQuality,
             Sex = (uint)role.Sex,
-            ZoneId = 1,
-            ZoneName = "本地区"
+            ZoneId = _homeZoneId,
+            ZoneName = _homeZoneName
         };
         if (lineup)
             result.Lineup.Add(actors.Where(a => a.HiddenWeapon is null).Select(a => new ArenaLineupMember
@@ -242,10 +272,16 @@ public sealed partial class ArenaService
             }));
         return result;
     }
-    private IReadOnlyList<BattleCombatant> Prepare(SaveData data, AccountRecord account, EnterWorldResponse world, DateTimeOffset now,SoulCoreBattleRoleInputs.HistorySelection? history=null)
+    private IReadOnlyList<BattleCombatant> Prepare(SaveData data, AccountRecord account, EnterWorldResponse world, DateTimeOffset now,SoulCoreBattleRoleInputs.HistorySelection? history=null,
+        FormationReceiptPolicy.StartupAudit? startupAudit = null, IReadOnlyList<string>? equipmentKeys = null,
+        DungeonService.BattleTrainingInputs? training = null)
     {
         // The shared dungeon boundary validates first, then recomputes this actual account at the accepted instant.
-        return _battle.PrepareCurrentBattlePlayers(data, account, world, now,history,dressPvp:true);
+        if (equipmentKeys is null)
+            return _battle.PrepareCurrentBattlePlayers(data, account, world, now,history,dressPvp:true,startupAudit:startupAudit);
+        if (history is not null || startupAudit is not null)
+            throw new InvalidOperationException("Current equipment keys cannot stand in for frozen arena source history.");
+        return _battle.PrepareCurrentBattlePlayersWithEquipmentKeys(data,account,world,now,equipmentKeys,dressPvp:true,training:training);
     }
     private static IEnumerable<uint> SkillIds(BattleCombatant actor) => new[] { actor.Skills.Normal.Id, actor.Skills.Ultimate.Id }.Concat(actor.Skills.Combined is null ? [] : new[] { actor.Skills.Combined.Id }).Concat(actor.Skills.SuperCombined is null ? [] : new[] { actor.Skills.SuperCombined.Id });
     private static ArenaSeat Target(SaveData data, AccountRecord account, uint rank, bool? robot = null, ulong? identity = null, bool inspect = false)

@@ -9,7 +9,7 @@ using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
-public sealed class MonthCardService(LocalStore store,TimeProvider clock,string catalogRoot)
+public sealed partial class MonthCardService(LocalStore store,TimeProvider clock,string catalogRoot)
 {
     public const string Version=MonthCardCatalog.Version;
     public const string SourceSha256=MonthCardCatalog.SourceSha256;
@@ -38,16 +38,21 @@ public sealed class MonthCardService(LocalStore store,TimeProvider clock,string 
     public VoucherStateResponse GetState(ulong owner,VoucherStateRequest request)
     {
         ValidateWire(request,request.ToByteArray());
-        return store.ReadActivityProjection(data=>
-        {
-            var now=clock.GetUtcNow();Require(data,owner,now);
-            var a=WorldService.RequireAccount(data,owner);var w=WorldService.ReadSavedWorld(a);
-            // No payment ledger exists in this edition; only the authenticated VIP profile is projected.
-            var result=new VoucherStateResponse{VipExperience=w.Profile.Baseline.VipExperience,VipLevel=w.Profile.Baseline.VipLevel,ServerTimeMs=checked((ulong)now.ToUnixTimeMilliseconds())};
-            var product=new RechargeProduct{ProductId=ProductId,Name="月卡兑换券权益",ServiceKey="month_card_50",ProductType=RechargeProductType.Card,DurationDays=30};
-            product.DailyRewards.Add(Daily());result.Products.Add(product);
-            if(a.MonthCard is not null)result.Cards.Add(Card(a.MonthCard,now));return result;
-        });
+        return store.ReadActivityProjection(data=>ProjectState(data,WorldService.RequireAccount(data,owner),clock.GetUtcNow()));
+    }
+    internal static VoucherStateResponse ProjectState(SaveData data,AccountRecord a,DateTimeOffset now)
+    {
+        var w=WorldService.ReadSavedWorld(a);
+        var result=new VoucherStateResponse{VoucherBalance=a.VoucherBalance,VipExperience=w.Profile.Baseline.VipExperience,
+            VipLevel=w.Profile.Baseline.VipLevel,ServerTimeMs=checked((ulong)now.ToUnixTimeMilliseconds())};
+        if(data.FormationReceiptAudit?.NightMarketVouchers is null)return result;
+        Require(data,a.AccountId,now);
+        var product=new RechargeProduct{ProductId=ProductId,Name="普通月卡",ServiceKey="month_card_50",ProductType=RechargeProductType.Card,DurationDays=30,VoucherPrice=VoucherPrice};
+        product.ImmediateRewards.Add(PurchaseReward());
+        product.DailyRewards.Add(Daily());result.Products.Add(product);
+        if(a.MonthCard is not null)result.Cards.Add(Card(a.MonthCard,now));
+        VoucherCommerceService.ProjectState(data,a,now,result);
+        return result;
     }
     public ClaimRechargeCardResponse Claim(ulong owner,ClaimRechargeCardRequest request)
     {
@@ -58,13 +63,16 @@ public sealed class MonthCardService(LocalStore store,TimeProvider clock,string 
             if(!data.Operations.TryGetValue(key,out var saved))return null;
             CheckReplay(saved,hash,key,152);Require(data,owner,clock.GetUtcNow());
             var a=WorldService.RequireAccount(data,owner);var w=WorldService.ReadSavedWorld(a);ResourceRecovery.Settle(w,clock.GetUtcNow());
-            var result=ClaimRechargeCardResponse.Parser.ParseFrom(saved.Response);Reconcile(result.Mutation,w);result.Mutation.Card=Card(a.MonthCard!,clock.GetUtcNow());result.Mutation.Replayed=true;return result;
+            var result=ClaimRechargeCardResponse.Parser.ParseFrom(saved.Response);Reconcile(result.Mutation,w);result.Mutation.Card=Card(a.MonthCard!,clock.GetUtcNow());
+            result.Mutation.VoucherBalance=a.VoucherBalance;result.Mutation.Replayed=true;return result;
         },data=>
         {
             var now=clock.GetUtcNow();Require(data,owner,now);
             var a=WorldService.RequireAccount(data,owner);var w=WorldService.ReadSavedWorld(a);ResourceRecovery.Settle(w,now);var fact=Fact(data,a,w,request);
             var result=ApplyClaim(a,w,now);
-            Commit(data,a,w,key,hash,result.ToByteArray(),fact,now,152);return result;
+            Commit(data,a,w,key,hash,result.ToByteArray(),fact,now,152);
+            // The historical 152 receipt has no voucher-balance field; only the live response projects it.
+            result.Mutation.VoucherBalance=a.VoucherBalance;return result;
         });
     }
     private ClaimRechargeCardResponse ApplyClaim(AccountRecord a,EnterWorldResponse w,DateTimeOffset now)
@@ -121,18 +129,18 @@ public sealed class MonthCardService(LocalStore store,TimeProvider clock,string 
         d.Guilds?.NextSequence??0,d.GuildEconomy?.NextSequence??0,d.GuildResearch?.NextSequence??0,d.GuildDungeon?.NextSequence??0,
         d.GuildDungeonChapterRewards?.NextSequence??0,d.GuildDungeonTreasure?.NextSequence??0,d.GuildBoss?.NextSequence??0,d.GuildBossRewards?.NextSequence??0,GuildWarIncome.Current(d));}
     private static AccountRecord Before(MonthCardTransaction fact)=>JsonSerializer.Deserialize<AccountRecord>(fact.BeforeAccount)??throw new InvalidDataException("Month-card before-account missing.");
-    private static void Commit(SaveData d,AccountRecord a,EnterWorldResponse w,string key,string hash,byte[] response,MonthCardTransaction fact,DateTimeOffset now,uint command)
+    private void Commit(SaveData d,AccountRecord a,EnterWorldResponse w,string key,string hash,byte[] response,MonthCardTransaction fact,DateTimeOffset now,uint command)
     {
-        var op=new OperationRecord{RequestSha256=hash,Response=response,CommittedAtMs=now.ToUnixTimeMilliseconds(),ReceiptFormat=Version,
+        var op=new OperationRecord{RequestSha256=hash,Response=response,CommittedAtMs=now.ToUnixTimeMilliseconds(),ReceiptFormat=command==PurchaseCommand?PurchaseVersion:Version,
             ResourceRuleVersion=BanxiaResourceCatalog.Version,ResourceSourceSha256=BanxiaResourceCatalog.ManifestSha256,MonthCardTransaction=fact};
-        ValidateOperation(op,key,command);a.World=w.ToByteArray();d.Operations.Add(key,op);FormationReceiptPolicy.AddCurrent(d,key,op);
+        ValidateOperation(op,key,command);a.World=w.ToByteArray();d.Operations.Add(key,op);store.RegisterFinalReceipt(d,key,op);
     }
-    public static bool IsReceipt(OperationRecord op)=>op.ReceiptFormat==Version||op.MonthCardTransaction is not null;
+    public static bool IsReceipt(OperationRecord op)=>op.ReceiptFormat is Version or PurchaseVersion||op.MonthCardTransaction is not null;
     public static void ValidateOperation(OperationRecord op,string key,uint command)
     {
         if(!IsReceipt(op))return;
         _=MonthCardCatalog.Shared;
-        if(command is not (53 or 152)||op.ReceiptFormat!=Version||op.MonthCardTransaction is not{}fact||fact.SourceSha256!=SourceSha256||fact.BeforeAccount.Length==0||fact.Request.Length==0||
+        if(command is not (53 or 152 or PurchaseCommand)||op.ReceiptFormat!=(command==PurchaseCommand?PurchaseVersion:Version)||op.MonthCardTransaction is not{}fact||fact.SourceSha256!=SourceSha256||fact.BeforeAccount.Length==0||fact.Request.Length==0||
             op.ResourceRuleVersion!=BanxiaResourceCatalog.Version||op.ResourceSourceSha256!=BanxiaResourceCatalog.ManifestSha256||op.CommittedAtMs<=0||FormationReceiptPolicy.Hash(fact.Request)!=op.RequestSha256)
             throw new InvalidDataException($"Month-card receipt {key} lost source/input facts.");
         var a=Before(fact);var w=WorldService.ReadSavedWorld(a);var now=DateTimeOffset.FromUnixTimeMilliseconds(op.CommittedAtMs);ByteString id;
@@ -140,6 +148,15 @@ public sealed class MonthCardService(LocalStore store,TimeProvider clock,string 
         {
             if(command==53){var q=UseDirectItemRequest.Parser.ParseFrom(fact.Request);ValidateWire(q,fact.Request);id=q.OperationId;ApplyActivation(a,w,now);var expected=new ItemUseMutation{ConsumedQuantity=1};Reconcile(expected,w);
                 if(!expected.Equals(ItemUseMutation.Parser.ParseFrom(op.Response)))throw new InvalidDataException("Month-card activation differs from actual coupon debit.");}
+            else if(command==PurchaseCommand)
+            {
+                var q=PurchaseWithVouchersRequest.Parser.ParseFrom(fact.Request);ValidatePurchaseWire(q,fact.Request);id=q.OpId;
+                ApplyPurchase(a,now);
+                var diamonds=w.Wallet.Baseline.Currencies.Single(c=>c.CurrencyId==3);
+                diamonds.Balance=checked(diamonds.Balance+InitialDiamonds);
+                if(!PurchaseResponse(a,w,now).ToByteArray().AsSpan().SequenceEqual(op.Response))
+                    throw new InvalidDataException("Month-card purchase differs from exact coupon debit and initial diamond grant.");
+            }
             else{var q=ClaimRechargeCardRequest.Parser.ParseFrom(fact.Request);ValidateWire(q,fact.Request);id=q.OpId;
                 a.MonthCard=ClaimState(a.MonthCard,now);var result=ClaimRechargeCardResponse.Parser.ParseFrom(op.Response);
                 var c=w.Wallet.Baseline.Currencies.Single(c=>c.CurrencyId==3);c.Balance=checked(c.Balance+300);
@@ -161,7 +178,11 @@ public sealed class MonthCardService(LocalStore store,TimeProvider clock,string 
     public static void ValidateState(SaveData data)
     {
         var history=History(data).ToArray();
-        if(history.Length==0&&!data.Accounts.Any(a=>a.MonthCard is not null))return;
+        if(history.Length==0&&!data.Accounts.Any(a=>a.MonthCard is not null))
+        {
+            ActivityReceiptReadIndex.RecordMonthCards(data, new Dictionary<ulong, long>());
+            return;
+        }
         var activation=VoucherChainMigration.RequireCurrent(data);
         var states=new Dictionary<ulong,MonthCardAccountState>();var times=new Dictionary<ulong,long>();
         // O(signed registry history), not dictionary/hash order or a mutable derived claim counter.
@@ -178,11 +199,12 @@ public sealed class MonthCardService(LocalStore store,TimeProvider clock,string 
                 f.BossNextSequence>(data.GuildBoss?.NextSequence??0)||f.BossRewardNextSequence>(data.GuildBossRewards?.NextSequence??0)||
                 f.WarNextSequence>GuildWarIncome.Current(data)||op.GuildWarIncomePrefix is {} war&&f.WarNextSequence!=war.WarNextSequence)
                 throw new InvalidDataException("Month-card source prefix differs from actual signed domain history.");
-            states[before.AccountId]=row.Entry.Command==53?ActivateState(before.MonthCard,now):ClaimState(before.MonthCard,now);
+            states[before.AccountId]=row.Entry.Command==152?ClaimState(before.MonthCard,now):ActivateState(before.MonthCard,now);
             times[before.AccountId]=op.CommittedAtMs;
         }
         if(states.Keys.Any(id=>!data.Accounts.Any(a=>a.AccountId==id)))throw new InvalidDataException("Month-card history owner missing from save.");
         foreach(var a in data.Accounts)if(a.MonthCard!=states.GetValueOrDefault(a.AccountId))throw new InvalidDataException("Month-card account state differs from signed history.");
+        ActivityReceiptReadIndex.RecordMonthCards(data, times);
     }
     private static IEnumerable<(LegacyFormationReceipt Entry,OperationRecord Operation,int Index)> History(SaveData data)
     {
@@ -193,8 +215,17 @@ public sealed class MonthCardService(LocalStore store,TimeProvider clock,string 
     }
     private static void Require(SaveData d,ulong owner,DateTimeOffset now)
     {
-        _=MonthCardCatalog.Shared;var activation=VoucherChainMigration.RequireCurrent(d);
-        if(now.ToUnixTimeMilliseconds()<activation.AtMs||History(d).Any(r=>r.Entry.AccountId==owner&&r.Operation.CommittedAtMs>now.ToUnixTimeMilliseconds()))throw new InvalidDataException("Month-card clock predates signed history.");
+        _ = MonthCardCatalog.Shared;
+        var at = now.ToUnixTimeMilliseconds();
+        if (ActivityReceiptReadIndex.MonthCards(d) is { } times && d.FormationReceiptAudit?.NightMarketVouchers is { } verified)
+        {
+            if (at < verified.AtMs || at < times.GetValueOrDefault(owner))
+                throw new InvalidDataException("Month-card clock predates signed history.");
+            return;
+        }
+        var activation = VoucherChainMigration.RequireCurrent(d);
+        if (at < activation.AtMs || History(d).Any(r => r.Entry.AccountId == owner && r.Operation.CommittedAtMs > at))
+            throw new InvalidDataException("Month-card clock predates signed history.");
     }
     private static void CheckReplay(OperationRecord op,string hash,string key,uint command)
     {if(op.RequestSha256!=hash)throw Reject(ResultCode.RequestConflict,"操作编号已用于其他参数。");if(!IsReceipt(op))throw new InvalidDataException("Month-card replay receipt missing.");ValidateOperation(op,key,command);}

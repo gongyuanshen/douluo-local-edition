@@ -71,7 +71,7 @@ public sealed partial class SoulWeaponService(LocalStore store, TimeProvider clo
             var record = new OperationRecord { ReceiptFormat = Version, RequestSha256 = Hash(request.ToByteArray()), Response = JsonSerializer.SerializeToUtf8Bytes(receiptAfter), CommittedAtMs = at.ToUnixTimeMilliseconds() };
             data.Operations.Add(key, record);
             ValidateCommitted(data, record, OperationId(request), id, command);
-            FormationReceiptPolicy.AddCurrent(data, key, record);
+            store.RegisterFinalReceipt(data, key, record);
             return parser.ParseFrom(response.ToByteArray());
         });
     }

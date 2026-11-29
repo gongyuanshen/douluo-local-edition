@@ -107,10 +107,12 @@ public sealed partial class ArenaService
         var peaks = state.Seasons.Values.SelectMany(x => x.Participants.Values).Where(x => x.Matches > 0).GroupBy(x => x.AccountId).ToDictionary(x => x.Key, x => x.Max(p => p.PeakPower));
         if (peaks.Count != state.HighestObservedPower.Count || peaks.Any(x => !state.HighestObservedPower.TryGetValue(x.Key, out var value) || value != x.Value)) throw new InvalidDataException("GodKing historical observed peak was fabricated or dropped.");
     }
-    public void ValidateGodKingSourceReceipts(SaveData data)
+    public void ValidateGodKingSourceReceipts(SaveData data) => ValidateGodKingSourceReceipts(data, null);
+
+    internal void ValidateGodKingSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         ValidateGodKingState(data); if (data.GodKing is null) return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         foreach (var (key, operation) in data.Operations.Where(x => IsGodKingReceipt(x.Value))) ValidateGodKingSource(data, key, operation.GodKingReceipt!);
     }
     private void ValidateGodKingSource(SaveData data, string key, GodKingReceipt receipt)

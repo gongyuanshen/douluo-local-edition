@@ -15,7 +15,7 @@ public sealed partial class ArenaService
     public PurchaseArenaPrestigeItemResponse Purchase(ulong accountId, PurchaseArenaPrestigeItemRequest request)
     {
         PurchaseInput(request);
-        return _store.Commit(data => PurchaseCore(data, accountId, request, _clock.GetUtcNow()));
+        return _store.CommitWithBattleEquipmentKeys(accountId, (data, keys) => PurchaseCore(data, accountId, request, _clock.GetUtcNow(), keys));
     }
     public PurchaseShopItemResponse PurchaseViaShop(ulong accountId, PurchaseShopItemRequest request)
     {
@@ -23,10 +23,10 @@ public sealed partial class ArenaService
             throw Reject(ResultCode.BadPayload, "This shop bridge only accepts the complete source arena offers.");
         var canonical = new PurchaseArenaPrestigeItemRequest { OperationId = request.OpId, ProductId = request.OfferId - 1001000, Quantity = request.Quantity };
         PurchaseInput(canonical);
-        return _store.Commit(data =>
+        return _store.CommitWithBattleEquipmentOwners((data, equipmentKeys) =>
         {
             var now = _clock.GetUtcNow();
-            var result = PurchaseCore(data, accountId, canonical, now);
+            var result = PurchaseCore(data, accountId, canonical, now, equipmentKeys(accountId));
             var account = Account(data, accountId);
             var world = World(account);
             var mutation = new ShopMutation
@@ -38,7 +38,7 @@ public sealed partial class ArenaService
                 Items = { result.Grant.ItemStacks.Select(i => new ShopItemState { ItemId = i.ItemId, Quantity = i.Quantity }) },
                 Rewards = { result.Grant.Rewards.Select(r => new ShopRewardSummary { RewardType = r.RewardType, DefinitionId = r.DefinitionId, Quantity = r.Quantity }) }
             };
-            mutation = ArenaShopMarker.Attach(mutation, canonical.ProductId, result.Grant, result.Purchase, Projection(data, account, world, false, now), accountId);
+            mutation = ArenaShopMarker.Attach(mutation, canonical.ProductId, result.Grant, result.Purchase, Projection(data, account, world, false, now, equipmentKeys), accountId);
             return new PurchaseShopItemResponse { Mutation = mutation };
         });
     }
@@ -48,11 +48,11 @@ public sealed partial class ArenaService
         if (request.ProductId is < 1 or > 39 || request.Quantity == 0)
             throw Reject(ResultCode.BadPayload, "Arena purchase requires a source product1–39 and positive quote quantity.");
     }
-    private PurchaseArenaPrestigeItemResponse PurchaseCore(SaveData data, ulong id, PurchaseArenaPrestigeItemRequest request, DateTimeOffset now)
+    private PurchaseArenaPrestigeItemResponse PurchaseCore(SaveData data, ulong id, PurchaseArenaPrestigeItemRequest request, DateTimeOffset now, IReadOnlyList<string> equipmentKeys)
     {
         SettleDue(data, now);
-        ValidatePurchaseHistory(data, now.ToUnixTimeMilliseconds());
-        var (account, world) = Read(data, id, now);
+        ValidatePurchaseHistory(data, now.ToUnixTimeMilliseconds(), frozenQuotaProofs);
+        var (account, world) = Read(data, id, now, equipmentKeys);
         Enroll(data, account, world, now.ToUnixTimeMilliseconds());
         var key = Key(id, 71, request.OperationId);
         var fingerprint = Hash(request.ToByteArray());
@@ -162,7 +162,7 @@ public sealed partial class ArenaService
         if (id.Length != 16)
             throw Reject(ResultCode.BadPayload, "Arena writes require the original16-byte operation identity.");
     }
-    private static void Save(SaveData data, string key, IMessage request, IMessage response, ArenaReceipt receipt)
+    private void Save(SaveData data, string key, IMessage request, IMessage response, ArenaReceipt receipt)
     {data.Operations.Add(key, new OperationRecord
     {
         RequestSha256 = Hash(request.ToByteArray()),
@@ -177,7 +177,7 @@ public sealed partial class ArenaService
         TaskRuleVersion = receipt.Command is 61 or 62 ? TaskCatalog.Version : null,
         TaskSourceSha256 = receipt.Command is 61 or 62 ? TaskCatalog.ManifestSha256 : null
     });
-        if(HasCore(receipt)||receipt.FestivalWindowId is not null)FormationReceiptPolicy.AddCurrent(data,key,data.Operations[key]);
+        if(HasCore(receipt)||receipt.FestivalWindowId is not null)_store.RegisterFinalReceipt(data,key,data.Operations[key]);
     }
 }
 

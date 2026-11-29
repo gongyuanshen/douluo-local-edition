@@ -67,7 +67,7 @@ public sealed partial class LevelGiftService
             var operation = new OperationRecord { RequestSha256 = hash, Response = response.ToByteArray(), CommittedAtMs = at, ReceiptFormat = DiamondReceiptFormat,
                 ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256, LevelGiftDiamondPurchase = fact };
             ValidateDiamondOperation(operation, key, (ushort)CommandId.ExecuteActivityAction);
-            data.Operations.Add(key, operation); FormationReceiptPolicy.AddCurrent(data, key, operation); return response;
+            data.Operations.Add(key, operation); _store.RegisterFinalReceipt(data, key, operation); return response;
         });
     }
     private ResourceGrantCommit GrantDiamond(AccountRecord account, EnterWorldResponse world, DateTimeOffset now, LevelGiftDiamondTier tier)

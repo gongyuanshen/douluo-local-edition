@@ -15,11 +15,11 @@ public sealed partial class ArenaService
 
     private static IEnumerable<PeakRoadOpening> DuePeakClosures(SaveData data, DateTimeOffset now)
     {
-        if (data.PeakRoad is not { } activation) return [];
+        if (PeakRoadMigration.Owner(data) is not { } owner) return [];
         var at = now.ToUnixTimeMilliseconds();
         return data.Operations.Values.Select(row => row.PeakRoadReceipt?.Opening).OfType<PeakRoadOpening>()
             .Where(open => open.Period.ClosesAtMs <= at &&
-                !data.Operations.ContainsKey(PeakRoadMigration.EventKey(activation.SystemOwner, open.Period.Id, "close")))
+                !data.Operations.ContainsKey(PeakRoadMigration.EventKey(owner, open.Period.Id, "close")))
             .OrderBy(open => open.Period.ClosesAtMs);
     }
 
@@ -27,8 +27,9 @@ public sealed partial class ArenaService
     {
         if (data.PeakRoad is not { } active) return;
         var at = now.ToUnixTimeMilliseconds();
-        if (at < active.AtMs || data.Operations.Values.Any(row => row.PeakRoadReceipt?.AtMs > at))
-            throw new InvalidDataException("PeakRoad clock moved behind its last signed activity observation.");
+        DurableClockBehindException.ThrowIfBehind("PeakRoad activation", at, active.AtMs);
+        if (data.Operations.Values.FirstOrDefault(row => row.PeakRoadReceipt?.AtMs > at)?.PeakRoadReceipt is { } future)
+            throw new DurableClockBehindException("PeakRoad receipt", at, future.AtMs);
         foreach (var open in DuePeakClosures(data, now).ToArray())
         {
             var state = BuildPeak(data, open);
@@ -45,7 +46,7 @@ public sealed partial class ArenaService
                 MailService.ValidateMailbox(world.Mailbox);
                 account.World = world.ToByteArray();
             }
-            var owner = data.PeakRoad!.SystemOwner;
+            var owner = PeakRoadMigration.Owner(data)!.Value;
             var key = PeakRoadMigration.EventKey(owner, open.Period.Id, "close");
             var bytes = PeakBytes(closure);
             SavePeak(data, key, Hash(bytes), bytes, new("close", open.Period.Id, owner, closure.ObservedAtMs, bytes, Closing: closure));
@@ -98,7 +99,17 @@ public sealed partial class ArenaService
     {
         PeakRoadMigration.Validate(data);
         FormationReceiptPolicy.RequireCurrent(data);
-        var source = PeakMailSources(data).SingleOrDefault(award => award.MailId == mail.MailId);
+        VerifyPeakRoadMail(account, mail, PeakMailSources(data).SingleOrDefault(award => award.MailId == mail.MailId));
+    }
+
+    internal static Action<ulong, MailEntry> CreatePeakRoadMailVerifier(SaveData data, Action requireCurrent) =>
+        MailService.IndexedVerifier<ulong, PeakRoadAward>(
+            () => data.PeakRoad is null ? null : PeakMailSources(data).ToLookup(award => award.MailId),
+            (_, mail) => mail.MailId, mail => mail.Title == PeakRoadMailTitle,
+            () => { PeakRoadMigration.Validate(data); requireCurrent(); }, VerifyPeakRoadMail);
+
+    private static void VerifyPeakRoadMail(ulong account, MailEntry mail, PeakRoadAward? source)
+    {
         if (source is null || source.AccountId != account || !PeakImmutableMail(mail).SequenceEqual(source.Mail))
             throw new InvalidDataException("PeakRoad rank mail differs from its actual signed recipient or attachments.");
     }

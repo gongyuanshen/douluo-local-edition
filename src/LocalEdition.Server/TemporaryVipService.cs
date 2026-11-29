@@ -46,30 +46,32 @@ public sealed class TemporaryVipService
             var before = Snapshot(account);
             var now = store.TemporaryVipMutationTime().ToUnixTimeMilliseconds();
             var result = ApplyUse(data, account, request, now);
-            Append(data, account, key, "use", before, request.ToByteArray(), result.ToByteArray(), now, 53);
+            var receipt = AddReceipt(data, account, key, "use", before, request.ToByteArray(), result.ToByteArray(), now, 53);
+            store.RegisterFinalReceipt(data, key, receipt);
             return result;
         });
     }
 
     public void SettleNow() => store.SettleTemporaryVipBeforeBusiness();
-    public void ValidateSourceReceipts(SaveData data) => ValidateState(data);
+    public void ValidateSourceReceipts(SaveData data) => ValidateState(data, TemporaryVipPrefixAudit.SourceAuditProof(data));
     public ProfileDomainBlock? CurrentProfile(ulong owner) => store.ReadActivityProjection<ProfileDomainBlock?>(data =>
     {
         if (data.TemporaryVipActivation is null) return null;
-        return WorldService.ReadSavedWorld(WorldService.RequireAccount(data, owner)).Profile.Clone();
+        return WorldService.ReadSavedRoleHeader(WorldService.RequireAccount(data, owner)).Profile;
     });
     public static bool IsReceipt(OperationRecord record) => record.TemporaryVipFact is not null || record.ReceiptFormat is ReceiptFormat or EventFormat;
-    internal static void ValidateBusinessTime(SaveData data, DateTimeOffset now)
+    internal static void ValidateBusinessTime(SaveData data, DateTimeOffset now, Dictionary<ulong, ulong>? validatedPublishedReady = null)
     {
         foreach (var account in data.Accounts.Where(account => account.TemporaryVip is not null))
-            CheckClock(data, account, now.ToUnixTimeMilliseconds());
+            CheckClock(data, account, now.ToUnixTimeMilliseconds(), validatedPublishedReady);
     }
     internal static bool HasDue(SaveData data, DateTimeOffset now) => data.TemporaryVipActivation is not null &&
         data.Accounts.Any(account => account.TemporaryVip is { } state && state.Layers.Any(layer => layer.ExpiresAtMs <= now.ToUnixTimeMilliseconds()));
 
-    internal static void SettleDue(SaveData data, DateTimeOffset now)
+    internal static bool SettleDue(SaveData data, DateTimeOffset now)
     {
-        if (data.TemporaryVipActivation is null) return;
+        if (data.TemporaryVipActivation is null) return false;
+        var changed = false;
         var at = now.ToUnixTimeMilliseconds();
         Require(data);
         foreach (var account in data.Accounts.Where(account => account.TemporaryVip is not null).OrderBy(account => account.AccountId))
@@ -81,7 +83,9 @@ public sealed class TemporaryVipService
             var key = EventKey(account.AccountId, "expire", cause);
             ApplyExpire(data, account, at);
             Append(data, account, key, "expire", before, cause, JsonSerializer.SerializeToUtf8Bytes(account.TemporaryVip), at, 0);
+            changed = true;
         }
+        return changed;
     }
 
     internal static void InitializeNewRole(SaveData data, AccountRecord account, CreateRoleRequest request, DateTimeOffset now)
@@ -153,13 +157,21 @@ public sealed class TemporaryVipService
 
     private static void Append(SaveData data, AccountRecord account, string key, string kind, byte[] before, byte[] request, byte[] response, long at, ushort command)
     {
-        var audit = data.FormationReceiptAudit ?? throw new InvalidDataException("Temporary-VIP requires the original protected receipt registry.");
+        var receipt = AddReceipt(data, account, key, kind, before, request, response, at, command);
+        if (kind == "open") FormationReceiptPolicy.AddRoleCreationCurrent(data, key, receipt);
+        else FormationReceiptPolicy.AddCurrent(data, key, receipt);
+    }
+
+    private static OperationRecord AddReceipt(SaveData data, AccountRecord account, string key, string kind, byte[] before,
+        byte[] request, byte[] response, long at, ushort command)
+    {
+        var rows = (data.FormationReceiptAudit ?? throw new InvalidDataException("Temporary-VIP requires the original protected receipt registry.")).CurrentReceipts;
+        var beforeHash = ActivityReceiptReadIndex.TemporaryVipPrefixes(data)?.ExactHash(rows) ?? FormationReceiptPolicy.RegistryHash(rows);
         var record = new OperationRecord { ReceiptFormat = command == 53 ? ReceiptFormat : EventFormat, RequestSha256 = FormationReceiptPolicy.Hash(request),
             CommittedAtMs = at, Response = response, TemporaryVipFact = new(TemporaryVipCatalog.SourceSha256, kind, before, request,
-                audit.CurrentReceipts.Length, FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts), FormationReceiptPolicy.Hash(Snapshot(account))) };
+                rows.Length, beforeHash, FormationReceiptPolicy.Hash(Snapshot(account))) };
         data.Operations.Add(key, record);
-        if (kind == "open") FormationReceiptPolicy.AddRoleCreationCurrent(data, key, record);
-        else FormationReceiptPolicy.AddCurrent(data, key, record);
+        return record;
     }
 
     public static void ValidateOperation(OperationRecord record, string key, ushort command)
@@ -192,7 +204,9 @@ public sealed class TemporaryVipService
         else throw new InvalidDataException("Unknown temporary-VIP receipt kind.");
     }
 
-    public static void ValidateState(SaveData data)
+    public static void ValidateState(SaveData data) => ValidateState(data, null);
+
+    private static void ValidateState(SaveData data, TemporaryVipPrefixAudit.Proof? sourceProof)
     {
         if (data.TemporaryVipActivation is not { } activation)
         {
@@ -200,18 +214,18 @@ public sealed class TemporaryVipService
                 throw new InvalidDataException("Temporary-VIP state exists without its explicit signed activation.");
             return;
         }
-        ValidateActivation(data, activation);
+        var registry = data.FormationReceiptAudit!.CurrentReceipts;
+        using var prefixes = new TemporaryVipPrefixAudit(registry, ActivityReceiptReadIndex.TemporaryVipPrefixes(data) ?? sourceProof);
+        ValidateActivation(data, activation, prefixes);
         var states = activation.Baselines.ToDictionary(state => state.AccountId);
         foreach (var state in states.Values) ValidateSigned(data, state);
-        var registry = data.FormationReceiptAudit!.CurrentReceipts;
-        // Exact historical prefix hashing is O(R²), matching the protected append contract; no unrelated source suite is rerun here.
         for (var index = 0; index < registry.Length; index++)
         {
             var entry = registry[index]; var record = data.Operations[entry.OperationKey];
             if (!IsReceipt(record)) continue;
             ValidateOperation(record, entry.OperationKey, entry.Command);
             var fact = record.TemporaryVipFact!; var account = Before(fact.BeforeAccount);
-            if (index < activation.BeforeReceiptCount || fact.BeforeReceiptCount != index || fact.BeforeReceiptSha256 != FormationReceiptPolicy.RegistryHash(registry[..index]) ||
+            if (index < activation.BeforeReceiptCount || fact.BeforeReceiptCount != index || fact.BeforeReceiptSha256 != prefixes.HashAt(index) ||
                 record.CommittedAtMs < activation.AtMs || !Same(account.TemporaryVip, states.GetValueOrDefault(account.AccountId)))
                 throw new InvalidDataException("Temporary-VIP receipt is disconnected from its original activation/state/registry prefix.");
             if (account.TemporaryVip is not null) ValidateSigned(data, account.TemporaryVip);
@@ -233,14 +247,17 @@ public sealed class TemporaryVipService
                 throw new InvalidDataException("Temporary-VIP saved role state differs from its exact authenticated history.");
             ValidateSigned(data, expected); AssertProfile(expected, WorldService.ReadSavedWorld(account));
         }
+        var proof = prefixes.Verified();
+        ActivityReceiptReadIndex.RecordTemporaryVipPrefixes(data, proof);
+        TemporaryVipPrefixAudit.RememberSourceAudit(data, proof);
     }
 
-    internal static void ValidateActivation(SaveData data, TemporaryVipActivation activation)
+    private static void ValidateActivation(SaveData data, TemporaryVipActivation activation, TemporaryVipPrefixAudit prefixes)
     {
         _ = TemporaryVipCatalog.Shared;
         if (activation.Version != Version || activation.SourceSha256 != TemporaryVipCatalog.SourceSha256 || activation.AtMs <= 0 || !Hex(activation.BeforeSaveSha256) ||
             activation.BeforeReceiptCount < 0 || activation.BeforeReceiptCount > data.FormationReceiptAudit!.CurrentReceipts.Length ||
-            activation.BeforeReceiptSha256 != FormationReceiptPolicy.RegistryHash(data.FormationReceiptAudit.CurrentReceipts[..activation.BeforeReceiptCount]) ||
+            activation.BeforeReceiptSha256 != prefixes.HashAt(activation.BeforeReceiptCount) ||
             activation.Baselines is null || !activation.Baselines.Select(state => state.AccountId).SequenceEqual(activation.Baselines.Select(state => state.AccountId).Distinct().Order()) ||
             activation.Baselines.Any(state => state.LastAtMs != activation.AtMs || state.Sequence != 0 || state.Layers.Length != 0) ||
             !Same(activation, SealActivation(data, activation)) || data.FormationReceiptAudit.TemporaryVipActivationSha256 != FormationReceiptPolicy.Hash(JsonSerializer.SerializeToUtf8Bytes(activation)))
@@ -259,9 +276,14 @@ public sealed class TemporaryVipService
             state.Layers.Any(layer => layer.Level is < 3 or > 12 || layer.ExpiresAtMs <= state.LastAtMs) || !Same(state, Seal(data, state)))
             throw new InvalidDataException("Temporary-VIP tier state shape, clock or signature differs.");
     }
-    private static void CheckClock(SaveData data, AccountRecord account, long at)
+    private static void CheckClock(SaveData data, AccountRecord account, long at, Dictionary<ulong, ulong>? validatedPublishedReady = null)
     {
-        var activation = Require(data); var readyAt = ReadSavedClock(account);
+        var activation = Require(data);
+        if (validatedPublishedReady is null || !validatedPublishedReady.TryGetValue(account.AccountId, out var readyAt))
+        {
+            readyAt = ReadSavedClock(account);
+            validatedPublishedReady?.Add(account.AccountId, readyAt);
+        }
         if (at < activation.AtMs || account.TemporaryVip is { } state && at < state.LastAtMs || account.ObservedWorldInteractionAtMs > (ulong)at || readyAt > (ulong)at)
             throw new InvalidDataException("Temporary-VIP business clock precedes an authenticated observation.");
     }

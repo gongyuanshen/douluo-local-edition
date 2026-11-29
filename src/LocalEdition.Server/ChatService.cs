@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Chat.V1;
+using DLHH.Protocol.Profile.V1;
 using DLHH.Protocol.Social.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
@@ -24,7 +25,7 @@ public sealed class ChatService(LocalStore store, TimeProvider clock, string cat
     {
         GateGuildActivation(request.Channel);
         var team = ValidateRequest(request);
-        var raw = request.ToByteArray(); var hash = Hash(raw); var key = Key(accountId, request.MessageId);
+        var raw = request.ToByteArray(); var hash = Hash(raw); var keySuffix = KeySuffix(request.MessageId); var key = Key(accountId, keySuffix);
         return store.Commit(data =>
         {
             var state = Require(data); var actor = Account(data, accountId); var world = World(actor);
@@ -38,7 +39,8 @@ public sealed class ChatService(LocalStore store, TimeProvider clock, string cat
                 return SendChatMessageResponse.Parser.ParseFrom(old.Response);
             }
             Gate(world);
-            if (state.Messages.Any(row => ChatMessage.Parser.ParseFrom(row.Message).MessageId.Equals(request.MessageId)))
+            // Validated chat receipts keep every historic sender as a real role and bind the original ID in the key.
+            if (data.Accounts.Any(other => other.AccountId != accountId && other.World is not null && data.Operations.ContainsKey(Key(other.AccountId, keySuffix))))
                 throw Reject(ResultCode.RequestConflict, "Chat message_id was already accepted from another sender; the native consumer deduplicates globally by this ID.");
             var previous = state.Messages.LastOrDefault(row => row.AccountId == accountId);
             var previousAt = previous is null ? 0 : checked((long)ChatMessage.Parser.ParseFrom(previous.Message).SentAtMs);
@@ -58,7 +60,7 @@ public sealed class ChatService(LocalStore store, TimeProvider clock, string cat
             state.Messages.Add(new(accountId, receipt.TargetAccountId, message.Sequence, receipt.Message, receipt.GuildId, receipt.MembershipGeneration, receipt.TeamId));
             state.NextSequence = checked(state.NextSequence + 1); state.ObservedAtMs = at;
             var record = new OperationRecord { RequestSha256 = hash, Response = receipt.Response, CommittedAtMs = at, ReceiptFormat = receipt.Version, ChatReceipt = receipt };
-            data.Operations.Add(key, record); FormationReceiptPolicy.AddCurrent(data, key, record);
+            data.Operations.Add(key, record); store.RegisterFinalReceipt(data, key, record);
             return response;
         });
     }
@@ -78,9 +80,10 @@ public sealed class ChatService(LocalStore store, TimeProvider clock, string cat
                 _ = Account(data, request.PrivatePeerPlayerId);
                 if (request.PrivatePeerPlayerId == accountId) throw Reject((ResultCode)206, "Private history requires another actual role.");
             }
-            var visible = state.Messages.Where(row => Visible(data, row, accountId, request.Channel, request.PrivatePeerPlayerId, teamMembership));
-            var rows = request.AfterSequence == 0 ? visible.TakeLast(checked((int)request.Limit)) : visible.Where(row => row.Sequence > request.AfterSequence).Take(checked((int)request.Limit));
-            var messages = rows.Select(row => ChatMessage.Parser.ParseFrom(row.Message)).ToArray();
+            var startIndex = checked((int)Math.Min(request.AfterSequence, state.NextSequence - 1));
+            var visible = VisibleMessages(data, state.Messages.Skip(startIndex), accountId, request.Channel, request.PrivatePeerPlayerId, membership, teamMembership);
+            var limit = checked((int)request.Limit);
+            var messages = (request.AfterSequence == 0 ? visible.TakeLast(limit) : visible.Take(limit)).ToArray();
             var response = new GetChatHistoryResponse { Messages = { messages }, NextSequence = messages.Length == 0 ? request.AfterSequence : messages[^1].Sequence };
             if (team is not null) return DragonTeamChatProtocol.Bind(response, team);
             return membership is null ? response : GuildProtocol.Bind(response, new(membership.GuildId, membership.Generation));
@@ -92,25 +95,34 @@ public sealed class ChatService(LocalStore store, TimeProvider clock, string cat
         var state = Require(data); _ = Account(data, accountId); return state.NextSequence - 1;
     });
 
-    public ChatDelivery Poll(ulong accountId, ulong afterSequence) => store.ReadActivityProjection(data =>
+    public ChatDelivery Poll(ulong accountId, ulong afterSequence)
     {
-        var state = Require(data); var world = World(Account(data, accountId));
-        CheckClock(state, world, clock.GetUtcNow().ToUnixTimeMilliseconds());
+        var (batch, cursor) = PollForPush(accountId, afterSequence);
+        return new(batch ?? new(), cursor);
+    }
+    internal (ChatMessageBatchPush? Batch, ulong Cursor) PollForPush(ulong accountId, ulong afterSequence) => store.ReadActivityProjection<(ChatMessageBatchPush?, ulong)>(data =>
+    {
+        var state = Require(data);
+        var account = Account(data, accountId);
+        // Delivery projects already committed messages by sequence; it does not observe or advance the clock.
         var cursor = state.NextSequence - 1;
         if (afterSequence > cursor) throw new InvalidDataException("Chat session cursor moved beyond the durable global sequence.");
+        if (afterSequence == cursor) return (null, cursor);
         var batch = new ChatMessageBatchPush();
+        var (profile, _) = WorldService.ReadSavedRoleHeader(account);
         var team = DragonLegendService.TeamChatScope(data, accountId);
-        if (world.Profile.Baseline.Role.Level >= MinimumLevel)
-            batch.Messages.Add(state.Messages.Skip(checked((int)afterSequence)).Where(row => Visible(data, row, accountId, null, 0, team))
-                .Select(row => ChatMessage.Parser.ParseFrom(row.Message)));
-        if (batch.Messages.Any(row => row.Channel == ChatChannel.Guild))
+        if (profile.Baseline.Role.Level >= MinimumLevel)
         {
-            var membership = GuildService.CurrentMembership(data, accountId);
-            batch = GuildProtocol.Bind(batch, new(membership.GuildId, membership.Generation));
+            batch.Messages.Add(VisibleMessages(data, state.Messages.Skip(checked((int)afterSequence)), accountId, null, 0, null, team));
+            if (batch.Messages.Any(row => row.Channel == ChatChannel.Guild))
+            {
+                var membership = GuildService.CurrentMembership(data, accountId);
+                batch = GuildProtocol.Bind(batch, new(membership.GuildId, membership.Generation));
+            }
         }
         if (team is not null && batch.Messages.Any(row => row.Channel == ChatChannel.Team))
             batch = DragonTeamChatProtocol.Bind(batch, new(team.TeamId, team.MembershipGeneration));
-        return new ChatDelivery(batch, cursor);
+        return (batch, cursor);
     });
 
     public static ChatAccess ProjectAccess(EnterWorldResponse world) => new()
@@ -238,32 +250,59 @@ public sealed class ChatService(LocalStore store, TimeProvider clock, string cat
     }
     private static void CheckClock(ChatWorldState state, EnterWorldResponse world, long at)
     {
-        if (at <= 0 || at < state.ObservedAtMs || checked((ulong)at) < world.Ready.ServerTimeMs)
-            throw new InvalidDataException("Chat clock moved behind the durable chat or actual world observation.");
+        var durableAt = Math.Max(state.ObservedAtMs, checked((long)world.Ready.ServerTimeMs));
+        DurableClockBehindException.ThrowIfBehind("Chat", at, durableAt);
     }
     private static AccountRecord ResolveTarget(SaveData data, SendChatMessageRequest request)
     {
         if (request.TargetPlayerId != 0) return Account(data, request.TargetPlayerId);
-        var matches = data.Accounts.Where(row => row.World is not null && World(row).Profile.Baseline.Role.Name == request.TargetName).ToArray();
+        var matches = data.Accounts.Where(row => row.World is not null && ReadRoleName(row) == request.TargetName).Take(2).ToArray();
         if (matches.Length != 1) throw Reject((ResultCode)206, "Exact private role name is absent or ambiguous; choose its real player ID.");
         return matches[0];
     }
-    private static bool Visible(SaveData data, ChatMessageRecord row, ulong viewer, ChatChannel? channel, ulong peer, DragonLegendTeamChatScope? team)
+
+    private static string ReadRoleName(AccountRecord account)
     {
-        var actual = ChatMessage.Parser.ParseFrom(row.Message).Channel;
-        if (channel is not null && channel != actual) return false;
-        if (actual == ChatChannel.Private) return VisiblePrivate(row, viewer, peer);
-        if (actual == ChatChannel.Guild)
+        ProfileDomainBlock? profile = null;
+        using var input = new CodedInputStream(account.World);
+        var profileTag = WireFormat.MakeTag(EnterWorldResponse.ProfileFieldNumber, WireFormat.WireType.LengthDelimited);
+        uint tag;
+        while ((tag = input.ReadTag()) != 0)
         {
-            var membership = GuildService.CurrentMembership(data, viewer);
-            if (membership.GuildId == 0 || row.GuildId != membership.GuildId || row.Sequence <= membership.JoinedChatSequence) return false;
+            if (tag == profileTag) input.ReadMessage(profile ??= new ProfileDomainBlock());
+            else input.SkipLastField();
         }
-        else if (actual == ChatChannel.Team)
+        return profile?.Baseline?.Role?.Name ?? throw new InvalidDataException($"Saved role {account.AccountId} lacks its profile name.");
+    }
+
+    private static IEnumerable<ChatMessage> VisibleMessages(SaveData data, IEnumerable<ChatMessageRecord> rows, ulong viewer,
+        ChatChannel? channel, ulong peer, GuildMembershipIdentity? membership, DragonLegendTeamChatScope? team)
+    {
+        HashSet<ulong>? blocked = null;
+        foreach (var row in rows)
         {
-            if (team is null || row.TeamId != team.TeamId || row.Sequence <= team.JoinedAfterChatSequence) return false;
+            var message = ChatMessage.Parser.ParseFrom(row.Message);
+            if (channel is not null && channel != message.Channel) continue;
+            switch (message.Channel)
+            {
+                case ChatChannel.Private:
+                    if (VisiblePrivate(row, viewer, peer)) yield return message;
+                    continue;
+                case ChatChannel.Guild:
+                    membership ??= GuildService.CurrentMembership(data, viewer);
+                    if (membership.GuildId == 0 || row.GuildId != membership.GuildId || row.Sequence <= membership.JoinedChatSequence) continue;
+                    break;
+                case ChatChannel.Team:
+                    if (team is null || row.TeamId != team.TeamId || row.Sequence <= team.JoinedAfterChatSequence) continue;
+                    break;
+                case ChatChannel.World:
+                    break;
+                default:
+                    continue;
+            }
+            blocked ??= data.FriendEnergy!.Blocks.Where(block => block.AccountId == viewer).Select(block => block.TargetId).ToHashSet();
+            if (!blocked.Contains(row.AccountId)) yield return message;
         }
-        else if (actual != ChatChannel.World) return false;
-        return !data.FriendEnergy!.Blocks.Any(block => block.AccountId == viewer && block.TargetId == row.AccountId);
     }
     private static bool VisiblePrivate(ChatMessageRecord row, ulong viewer, ulong peer) => row.TargetAccountId != 0 &&
         (row.AccountId == viewer && (peer == 0 || row.TargetAccountId == peer) || row.TargetAccountId == viewer && (peer == 0 || row.AccountId == peer));
@@ -334,7 +373,9 @@ public sealed class ChatService(LocalStore store, TimeProvider clock, string cat
             index = end;
         }
     }
-    private static string Key(ulong account, ByteString id) => $"{account}/133/{Convert.ToHexString(id.Span)}";
+    private static string KeySuffix(ByteString id) => $"/133/{Convert.ToHexString(id.Span)}";
+    private static string Key(ulong account, string suffix) => account.ToString(CultureInfo.InvariantCulture) + suffix;
+    private static string Key(ulong account, ByteString id) => Key(account, KeySuffix(id));
     private static string Hash(byte[] raw) => Convert.ToHexString(SHA256.HashData(raw));
     private static bool Hex(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
     private static CommandRejectedException Reject(ResultCode code, string message) => new(code, message);

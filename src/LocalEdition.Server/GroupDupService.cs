@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.GroupDup.V1;
@@ -22,6 +23,12 @@ public sealed partial class GroupDupService
     private readonly Lazy<ArenaCatalog> portraits;
     private readonly object mutations = new();
     private readonly Dictionary<ulong, int> online = [];
+    private static readonly ConditionalWeakTable<object, RevisionWeekScore> RevisionScores = new();
+
+    private sealed class RevisionWeekScore
+    {
+        public (DateOnly Week, ulong Score)? Value;
+    }
 
     internal GroupDupService(LocalStore store, TimeProvider clock, string catalogRoot, DungeonEnemyCatalog enemies,
         DungeonService dungeon, Func<int, int> draw)
@@ -54,20 +61,35 @@ public sealed partial class GroupDupService
         lock (online) return online.Keys.ToHashSet();
     }
 
-    public GetGroupDupStateResponse GetState(ulong id) => store.ReadActivityProjection(data =>
-        new GetGroupDupStateResponse { State = Project(data, id, clock.GetUtcNow(), includeRankings: true) });
-
-    internal string? InvitationRevision(ulong id) => store.ReadActivityProjection(data =>
+    public GetGroupDupStateResponse GetState(ulong id)
     {
-        if (data.GroupDup is not { } state) return null;
-        var now = clock.GetUtcNow();
-        var invites = string.Join(",", AvailableInvites(state, id, now).Select(row => row.Key).Order(StringComparer.Ordinal));
-        if (data.GroupDupTitleActivation is null) return invites;
-        var points = state.Players.Values.Aggregate(0UL, (sum, player) => checked(sum + WeeklyScore(player, now)));
-        return FormattableString.Invariant($"{invites}/{BusinessWeek(now):yyyy-MM-dd}/{points}");
-    });
+        if (TryCrossService() is { } cross) return cross.GetState(_zoneId, id);
+        return store.ReadActivityProjection(data =>
+            new GetGroupDupStateResponse { State = Project(data, id, clock.GetUtcNow(), includeRankings: true) });
+    }
+
+    internal string? InvitationRevision(ulong id)
+    {
+        if (TryCrossService() is { } cross) return cross.InvitationRevision(_zoneId, id);
+        return store.ReadActivityProjectionWithVersion((data, version) =>
+        {
+            if (data.GroupDup is not { } state) return null;
+            var now = clock.GetUtcNow();
+            var invites = string.Join(",", AvailableInvites(state, id, now).Select(row => row.Key).Order(StringComparer.Ordinal));
+            if (data.GroupDupTitleActivation is null) return invites;
+            var week = BusinessWeek(now);
+            return FormattableString.Invariant($"{invites}/{week:yyyy-MM-dd}/{PublishedRevisionScore(state, version, week)}");
+        });
+    }
 
     public ExecuteGroupDupActionResponse Execute(ulong id, ExecuteGroupDupActionRequest request)
+    {
+        if (TryCrossService() is { } cross)
+            return cross.Execute(_zoneId, id, request, () => ExecuteLocalCore(id, request));
+        return ExecuteLocalCore(id, request);
+    }
+
+    private ExecuteGroupDupActionResponse ExecuteLocalCore(ulong id, ExecuteGroupDupActionRequest request)
     {
         ValidateRequest(request);
         var raw = request.ToByteArray();
@@ -77,6 +99,9 @@ public sealed partial class GroupDupService
             var at = clock.GetUtcNow();
             var existing = store.ReadActivityProjection(data => ReadAction(data, id, key, request, raw, at));
             if (existing is not null) return existing;
+            if (request.Action is "battle-single" or "battle-room")
+                return store.CommitWithBattleEquipmentOwners((data, keys) =>
+                    Mutate(data, id, key, request, raw, clock.GetUtcNow(), keys));
             return store.Commit(data => Mutate(data, id, key, request, raw, clock.GetUtcNow()));
         }
     }
@@ -116,7 +141,7 @@ public sealed partial class GroupDupService
     }
 
     private ExecuteGroupDupActionResponse Mutate(SaveData data, ulong id, string key, ExecuteGroupDupActionRequest request,
-        byte[] raw, DateTimeOffset now)
+        byte[] raw, DateTimeOffset now, Func<ulong, IReadOnlyList<string>>? equipmentKeys = null)
     {
         var state = RequireState(data);
         var world = EligibleRole(data, id);
@@ -254,11 +279,12 @@ public sealed partial class GroupDupService
             {
                 GroupDupWeekMailService.RequireUnsettledBattleWeek(data, now);
                 var account = WorldService.RequireAccount(data, id);
+                var ownerKeys = equipmentKeys ?? throw new InvalidOperationException("Local GroupDup battle requires current owner receipt keys.");
                 if (request.Action == "battle-single")
                 {
                     RequireUnassigned(state, id, now);
                     var stage = RequireStage(state, request.StageId, id, now);
-                    battle = GroupDupBattleRules.Run(dungeon, data, account, world, null, null, catalog.Value, stage.Id, [], now, sequence, draw);
+                    battle = GroupDupBattleRules.RunWithCommittedEquipment(dungeon, data, account, world, null, null, catalog.Value, stage.Id, [], now, sequence, draw, ownerKeys);
                     participants.Add(id, Settle(state, account, world, stage, battle.Won, group: false, now));
                 }
                 else
@@ -270,7 +296,7 @@ public sealed partial class GroupDupService
                     var member = WorldService.RequireAccount(data, room.Member);
                     var memberWorld = EligibleRole(data, room.Member);
                     CheckChosen(world, memberWorld, room.Chosen);
-                    battle = GroupDupBattleRules.Run(dungeon, data, account, world, member, memberWorld, catalog.Value, stage.Id, room.Chosen, now, sequence, draw);
+                    battle = GroupDupBattleRules.RunWithCommittedEquipment(dungeon, data, account, world, member, memberWorld, catalog.Value, stage.Id, room.Chosen, now, sequence, draw, ownerKeys);
                     participants.Add(id, Settle(state, account, world, stage, battle.Won, group: true, now));
                     participants.Add(room.Member, Settle(state, member, memberWorld, stage, battle.Won, group: true, now));
                     room.BattleOperation = key;
@@ -383,6 +409,19 @@ public sealed partial class GroupDupService
     {
         var monday = Day(now.AddDays(1 - (int)Weekday(now)));
         return player is not null && string.CompareOrdinal(player.Day, monday) >= 0 ? player.Score : 0;
+    }
+
+    // Both callers hold the home gate for this exact committed version. Keep only its last requested week.
+    internal static ulong PublishedRevisionScore(GroupDupWorldState state, object version, DateOnly week)
+    {
+        var memo = RevisionScores.GetValue(version, static _ => new());
+        if (memo.Value is { } previous && previous.Week == week) return previous.Score;
+        var monday = week.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var total = 0UL;
+        foreach (var player in state.Players.Values)
+            if (string.CompareOrdinal(player.Day, monday) >= 0) total = checked(total + player.Score);
+        memo.Value = (week, total);
+        return total;
     }
     private static ulong Currency(EnterWorldResponse world) => world.Wallet.Baseline.Currencies.SingleOrDefault(row => row.CurrencyId == 87)?.Balance ?? 0;
     private static ulong Box(EnterWorldResponse world, uint item) => world.Inventory.Baseline.Items.SingleOrDefault(row => row.ItemId == item)?.Quantity ?? 0;

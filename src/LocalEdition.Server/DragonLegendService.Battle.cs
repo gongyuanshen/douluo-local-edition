@@ -26,9 +26,18 @@ public sealed class DragonLegendPlayerRecord
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DragonLegendShopCounters? Shop { get; set; }
 }
 
-public sealed record DragonLegendBattleRole(DragonLegendFighter Fighter, AccountRecord Before,
-    SoulCoreBattleRoleInputs Source, string AfterWorldSha256, uint BeforeAttempts, uint BaseAward, uint Award,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DragonLegendMemberBonusFact? Bonus = null);
+// Real seats carry Before/Source; F29 robot seats carry only Bot and never an account, award or bonus.
+public sealed record DragonLegendBattleRole(DragonLegendFighter Fighter, AccountRecord? Before,
+    SoulCoreBattleRoleInputs? Source, string AfterWorldSha256, uint BeforeAttempts, uint BaseAward, uint Award,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DragonLegendMemberBonusFact? Bonus = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DragonLegendBotSeat? Bot = null)
+{
+    public AccountRecord RealBefore() => Before ?? throw new InvalidDataException(
+        $"Dragon Legend seat {Fighter.AccountId} is a robot and has no real source role.");
+
+    public SoulCoreBattleRoleInputs RealSource() => Source ?? throw new InvalidDataException(
+        $"Dragon Legend seat {Fighter.AccountId} is a robot and has no real source inputs.");
+}
 
 public sealed record DragonLegendBattleFact(string Id, ulong Sequence, long AtMs, uint FirstTeamId, uint SecondTeamId,
     ulong FirstLeader, ulong SecondLeader, string FirstQueueId, string SecondQueueId,
@@ -37,7 +46,8 @@ public sealed record DragonLegendBattleFact(string Id, ulong Sequence, long AtMs
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BonusRuleVersion = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] uint FirstBonusPercent = 0,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] uint SecondBonusPercent = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? MvpNames = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? MvpNames = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BotFillRuleVersion = null);
 
 public sealed partial class DragonLegendService
 {
@@ -48,33 +58,51 @@ public sealed partial class DragonLegendService
         team.Members.Keys.All(id => state.Players.GetValueOrDefault(id)?.Pending is null);
 
     private DragonLegendBattleFact? Match(SaveData data, DragonLegendWorldState state, ulong sequence, long at, HashSet<ulong> online,
-        string beforeDomainSha256)
+        string beforeDomainSha256, bool allowBotFill)
     {
         var pair = EligibleQueues(state, online).Where(row => at < row.Value.Queue!.ExpiresAtMs).Take(2).ToArray();
-        if (pair.Length != 2) return null;
+        KeyValuePair<uint, DragonLegendTeamRecord>? solo = null;
+        if (pair.Length != 2)
+        {
+            // F29: real full teams always pair first; only a periodic advance fills one due queue with robots.
+            if (!allowBotFill || BotFillCandidate(data.DragonLegendBotFillActivation, sequence, state, online, at) is not { } due)
+                return null;
+            solo = due;
+        }
+        KeyValuePair<uint, DragonLegendTeamRecord>[] teams = solo is { } single ? [single] : pair;
         var now = DateTimeOffset.FromUnixTimeMilliseconds(at);
         DragonLegendWeekMailService.RequireUnsettledBattleWeek(data, now);
         var titleRanks = TitleRanks(data, state, now);
         var week = BusinessWeek(now);
         var (groupTitleContext, groupTitles) = GroupDupTitleService.Capture(data, new(state.Sequence, beforeDomainSha256), now,
-            pair.SelectMany(row => row.Value.Members.Keys));
+            teams.SelectMany(row => row.Value.Members.Keys));
         var engine = dungeon ?? throw new InvalidOperationException("Dragon Legend match requires the actual PVP engine.");
+        var equipmentKeys = engine.ReadHomeBattleEquipmentKeys(teams.SelectMany(row => row.Value.Members.Keys));
+        var sourceInputs = new SoulCoreBattleRoleInputs.BeforeCurrentAction(data);
         var p2bActive = IsTeamP2bActiveAt(data, sequence);
-        var firstBonus = p2bActive ? ComputeTeamBonusLive(data, pair[0].Value, at) : null;
-        var secondBonus = p2bActive ? ComputeTeamBonusLive(data, pair[1].Value, at) : null;
-        var first = Freeze(pair[0].Value);
-        var second = Freeze(pair[1].Value);
+        var firstBonus = p2bActive ? ComputeTeamBonusLive(data, teams[0].Value, at) : null;
+        var secondBonus = p2bActive && solo is null ? ComputeTeamBonusLive(data, pair[1].Value, at) : null;
+        DragonLegendBattleRole[] first;
+        DragonLegendBattleRole[] second;
+        if (solo is null)
+        {
+            first = Freeze(pair[0].Value);
+            second = Freeze(pair[1].Value);
+        }
+        else (first, second) = DragonLegendBotFill.Fill(DragonLegendBotFill.Arena(catalogRootPath), sequence,
+            Freeze(teams[0].Value), HumanPower);
         var fight = DragonLegendBattleRules.Play(sequence, first.Select(row => row.Fighter).ToArray(),
             second.Select(row => row.Fighter).ToArray(), draw);
         var (mvpIds, mvpNames) = p2bActive ? ComputeMatchMvps(first, second, fight) : ([], null);
         var battle = new DragonLegendBattleFact(sequence.ToString(CultureInfo.InvariantCulture), sequence, at,
-            pair[0].Key, pair[1].Key, pair[0].Value.Leader, pair[1].Value.Leader,
-            pair[0].Value.Queue!.Id, pair[1].Value.Queue!.Id,
+            teams[0].Key, solo is null ? pair[1].Key : 0, teams[0].Value.Leader, solo is null ? pair[1].Value.Leader : second[0].Fighter.AccountId,
+            teams[0].Value.Queue!.Id, solo is null ? pair[1].Value.Queue!.Id : "",
             Grant(first, fight.FirstWon, firstBonus), Grant(second, !fight.FirstWon, secondBonus), fight, groupTitleContext,
             p2bActive ? BonusRuleVersion : null,
             firstBonus?.TotalBonusPercent ?? 0,
             secondBonus?.TotalBonusPercent ?? 0,
-            mvpNames);
+            mvpNames,
+            solo is null ? null : DragonLegendBotFill.Version);
         ApplyFrozenMatch(state, battle);
         return battle;
 
@@ -83,15 +111,17 @@ public sealed partial class DragonLegendService
             var account = WorldService.RequireAccount(data, row.Key);
             var world = EligibleRole(data, row.Key);
             RequireBattleClock(account, world, at);
-            var actors = engine.PrepareCurrentBattlePlayers(data, account, world.Clone(), now, dressPvp: true);
+            var actors = engine.PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world.Clone(), now,
+                equipmentKeys[account.AccountId], dressPvp: true);
             var fighter = new DragonLegendFighter(row.Key, row.Value.Generation, row.Value.Position,
                 DungeonBattleSimulation.CaptureActors(actors).ToArray(), FreezeTitle(titleRanks, week, row.Key), groupTitles?[row.Key]);
-            return new DragonLegendBattleRole(fighter, BattleAccount(account), SoulCoreBattleRoleInputs.Capture(data, account),
+            return new DragonLegendBattleRole(fighter, BattleAccount(account), sourceInputs.Capture(account),
                 "", Remaining(state.Players.GetValueOrDefault(row.Key), now), 0, 0);
         }).ToArray();
 
         DragonLegendBattleRole[] Grant(DragonLegendBattleRole[] roles, bool won, DragonLegendTeamBonusSummary? bonusSummary) => roles.Select(role =>
         {
+            if (role.Bot is not null) return role;
             uint baseAward, totalAward;
             DragonLegendMemberBonusFact? bonusFact = null;
             if (bonusSummary is not null)
@@ -148,20 +178,28 @@ public sealed partial class DragonLegendService
     private void ApplyFrozenMatch(DragonLegendWorldState state, DragonLegendBattleFact battle)
     {
         var now = DateTimeOffset.FromUnixTimeMilliseconds(battle.AtMs);
-        if (battle.Id != battle.Sequence.ToString(CultureInfo.InvariantCulture) || battle.FirstTeamId == battle.SecondTeamId)
+        var robots = battle.BotFillRuleVersion is not null;
+        if (battle.Id != battle.Sequence.ToString(CultureInfo.InvariantCulture) || battle.FirstTeamId == battle.SecondTeamId ||
+            robots && (battle.BotFillRuleVersion != DragonLegendBotFill.Version || battle.SecondTeamId != 0 || battle.SecondQueueId.Length != 0 ||
+                battle.Second.Length != 5 || battle.Second.Any(role => role.Bot is null) || battle.SecondLeader != battle.Second[0].Fighter.AccountId) ||
+            !robots && battle.First.Concat(battle.Second).Any(role => role.Bot is not null))
             throw new InvalidDataException("Dragon Legend match identity disagrees with its queue transition.");
         UpdateTeam(battle.FirstTeamId, battle.FirstLeader, battle.FirstQueueId, battle.First, battle.Fight.FirstWon, battle.FirstBonusPercent);
-        UpdateTeam(battle.SecondTeamId, battle.SecondLeader, battle.SecondQueueId, battle.Second, !battle.Fight.FirstWon, battle.SecondBonusPercent);
+        if (!robots)
+            UpdateTeam(battle.SecondTeamId, battle.SecondLeader, battle.SecondQueueId, battle.Second, !battle.Fight.FirstWon, battle.SecondBonusPercent);
         state.Battles.Add(battle.Id, battle);
 
         void UpdateTeam(uint teamId, ulong leader, string queue, DragonLegendBattleRole[] roles, bool won, uint sideBonusPercent)
         {
             var team = state.Teams[teamId];
-            if (team.Leader != leader || team.Queue?.Id != queue || team.Members.Count != 5 || roles.Length != 5 ||
-                !roles.Select(role => (role.Fighter.AccountId, role.Fighter.Generation, role.Fighter.Position))
+            var humans = roles.Where(role => role.Bot is null).ToArray();
+            if (team.Leader != leader || team.Queue?.Id != queue || roles.Length != 5 ||
+                (robots ? team.Members.Count is < 1 or > 5 : team.Members.Count != 5) ||
+                !roles.Select(role => role.Fighter.Position).SequenceEqual([1u, 2u, 3u, 4u, 5u]) ||
+                !humans.Select(role => (role.Fighter.AccountId, role.Fighter.Generation, role.Fighter.Position))
                     .SequenceEqual(team.Members.OrderBy(row => row.Value.Position).Select(row => (row.Key, row.Value.Generation, row.Value.Position))))
-                throw new InvalidDataException("Dragon Legend match source does not contain the exact five queued seats.");
-            foreach (var role in roles)
+                throw new InvalidDataException("Dragon Legend match source does not contain the exact queued seats.");
+            foreach (var role in humans)
             {
                 var id = role.Fighter.AccountId;
                 if (!state.Players.TryGetValue(id, out var player))
@@ -205,14 +243,24 @@ public sealed partial class DragonLegendService
     {
         var now = DateTimeOffset.FromUnixTimeMilliseconds(battle.AtMs);
         var engine = dungeon ?? throw new InvalidOperationException("Dragon Legend replay requires the actual PVP engine.");
-        foreach (var role in battle.First.Concat(battle.Second))
+        if (battle.BotFillRuleVersion is not null)
         {
-            if (role.Before.AccountId != role.Fighter.AccountId || role.Before.World is null || role.Before.PartnerState is null)
+            if (battle.BotFillRuleVersion != DragonLegendBotFill.Version || !IsBotFillActiveAt(data, battle.Sequence) ||
+                battle.AtMs < data.DragonLegendBotFillActivation!.AtMs)
+                throw new InvalidDataException($"Dragon Legend robot match {battle.Id} predates or lacks its signed F29 activation.");
+            DragonLegendBotFill.ValidateFill(DragonLegendBotFill.Arena(catalogRootPath), battle.Sequence, battle.First, battle.Second, HumanPower);
+        }
+        else if (battle.First.Concat(battle.Second).Any(role => role.Bot is not null))
+            throw new InvalidDataException($"Dragon Legend real match {battle.Id} carries robot seats without the F29 rule version.");
+        foreach (var role in battle.First.Concat(battle.Second).Where(role => role.Bot is null))
+        {
+            var before = role.RealBefore();
+            if (before.AccountId != role.Fighter.AccountId || before.World is null || before.PartnerState is null || role.Source is null)
                 throw new InvalidDataException("Dragon Legend source role is absent or belongs to another seat.");
-            var account = BattleAccount(role.Before);
+            var account = BattleAccount(before);
             var world = WorldService.ReadSavedWorld(account);
             RequireBattleClock(account, world, battle.AtMs);
-            var history = role.Source.Restore(account, data, key);
+            var history = role.RealSource().Restore(account, data, key);
             var actors = DungeonBattleSimulation.CaptureActors(engine.PrepareCurrentBattlePlayers(data, account, world.Clone(), now, history, dressPvp: true));
             if (!JsonSerializer.SerializeToUtf8Bytes(actors).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(role.Fighter.Actors)))
                 throw new InvalidDataException("Dragon Legend frozen actors differ from their source account and formation.");
@@ -369,7 +417,8 @@ public sealed partial class DragonLegendService
             ["created_at"] = battle.AtMs / 1000,
             ["point_change"] = self.Award,
             ["honor_change"] = self.Award,
-            ["enemy_name"] = WorldService.ReadSavedWorld(opponents.Single(row => row.Fighter.AccountId == enemyLeader).Before).Profile.Baseline.Role.Name,
+            ["enemy_name"] = opponents.Single(row => row.Fighter.AccountId == enemyLeader) is { Bot: { } enemyBot } ? enemyBot.Name :
+                WorldService.ReadSavedWorld(opponents.Single(row => row.Fighter.AccountId == enemyLeader).RealBefore()).Profile.Baseline.Role.Name,
             ["members"] = friends.Select(row => View(row, true)).Concat(opponents.Select(row => View(row, false))).ToArray(),
             ["rounds"] = rounds
         };
@@ -382,7 +431,8 @@ public sealed partial class DragonLegendService
 
         object View(DragonLegendBattleRole row, bool friend)
         {
-            var world = WorldService.ReadSavedWorld(row.Before);
+            if (row.Bot is not null) return DragonLegendBotFill.MemberView(row, battle.Fight, friend, first);
+            var world = WorldService.ReadSavedWorld(row.RealBefore());
             var profile = world.Profile.Baseline;
             var fighter = row.Fighter;
             var heroes = fighter.Actors.Where(actor => actor.HiddenWeapon is null)

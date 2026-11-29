@@ -18,14 +18,16 @@ public sealed partial class MineService
   var canonical=new OperationRecord{ReceiptFormat=ReceiptFormat,RequestSha256=operation.RequestSha256,CommittedAtMs=receipt.AtMs,Response=receipt.Response,MineReceipt=receipt,GuildWarIncomePrefix=operation.GuildWarIncomePrefix};
   if(!Bytes(canonical).SequenceEqual(Bytes(operation)))throw new InvalidDataException("Mine operation carries unrelated or partial audit metadata.");
  }
- public void ValidateSourceReceipts(SaveData data)
+ public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+ internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
  {
-  FormationReceiptPolicy.RequireCurrent(data);MineStorage.ValidateState(data);
+  FormationReceiptPolicy.RequireCurrent(data, startupAudit);MineStorage.ValidateState(data);
   foreach(var row in data.FormationReceiptAudit!.CurrentReceipts)
   {
    var operation=data.Operations[row.OperationKey];if(operation.MineWeeklyReceipt is not null){ValidateWeeklySource(data,row.OperationKey,operation);continue;}if(operation.ReceiptFormat!=ReceiptFormat)continue;ValidateReceipt(row.OperationKey,operation);var receipt=operation.MineReceipt!;
    var account=Copy(WorldService.RequireAccount(data,receipt.AccountId));account.Mine=Copy(receipt.Before);account.World=receipt.BeforeWorld.ToArray();account.PartnerState=receipt.BeforePartners.ToArray();account.HeartMethods=receipt.HeartBefore is null?null:Copy(receipt.HeartBefore);account.SoulCore=receipt.CoreBefore is null?null:SoulCoreService.Copy(receipt.CoreBefore);
-   var timing=MineTitleTiming.Capture(data,account,account.Mine.Meters.Values.Min(x=>x.SettledAtMs),receipt.AtMs,row.OperationKey);
+   var timing=MineTitleTiming.CaptureInTransaction(data,account,account.Mine.Meters.Values.Min(x=>x.SettledAtMs),receipt.AtMs,row.OperationKey);
    if(!Bytes(timing).SequenceEqual(Bytes(receipt.Timing)))throw new InvalidDataException("Mine timing differs from protected actual preceding title chronology.");
    account.Titles=Copy(receipt.Timing.FrozenTitleState);
    var world=EnterWorldResponse.Parser.ParseFrom(account.World);var request=ExecuteMineCommandRequest.Parser.ParseFrom(receipt.Request);var role=receipt.RoleInputs?.Restore(account,data,row.OperationKey);

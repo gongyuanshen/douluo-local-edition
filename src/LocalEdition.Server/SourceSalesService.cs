@@ -84,7 +84,7 @@ public sealed class SourceSalesService(LocalStore store,TimeProvider clock)
             var response=Build(command,world,lines.ToArray(),reward,false);account.World=world.ToByteArray();
             var receipt=new SourceSaleReceipt(Version,RulesSha256,command,request,response,lines.ToArray(),reward,before,account.World);
             var record=new OperationRecord{ReceiptFormat=Version,RequestSha256=hash,Response=JsonSerializer.SerializeToUtf8Bytes(receipt),CommittedAtMs=clock.GetUtcNow().ToUnixTimeMilliseconds()};
-            _=ReadReceipt(record,op,command);data.Operations.Add(key,record);FormationReceiptPolicy.AddCurrent(data,key,record);
+            _=ReadReceipt(record,op,command);data.Operations.Add(key,record);store.RegisterFinalReceipt(data,key,record);
             return response;
         });
     }

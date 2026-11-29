@@ -12,8 +12,8 @@ public sealed partial class ClaimCenterService
         try
         {
             var fact = record.ClaimCenterTransaction;
-            if (record.ReceiptFormat is not (Version or FieldFightVersion) || command != 257 || fact is null ||
-                fact.SourceSha256 != (record.ReceiptFormat == Version ? SourceMineCatalog.SourceSha256 : FieldFightCatalog.SourceSha256) ||
+            if (record.ReceiptFormat is not (Version or FieldFightVersion or VoucherClaimVersion) || command != 257 || fact is null ||
+                fact.SourceSha256 != ClaimRulesSha(record.ReceiptFormat) ||
                 fact.BeforeAccount is not { Length: > 0 } || fact.Request is not { Length: > 0 } || fact.SelectedEntryIds is not { Length: > 0 } ||
                 fact.SelectedEntryIds.Any(id => id is not { Length: 16 }) || fact.SourceOperationKeys is null || fact.SourceRecordHashes is null || fact.SourceOperationKeys.Length != fact.SelectedEntryIds.Length ||
                 fact.SourceRecordHashes.Length != fact.SelectedEntryIds.Length || fact.SourceRecordHashes.Any(hash => !Hex(hash)) ||
@@ -28,13 +28,24 @@ public sealed partial class ClaimCenterService
             var selected = Select(before, request);
             if (key != Key(before.AccountId, request.OperationId) || !SelectedMatches(selected, fact) || record.ReceiptFormat != ReceiptVersion(selected))
                 throw new InvalidDataException("Claim-center receipt owner/operation/complete selected entries changed.");
-            var expectedAmount = selected.Aggregate(0UL, (sum, row) => checked(sum + Reward(row).Diamonds));
-            foreach (var row in selected) ValidateReward(Reward(row));
+            var (diamonds, vouchers) = Amounts(selected);
             var result = ExecuteRedPacketActionResponse.Parser.ParseFrom(record.Response);
-            if (result.Replayed || result.Grant is null || result.ClaimedAmount != expectedAmount ||
-                !record.Response.AsSpan().SequenceEqual(new ExecuteRedPacketActionResponse { ClaimedAmount = expectedAmount, Grant = result.Grant }.ToByteArray()))
+            var canonical = new ExecuteRedPacketActionResponse { ClaimedAmount = diamonds, Grant = result.Grant };
+            if (record.ReceiptFormat == VoucherClaimVersion)
+            {
+                if (vouchers == 0 || vouchers > VoucherRedemptionService.BalanceLimit ||
+                    before.VoucherBalance > VoucherRedemptionService.BalanceLimit - vouchers ||
+                    (result.Grant is null) != (diamonds == 0))
+                    throw new InvalidDataException("Claim-center voucher receipt lost its original balance or mixed reward.");
+                canonical = VoucherClaimWire.WithAmount(canonical, vouchers);
+            }
+            else
+            {
+                if (result.Grant is null) throw new InvalidDataException("Claim-center receipt missing its original Grant.");
+                ValidateGrantShape(record.ReceiptFormat, result, diamonds);
+            }
+            if (!record.Response.AsSpan().SequenceEqual(canonical.ToByteArray()))
                 throw new InvalidDataException("Claim-center receipt lost its exact response identity.");
-            ValidateGrantShape(record.ReceiptFormat, result, expectedAmount);
         }
         catch (Exception error) when (error is CommandRejectedException or InvalidProtocolBufferException or JsonException or ArgumentException or OverflowException)
         { throw new InvalidDataException("Claim-center signed receipt contains invalid original input.", error); }
@@ -63,7 +74,13 @@ public sealed partial class ClaimCenterService
                     original.BeforeReceiptCount != index || original.BeforeReceiptSha256 != FormationReceiptPolicy.RegistryHash(registry[..index]) ||
                     entry.RecordSha256 != FormationReceiptPolicy.RecordHash(record) || !Same(before.ClaimCenter, states.GetValueOrDefault(original.Owner)))
                     throw new InvalidDataException("Claim-center expiry source owner/append order/full registry prefix changed.");
-                if (original.FieldFight) AppendFieldFight(before, original.Reward, entry.OperationKey);
+                if (VoucherIssueService.IsIssue(record))
+                {
+                    AppendVoucher(before, original.Reward, entry.OperationKey);
+                    if (!JsonSerializer.SerializeToUtf8Bytes(before).AsSpan().SequenceEqual(record.CrossMirrorReceipt!.AfterAccount))
+                        throw new InvalidDataException("Voucher delivery receipt must append one debt without changing the balance.");
+                }
+                else if (original.FieldFight) AppendFieldFight(before, original.Reward, entry.OperationKey);
                 else Append(before, original.Reward, entry.OperationKey);
                 states[original.Owner] = before.ClaimCenter!;
                 var debt = before.ClaimCenter!.Entries[^1];
@@ -103,9 +120,11 @@ public sealed partial class ClaimCenterService
             throw new InvalidDataException("Claim-center physical entries/claim flags differ from complete real source and257 history.");
     }
 
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.Validate(data);
+        FormationReceiptPolicy.Validate(data, startupAudit);
         ValidateState(data);
         foreach (var entry in data.FormationReceiptAudit?.CurrentReceipts ?? [])
         {
@@ -135,7 +154,7 @@ public sealed partial class ClaimCenterService
                 throw new InvalidDataException("Claim-center replay source is missing/changed/cross-owner or later than the original claim.");
         }
         var at = DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs);
-        var result = record.ReceiptFormat == Version ? Apply(account, world, selected, at) : ApplyFieldFight(data, account, world, selected, at);
+        var result = ApplyClaim(record.ReceiptFormat!, data, account, world, selected, at);
         account.World = world.ToByteArray();
         if (!result.ToByteArray().AsSpan().SequenceEqual(record.Response) || AccountHash(account) != fact.AfterAccountSha256)
             throw new InvalidDataException("Claim-center cannot reconstruct the complete actual original Grant/account transition.");

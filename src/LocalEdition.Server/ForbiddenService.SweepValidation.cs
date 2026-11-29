@@ -34,22 +34,35 @@ public sealed partial class ForbiddenService
         ValidateWallet(response, r);
     }
 
-    private void ValidateSweepSourceReceipts(SaveData data)
+    private void ValidateSweepSourceReceipts(SaveData data, FrozenSourceScope? frozen)
     {
+        var childrenByParent = data.Operations.Where(pair => pair.Value.ForbiddenSweepStep is not null)
+            .ToLookup(pair => pair.Value.ForbiddenSweepStep!.ParentKey, StringComparer.Ordinal);
         foreach (var (key, parent) in data.Operations.Where(pair => pair.Value.ForbiddenSweepPlan is not null))
         {
-            ValidateSweepOperation(parent, 138); var r = parent.ForbiddenReceipt!; var request = ExecuteForbiddenLandActionRequest.Parser.ParseFrom(r.Request);
-            if (key != $"{r.AccountId}/138/{Convert.ToHexString(request.OpId.Span)}") throw new InvalidDataException("Sweep parent was relabeled or moved to another account/request key.");
-            var account = Copy(r.BeforeAccount); var world = EnterWorldResponse.Parser.ParseFrom(account.World);
-            var replay = new ForbiddenService(this, new ReceiptTime(r.AtMs), _ => throw new InvalidDataException("Sweep acceptance must never draw rewards."));
-            var actual = replay.AcceptSweep(account, world, request, ForbiddenProtocol.ExpectedBinding(request), parent.ForbiddenSweepPlan!.AutomaticBoxPolicy);
-            if (!SameSweep(actual.Receipt, r) || !SameSweep(actual.Plan, parent.ForbiddenSweepPlan))
-                throw new InvalidDataException("Accepted sweep differs from the full actual run, contiguous historical three-star eligibility or exact source gate.");
-            var children = data.Operations.Where(pair => pair.Value.ForbiddenSweepStep?.ParentKey == key).OrderBy(pair => pair.Value.ForbiddenSweepStep!.Index).ToArray();
+            var parentProof = frozen?.Key(key);
+            var r = parent.ForbiddenReceipt!;
+            if (frozen?.Verified(parentProof) != true)
+            {
+                ValidateSweepOperation(parent, 138);
+                var request = ExecuteForbiddenLandActionRequest.Parser.ParseFrom(r.Request);
+                if (key != $"{r.AccountId}/138/{Convert.ToHexString(request.OpId.Span)}") throw new InvalidDataException("Sweep parent was relabeled or moved to another account/request key.");
+                var account = Copy(r.BeforeAccount); var world = EnterWorldResponse.Parser.ParseFrom(account.World);
+                var replay = new ForbiddenService(this, new ReceiptTime(r.AtMs), _ => throw new InvalidDataException("Sweep acceptance must never draw rewards."));
+                var actual = replay.AcceptSweep(account, world, request, ForbiddenProtocol.ExpectedBinding(request), parent.ForbiddenSweepPlan!.AutomaticBoxPolicy);
+                if (!SameSweep(actual.Receipt, r) || !SameSweep(actual.Plan, parent.ForbiddenSweepPlan))
+                    throw new InvalidDataException("Accepted sweep differs from the full actual run, contiguous historical three-star eligibility or exact source gate.");
+                frozen?.Record(parentProof);
+            }
+            var children = childrenByParent[key].OrderBy(pair => pair.Value.ForbiddenSweepStep!.Index);
             var plan = parent.ForbiddenSweepPlan!; uint index = 0; var rooms = new List<uint>(); string? boxStop = null; var finished = false;
             foreach (var (childKey, child) in children)
             {
-                ValidateSweepOperation(child, 0); var step = child.ForbiddenSweepStep!;
+                var childProof = parentProof is { } verifiedParent
+                    ? frozen!.Key(childKey, new(Context: verifiedParent.ReceiptHash)) : null;
+                var verifiedChild = frozen?.Verified(childProof) == true;
+                if (!verifiedChild) ValidateSweepOperation(child, 0);
+                var step = child.ForbiddenSweepStep!;
                 if (finished || step.Index != ++index || step.ParentRequestSha256 != parent.RequestSha256 || step.RunId != plan.RunId ||
                     child.ForbiddenReceipt!.AccountId != r.AccountId || childKey != SweepStepKey(r.AccountId, step) || !child.ForbiddenReceipt.Request.AsSpan().SequenceEqual(r.Request))
                     throw new InvalidDataException("Sweep children are missing, duplicated, continued after finish or belong to another original parent/run/source.");
@@ -74,6 +87,7 @@ public sealed partial class ForbiddenService
                         if (!rooms.SequenceEqual(plan.Floors) || step.StopReason != (boxStop ?? "completed")) throw new InvalidDataException("Sweep finish fabricated unexecuted rooms or another actual box stop.");
                         finished = true; break;
                 }
+                if (verifiedChild) continue;
                 var cr = child.ForbiddenReceipt; var detached = new SaveData { SchemaVersion = data.SchemaVersion, NextAccountId = data.NextAccountId,
                     TicketSigningKey = data.TicketSigningKey, Accounts = [Copy(cr.BeforeAccount)], Operations = [], Forbidden = NewWorld(), FormationReceiptAuthority = data.FormationReceiptAuthority };
                 detached.Forbidden.NextRankSequence = step.RankSequenceBefore; var draws = new Queue<ForbiddenRandomDraw>(cr.RandomDraws);
@@ -83,10 +97,11 @@ public sealed partial class ForbiddenService
                 var produced = reducer.ReduceSweepStep(detached, owner, state, parent, step, cr.BoxRewardIdentity);
                 if (draws.Count != 0 || !SameSweep(produced.Receipt, cr) || !SameSweep(produced.Step, step))
                     throw new InvalidDataException("Sweep source replay differs in exact paid tier/complete reward pool, real stars/box/shelf source state, instances, wallet/time or frozen full after-account.");
+                frozen?.Record(childProof);
             }
         }
-        foreach (var operation in data.Operations.Values.Where(row => row.ForbiddenSweepStep is not null))
-            if (!data.Operations.TryGetValue(operation.ForbiddenSweepStep!.ParentKey, out var parent) || parent.ForbiddenSweepPlan is null)
+        foreach (var group in childrenByParent)
+            if (!data.Operations.TryGetValue(group.Key, out var parent) || parent.ForbiddenSweepPlan is null)
                 throw new InvalidDataException("Forbidden sweep child has no actual immutable accepted parent.");
     }
     private static bool SameSweep<T>(T left, T right) => JsonSerializer.SerializeToUtf8Bytes(left).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(right));

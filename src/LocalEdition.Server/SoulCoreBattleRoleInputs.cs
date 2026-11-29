@@ -11,15 +11,30 @@ public sealed record SoulCoreBattleRoleInputs(string Version,HiddenWeaponAccount
     SoulCoreBattleHistoryInput[] History)
 {
     public const string CurrentVersion="soul-core-battle-role-inputs-v1";
-    internal static SoulCoreBattleRoleInputs Capture(SaveData data,AccountRecord account)
+    internal static SoulCoreBattleRoleInputs Capture(SaveData data,AccountRecord account) =>
+        Capture(account,data.Operations.Where(row=>Related(account.AccountId,row.Key,row.Value)));
+
+    private static SoulCoreBattleRoleInputs Capture(AccountRecord account,IEnumerable<KeyValuePair<string,OperationRecord>> operations)
     {
         var value=new SoulCoreBattleRoleInputs(CurrentVersion,account.HiddenWeaponState,account.NextHeroInstanceId,
             account.NextEquipmentInstanceId,account.NextSoulBoneInstanceId,account.NextSoulToolInstanceId,account.EquipmentInvestments,
             account.EquipmentPaidCursors,account.SoulBoneInvestments,account.SoulToolInvestments,account.TrainingInvestments,
-            account.PromotionInvestments,data.Operations.Where(x=>Related(account.AccountId,x.Key,x.Value))
+            account.PromotionInvestments,operations
                 .Select(x=>new SoulCoreBattleHistoryInput(x.Key,FormationReceiptPolicy.RecordHash(x.Value))).ToArray());
         // Freeze the actual mutable investment objects before executing this battle.
         return JsonSerializer.Deserialize<SoulCoreBattleRoleInputs>(JsonSerializer.SerializeToUtf8Bytes(value))!;
+    }
+
+    // A command-local index, used only before a known action can change any relevant receipt, or on an unmodified detached read.
+    // Preserve the source's interleaving of equipment and soul tools; sorting/grouping by subsystem would change the signed history.
+    internal sealed class BeforeCurrentAction(SaveData source)
+    {
+        private readonly ILookup<string,KeyValuePair<string,OperationRecord>> byOwner=source.Operations
+            .Where(row=>IsBattleInput(row.Value)).Select(row=>(Row:row,OwnerEnd:row.Key.IndexOf('/')))
+            .Where(row=>row.OwnerEnd>=0).ToLookup(row=>row.Row.Key[..row.OwnerEnd],row=>row.Row,StringComparer.Ordinal);
+        internal IReadOnlyList<string> EquipmentKeys(ulong owner)=>byOwner[owner.ToString()]
+            .Where(row=>row.Value.ReceiptFormat==EquipmentService.PaidHistoryFormat).Select(row=>row.Key).ToArray();
+        internal SoulCoreBattleRoleInputs Capture(AccountRecord account)=>SoulCoreBattleRoleInputs.Capture(account,byOwner[account.AccountId.ToString()]);
     }
     internal HistorySelection Restore(AccountRecord account,SaveData history,string battleKey)
     {
@@ -34,9 +49,15 @@ public sealed record SoulCoreBattleRoleInputs(string Version,HiddenWeaponAccount
     internal sealed class HistorySelection
     {
         private readonly IReadOnlySet<string> keys;
+        private readonly string[] orderedEquipmentKeys;
+        internal ReadOnlySpan<string> OrderedEquipmentKeys=>orderedEquipmentKeys;
         internal EquipmentService.PaidHistoryScope? EquipmentHistoryScope { get; }
-        private HistorySelection(IReadOnlySet<string> operationKeys,EquipmentService.PaidHistoryScope? equipmentHistoryScope)
-        {keys=operationKeys;EquipmentHistoryScope=equipmentHistoryScope;}
+        private HistorySelection(KeyValuePair<string,OperationRecord>[] selected,EquipmentService.PaidHistoryScope? equipmentHistoryScope)
+        {
+            keys=selected.Select(row=>row.Key).ToHashSet(StringComparer.Ordinal);
+            orderedEquipmentKeys=selected.Where(row=>row.Value.ReceiptFormat==EquipmentService.PaidHistoryFormat).Select(row=>row.Key).ToArray();
+            EquipmentHistoryScope=equipmentHistoryScope;
+        }
         // Forbidden receipts already protect the complete original BeforeAccount.
         // Select its real ledger prefix without creating replacement receipts,
         // changing the frozen account, or authorizing any reconstructed history.
@@ -56,22 +77,23 @@ public sealed record SoulCoreBattleRoleInputs(string Version,HiddenWeaponAccount
                     .Any(row=>!prefix.Any(prior=>prior.Key==row.OperationKey)))
                 throw new InvalidDataException("Historical paid receipt prefix differs from its authenticated commit order.");
             return new(prefix
-                .Where(row=>Related(before.AccountId,row.Key,row.Value)).Select(row=>row.Key).ToHashSet(StringComparer.Ordinal),equipmentHistoryScope);
+                .Where(row=>Related(before.AccountId,row.Key,row.Value)).ToArray(),equipmentHistoryScope);
         }
         internal HistorySelection(SoulCoreBattleRoleInputs value,SaveData history,ulong accountId,string battleKey)
         {
-        if(value.Version!=CurrentVersion||value.History is null||value.History.Select(x=>x.OperationKey).Distinct(StringComparer.Ordinal).Count()!=value.History.Length)
-            throw new InvalidDataException("Core battle lacks its exact versioned role investment/history inputs.");
-        foreach(var row in value.History)
-            if(!history.Operations.TryGetValue(row.OperationKey,out var operation)||!Related(accountId,row.OperationKey,operation)||FormationReceiptPolicy.RecordHash(operation)!=row.RecordSha256)
-                throw new InvalidDataException("Core battle original paid history was removed, relabeled or changed.");
-        var expected=history.Operations.TakeWhile(x=>x.Key!=battleKey).Where(x=>Related(accountId,x.Key,x.Value))
-            .Select(x=>new SoulCoreBattleHistoryInput(x.Key,FormationReceiptPolicy.RecordHash(x.Value))).ToArray();
-        if(!value.History.SequenceEqual(expected))throw new InvalidDataException("Core battle history inputs do not exactly cover the original account's complete preceding paid receipts.");
-            keys=value.History.Select(x=>x.OperationKey).ToHashSet(StringComparer.Ordinal);
+            if (value.Version != CurrentVersion || value.History is null)
+                throw new InvalidDataException("Core battle lacks its exact versioned role investment/history inputs.");
+            var prefix = history.Operations.TakeWhile(x => x.Key != battleKey).Where(x => Related(accountId, x.Key, x.Value));
+            var expected = prefix.Select(x => new SoulCoreBattleHistoryInput(x.Key, FormationReceiptPolicy.RecordHash(x.Value)));
+            if (!value.History.SequenceEqual(expected))
+                throw new InvalidDataException("Core battle history inputs do not exactly cover the original account's complete preceding paid receipts.");
+            keys = value.History.Select(row=>row.OperationKey).ToHashSet(StringComparer.Ordinal);
+            orderedEquipmentKeys = value.History.Where(row=>history.Operations[row.OperationKey].ReceiptFormat==EquipmentService.PaidHistoryFormat)
+                .Select(row=>row.OperationKey).ToArray();
         }
         internal bool Contains(string key)=>keys.Contains(key);
     }
-    private static bool Related(ulong accountId,string key,OperationRecord operation)=>key.StartsWith(accountId+"/",StringComparison.Ordinal)&&
-        (operation.ReceiptFormat==EquipmentService.PaidHistoryFormat||SoulToolService.IsReceiptFormat(operation.ReceiptFormat));
+    private static bool Related(ulong accountId,string key,OperationRecord operation)=>key.StartsWith(accountId+"/",StringComparison.Ordinal)&&IsBattleInput(operation);
+    private static bool IsBattleInput(OperationRecord operation)=>
+        operation.ReceiptFormat==EquipmentService.PaidHistoryFormat||SoulToolService.IsReceiptFormat(operation.ReceiptFormat);
 }

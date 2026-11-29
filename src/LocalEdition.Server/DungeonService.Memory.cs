@@ -12,6 +12,29 @@ public sealed partial class DungeonService
         foreach(var (key,operation) in data.Operations)
         {
             var commandText=key.Split('/')[1];
+            if(operation.P3cHomeCrossReceipt is not null || commandText is "cross.peakarena" or "cross.hegemony")
+            {
+                MemoryDungeonCatalog.ValidateOperationSource(operation,0);
+                P3cMultiZoneHost.ValidateHomeCrossOperation(data,key,operation,0);
+                continue;
+            }
+            var isCrossMirror=CrossFoundationService.IsMirrorReceipt(operation) ||
+                commandText==CrossFoundationService.MirrorNamespacePrefix+CrossDragonLegendService.MirrorFeature;
+            if(isCrossMirror)
+            {
+                MemoryDungeonCatalog.ValidateOperationSource(operation,0);
+                CrossFoundationService.ValidateCrossMirrorOperation(operation,key,0);
+            }
+            if(operation.CrossFieldFightEvent is not null || operation.ReceiptFormat==CrossFieldFightService.CrossEventFormat ||
+                commandText==CrossFieldFightService.CrossEventNamespace && !isCrossMirror)
+            {
+                MemoryDungeonCatalog.ValidateOperationSource(operation,0);
+                if(isCrossMirror || commandText!=CrossFieldFightService.CrossEventNamespace ||
+                    operation.ReceiptFormat!=CrossFieldFightService.CrossEventFormat)
+                    throw new InvalidDataException("Cross field-fight namespace and exact terminal format disagree.");
+                CrossFieldFightService.ValidateHomeOperation(operation,key,0);
+                continue;
+            }
             if(operation.GodKingReceipt is not null || ArenaService.IsGodKingReceipt(operation))
             {
                 MemoryDungeonCatalog.ValidateOperationSource(operation,0);
@@ -75,6 +98,7 @@ public sealed partial class DungeonService
                 FieldFightService.ValidateOperation(operation,key,0);
                 continue;
             }
+            if(isCrossMirror) continue;
             var command=ushort.Parse(commandText,CultureInfo.InvariantCulture);
             if(SeaTrialService.IsReceipt(operation))
             {

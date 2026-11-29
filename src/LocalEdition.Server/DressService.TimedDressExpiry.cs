@@ -15,8 +15,37 @@ public sealed partial class DressService
         if (data.Accounts.Any(x => x.DressState?.Timed is { } timed && at.ToUnixTimeMilliseconds() < timed.AcceptedAtMs))
             throw new InvalidDataException("Timed dress business clock moved backwards.");
     }
-    internal static bool HasTimedDue(SaveData data, DateTimeOffset at) => data.Accounts.Where(x => x.DressState?.Timed is not null)
-        .Any(x => WorldService.ReadSavedWorld(x).Dress.Baseline.Dresses.Any(d => d.OwnershipMode == 2 && d.ExpiresAtUnixSeconds <= at.ToUnixTimeSeconds()));
+    internal static bool HasTimedDue(SaveData data, DateTimeOffset at)
+    {
+        var seconds = at.ToUnixTimeSeconds();
+        return FindTimedExpiryBoundary(data, seconds) is { } boundary && boundary <= seconds;
+    }
+
+    internal static long? FindTimedExpiryBoundary(SaveData data, long observedSeconds)
+    {
+        long? next = null;
+        foreach (var account in data.Accounts.Where(x => x.DressState?.Timed is not null))
+            foreach (var dress in ReadExpiryWorld(account).Dress.Baseline.Dresses)
+            {
+                if (dress.OwnershipMode != 2) continue;
+                var expiry = dress.ExpiresAtUnixSeconds;
+                // Once due, the full settlement owns discovery of all remaining expiries.
+                if (expiry <= observedSeconds) return expiry;
+                if (next is null || expiry < next.Value) next = expiry;
+            }
+        return next;
+    }
+
+    private static EnterWorldResponse ReadExpiryWorld(AccountRecord account)
+    {
+        if (account.World is null)
+            throw new InvalidDataException($"Account {account.AccountId} has a timed dress without a saved role.");
+        var world = WorldService.ReadSavedWorldDomains(account.World,
+            [EnterWorldResponse.ProfileFieldNumber, EnterWorldResponse.ReadyFieldNumber, EnterWorldResponse.DressFieldNumber]);
+        if (world.Profile?.Baseline?.Role?.PlayerId != account.AccountId || world.Ready is null)
+            throw new InvalidDataException($"Saved world for account {account.AccountId} has invalid role identity or lacks its Ready barrier.");
+        return world;
+    }
 
     private static OperateDressResponse ApplyExpiry(AccountRecord account, EnterWorldResponse world, OperateDressRequest request, DateTimeOffset at)
     {
@@ -38,6 +67,9 @@ public sealed partial class DressService
         ValidateTimedTime(data, at);
         foreach (var account in data.Accounts.Where(x => x.DressState?.Timed is not null).OrderBy(x => x.AccountId))
         {
+            var seconds = at.ToUnixTimeSeconds();
+            if (!ReadExpiryWorld(account).Dress.Baseline.Dresses.Any(item => item.OwnershipMode == 2 && item.ExpiresAtUnixSeconds <= seconds))
+                continue;
             var (_, world, _, partners, _) = heroes.ReadRole(data, account.AccountId, projectionTime: at);
             foreach (var item in Domain(world).Dresses.Where(x => x.OwnershipMode == 2 && x.ExpiresAtUnixSeconds <= at.ToUnixTimeSeconds()).OrderBy(x => x.DressId).ToArray())
             {

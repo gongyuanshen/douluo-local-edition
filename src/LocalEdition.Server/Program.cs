@@ -21,11 +21,14 @@ var savePath = Path.GetFullPath(builder.Configuration["LocalSavePath"]
 var catalogRoot = Path.GetFullPath(builder.Configuration["CatalogRoot"]
     ?? throw new InvalidOperationException("CatalogRoot is required."), builder.Environment.ContentRootPath);
 var backupRoot = Path.Combine(Path.GetDirectoryName(savePath)!, "backups");
+if (CheckpointMaintenance.TryRun(args, catalogRoot)) return;
+CheckpointMaintenance.RequirePortableInputsForLegacyMigration(args, savePath);
 if (FormationReceiptMigration.TryRun(args,backupRoot)) return;
 if (WorldPublicationMigration.TryRun(args)) return;
 if (TitleMigration.TryRun(args)) return;
 if (MineMigration.TryRun(args)) return;
 if (TitleAcquisitionMigration.TryRun(args)) return;
+if (CrossSaveSet.TryRun(args, catalogRoot)) return;
 if (SaveMaintenance.TryRun(args, savePath, backupRoot)) return;
 if (ResourceMigration.TryRun(args, catalogRoot)) return;
 if (DailyTaskMigration.TryRun(args, catalogRoot)) return;
@@ -84,6 +87,7 @@ if (DragonLegendShopMigration.TryRun(args)) return;
 if (DragonLegendWeekMailMigration.TryRun(args)) return;
 if (DragonLegendTitleMigration.TryRun(args)) return;
 if (DragonLegendTeamP2bMigration.TryRun(args)) return;
+if (DragonLegendBotFillMigration.TryRun(args)) return;
 if (WorldBossGuildMigration.TryRun(args)) return;
 if (SoulCoreMigration.TryRun(args,catalogRoot))return;
 if (PartnerRecoveryMigration.TryRun(args))return;
@@ -93,6 +97,13 @@ if (WorldBossMigration.TryRun(args,catalogRoot)) return;
 if (BeastExperienceMaterialMigration.TryRun(args,catalogRoot)) return;
 if (SoulBoneRobMigration.TryRun(args, catalogRoot)) return;
 if (SoulBoneRobPvpMigration.TryRun(args)) return;
+if (CrossFoundationMigration.TryRun(args, catalogRoot)) return;
+if (DragonTreasureRankMigration.TryRun(args)) return;
+if (CrossGroupDupMigration.TryRun(args)) return;
+if (CrossDragonLegendMigration.TryRun(args)) return;
+if (CrossDragonBotFillMigration.TryRun(args)) return;
+if (CrossFieldFightMigration.TryRun(args, catalogRoot)) return;
+if (P3cTourneyMigrations.TryRun(args, catalogRoot)) return;
 if (SeaTrialMigration.TryRun(args,catalogRoot)) return;
 if (SixBoxDependencyMigration.TryRun(args,catalogRoot)) return;
 if (ForbiddenMigration.TryRun(args,catalogRoot)) return;
@@ -105,19 +116,29 @@ if (args.Contains("--initialize-store", StringComparer.Ordinal))
     return;
 }
 var store = LocalStore.Open(savePath);
+using var crossHostLease = CrossHostWriterLeases.Acquire(store);
+if (CrossWorldStore.RecoverPendingBatch(store))
+    store = LocalStore.Open(savePath);
 AccountService accounts;
 WorldService worlds;
 ShopService shop;
 DungeonService dungeon;
 HeroDevelopmentService heroes;
 {
-    var startupSnapshot = store.Read();
-    SaveData CheckedSnapshot()
+    (object? Version, SaveData? Detached) startupSnapshot = default;
+    SaveData CheckedSnapshot() => store.ReadStartupSnapshot(ref startupSnapshot);
+    FormationReceiptPolicy.StartupAudit? startupAudit = null;
+    FormationReceiptPolicy.StartupAudit CheckedAudit()
     {
-        store.ValidateOwnedAuthority();
-        return startupSnapshot;
+        var snapshot = CheckedSnapshot();
+        if (startupAudit is null || !startupAudit.IsFor(snapshot))
+        {
+            startupAudit?.ConfirmStillValid();
+            startupAudit = new FormationReceiptPolicy.StartupAudit(snapshot);
+        }
+        return startupAudit;
     }
-    FormationReceiptPolicy.Validate(CheckedSnapshot());
+    // Open validates the signed root; each snapshot reacquisition still checks the paired authority.
     ResourceMigration.RequireCurrent(CheckedSnapshot());
     MidasService.RequireCurrent(CheckedSnapshot());
     DailyTaskMigration.RequireCurrent(CheckedSnapshot());
@@ -130,33 +151,29 @@ HeroDevelopmentService heroes;
     worlds = new WorldService(store, TimeProvider.System, catalogRoot);
     worlds.TemporaryVip.ValidateSourceReceipts(CheckedSnapshot());
     worlds.TemporaryVip.SettleNow();
-    startupSnapshot = store.Read();
-    if(CheckedSnapshot().FormationReceiptAudit?.Mine is not null)worlds.Mine.ValidateSourceReceipts(CheckedSnapshot());
+    if(CheckedSnapshot().FormationReceiptAudit?.Mine is not null)worlds.Mine.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     worlds.Midas.ValidateSourceReceipts(CheckedSnapshot());
     worlds.Titles.ValidateSourceReceipts(CheckedSnapshot());
     worlds.TitleSources.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.SoulBoneRob.ValidateSourceReceipts(CheckedSnapshot());
+    worlds.SoulBoneRob.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     worlds.Divinity.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.HiddenWeapons.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.SoulTools.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.Arena.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.Arena.ValidateRulerSourceReceipts(CheckedSnapshot());
-    worlds.Arena.ValidateGodKingSourceReceipts(CheckedSnapshot());
-    worlds.Arena.ValidatePeakRoadSourceReceipts(CheckedSnapshot());
+    worlds.HiddenWeapons.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    worlds.SoulTools.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    worlds.Arena.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    worlds.Arena.ValidateRulerSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    worlds.Arena.ValidateGodKingSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    worlds.Arena.ValidatePeakRoadSourceReceipts(CheckedSnapshot(), CheckedAudit());
     worlds.Chat.ValidateSourceReceipts(CheckedSnapshot());
     worlds.UserBarrages.ValidateSourceReceipts(CheckedSnapshot());
     worlds.Guilds.ValidateSourceReceipts(CheckedSnapshot());
     if (worlds.Guilds.SettleNow())
-    {
-        startupSnapshot = store.Read();
         worlds.Guilds.ValidateSourceReceipts(CheckedSnapshot());
-    }
     worlds.Guilds.ValidateEconomySourceReceipts(CheckedSnapshot());
     new GuildResearchService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
-    new GuildTimedShopService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
+    new GuildTimedShopService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     worlds.AncientRuins.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.SoulCore.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.Forbidden.ValidateSourceReceipts(CheckedSnapshot());
+    worlds.SoulCore.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    worlds.Forbidden.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     SignInService.ValidateAdvancedSourceReceipts(CheckedSnapshot(), catalogRoot);
     worlds.PremiumRoulette.ValidateSourceReceipts(CheckedSnapshot());
     worlds.LevelGifts.ValidateExchangeSourceReceipts(CheckedSnapshot());
@@ -166,49 +183,57 @@ HeroDevelopmentService heroes;
         Path.Combine(catalogRoot, "ShopCatalog.bytes"), Path.Combine(catalogRoot, "ItemCatalog.bytes"));
     shop.ValidateTemporaryVipSupplySourceReceipts(CheckedSnapshot());
     shop.ValidatePermanentDressSupplySourceReceipts(CheckedSnapshot());
-    shop.ValidateTimedDressSupplySourceReceipts(store.Read());
+    shop.ValidateTimedDressSupplySourceReceipts(CheckedSnapshot());
     shop.ValidateLuckyDrawSupplySourceReceipts(CheckedSnapshot());
-    worlds.LuckyDraw.ValidateSourceReceipts(CheckedSnapshot());
+    worlds.LuckyDraw.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     shop.ValidateFestivalSendSupplySourceReceipts(CheckedSnapshot());
     worlds.FestivalSend.ValidateSourceReceipts(CheckedSnapshot());
     var growth = new HeroGrowth(Path.Combine(catalogRoot, "formation-catalog.json"), Path.Combine(catalogRoot, "partner-development-catalog.json"));
     dungeon = new DungeonService(store, TimeProvider.System, new DungeonCatalog(catalogRoot), Path.Combine(catalogRoot, "ItemCatalog.bytes"), growth, worlds.Forbidden);
+    heroes = new HeroDevelopmentService(store, TimeProvider.System, growth);
+    worlds.AttachZone1Peers(shop, dungeon, heroes);
     dungeon.FieldFight.ValidateSourceReceipts(CheckedSnapshot());
     dungeon.WonderlandCheckpoints.ValidateSourceReceipts(CheckedSnapshot());
     dungeon.GroupDup.ValidateSourceReceipts(CheckedSnapshot());
-    GroupDupWeekMailService.ValidateSourceReceipts(CheckedSnapshot());
+    GroupDupWeekMailService.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     HorseRacingService.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.FunAnswer.ValidateSourceReceipts(CheckedSnapshot());
+    worlds.FunAnswer.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     worlds.NightMarket.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.FestivalActivity.ValidateSourceReceipts(CheckedSnapshot());
+    worlds.FestivalActivity.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     new NightMarketBuffService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
     new MonthCardService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
+    worlds.VoucherCampaigns.ValidateSourceReceipts(CheckedSnapshot());
     new PrivilegeInvestmentService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
     new NightMarketVoucherService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
-    worlds.OpeningFund.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.ZeroPurchase.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.SourceMine.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.ClaimCenter.ValidateSourceReceipts(CheckedSnapshot());
+    worlds.OpeningFund.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    var beforeSettlement = CheckedSnapshot();
+    worlds.ZeroPurchase.ValidateSourceReceipts(beforeSettlement, CheckedAudit());
+    worlds.SourceMine.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    worlds.ClaimCenter.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     worlds.SourceMine.SettleNow();
-    startupSnapshot = store.Read();
-    worlds.SourceMine.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.ClaimCenter.ValidateSourceReceipts(CheckedSnapshot());
+    if (!ReferenceEquals(beforeSettlement, CheckedSnapshot()))
+    {
+        worlds.SourceMine.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+        worlds.ClaimCenter.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    }
     worlds.ZeroPurchase.SettleNow();
-    startupSnapshot = store.Read();
-    worlds.ZeroPurchase.ValidateSourceReceipts(CheckedSnapshot());
-    GroupDupTitleService.ValidateSourceReceipts(CheckedSnapshot());
+    if (!ReferenceEquals(beforeSettlement, CheckedSnapshot()))
+        worlds.ZeroPurchase.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    GroupDupTitleService.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     dungeon.DragonLegend.ValidateSourceReceipts(CheckedSnapshot());
-    DragonLegendWeekMailService.ValidateSourceReceipts(CheckedSnapshot());
-    worlds.DragonTreasure.ValidateSourceReceipts(CheckedSnapshot());
-    new GuildDungeonResetService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
-    new GuildBossService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
-    dungeon.GuildWar.ValidateSourceReceipts(CheckedSnapshot());
-    new GuildBossRewardService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
-    if(CheckedSnapshot().GuildDungeon is not null) dungeon.GuildDungeon.ValidateSourceReceipts(CheckedSnapshot());
-    new GuildDungeonChapterRewardService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
-    new GuildDungeonTreasureService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
-    dungeon.Trials.ValidateSourceReceipts(CheckedSnapshot());
-    dungeon.ValidateDailyDungeonSourceReceipts(CheckedSnapshot());
+    DragonLegendWeekMailService.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    var dragonHomeSource = CheckedSnapshot();
+    var dragonCrossSource = worlds.CrossFoundation.ValidateStartupSourceReceipts(dragonHomeSource);
+    worlds.DragonTreasure.ValidateZoneSourceReceipts(dragonHomeSource, worlds.ZoneId, dragonCrossSource);
+    new GuildDungeonResetService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    new GuildBossService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    dungeon.GuildWar.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    new GuildBossRewardService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    if(CheckedSnapshot().GuildDungeon is not null) dungeon.GuildDungeon.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    new GuildDungeonChapterRewardService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    new GuildDungeonTreasureService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    dungeon.Trials.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    dungeon.DailyDungeons.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     dungeon.ValidateMemorySourceReceipts(CheckedSnapshot());
     BeastService.ValidateSourceState(CheckedSnapshot(), dungeon.Beasts.Catalog);
     if(CheckedSnapshot().WorldBosses is not null)dungeon.WorldBosses.ValidateSourceReceipts(CheckedSnapshot());
@@ -218,16 +243,30 @@ HeroDevelopmentService heroes;
         BeastDiscoveryEvidence.ValidateSource(operation, ushort.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture),
             ulong.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture), dungeon.Beasts.Catalog);
     }
-    heroes = new HeroDevelopmentService(store, TimeProvider.System, growth);
     heroes.HeartMethods.ValidateSourceReceipts(CheckedSnapshot());
-    heroes.Recovery.ValidateSourceReceipts(CheckedSnapshot());
+    heroes.Recovery.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     heroes.Partners.ValidateFengshenResetSourceReceipts(CheckedSnapshot());
-    shop.Recruitment.U06.ValidateSourceReceipts(CheckedSnapshot());
+    shop.Recruitment.U06.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     worlds.Tasks.WarmReadProjectionSources(CheckedSnapshot());
     shop.Inventory.WarmPublicationSources(CheckedSnapshot());
+    CheckedAudit().ConfirmStillValid();
 }
 new GuildBossRewardService(store, TimeProvider.System, catalogRoot).Observe();
-new GuildWarService(store, TimeProvider.System, catalogRoot).Observe();
+try { new GuildWarService(store, TimeProvider.System, catalogRoot).Observe(); }
+catch (DurableClockBehindException error)
+{
+    Console.Error.WriteLine($"Guild War startup settlement was deferred; the worker will retry when UTC catches up. {error}");
+}
+var crossSaveEnabled = store.ReadUnsettledProjection(data => data.FormationReceiptAudit?.CrossFoundation is not null);
+if (crossSaveEnabled)
+{
+    var registry = worlds.TryResolveZoneRegistry() ?? throw new InvalidDataException("Activated cross-save requires an owning ZoneRegistry.");
+    var owner = registry.RequireZone(1);
+    if (!ReferenceEquals(owner.Worlds, worlds) || !ReferenceEquals(owner.Shop, shop) ||
+        !ReferenceEquals(owner.Dungeon, dungeon) || !ReferenceEquals(owner.Heroes, heroes))
+        throw new InvalidDataException("The validated cross-zone registry does not use the gateway's owning services.");
+    registry.Tourney.ValidateSources();
+}
 var saves = new SaveManagement(store, backupRoot, TimeProvider.System);
 Directory.CreateDirectory(contentRoot);
 Directory.CreateDirectory(reportRoot);
@@ -237,6 +276,12 @@ builder.Services.AddSingleton(shop);
 builder.Services.AddSingleton(dungeon);
 builder.Services.AddSingleton(heroes);
 builder.Services.AddSingleton(new TcpListener(gatewayHost, gatewayPort));
+var operatorMail = OperatorMailEndpoints.CreateZones(store, worlds.TryResolveZoneRegistry(), TimeProvider.System, catalogRoot);
+if (worlds.TryResolveZoneRegistry() is { } foeZones)
+    foreach (var zone in foeZones.Zones) zone.Dungeon.UpgradeFoeEligibility();
+else dungeon.UpgradeFoeEligibility();
+builder.Services.AddHostedService(services => new OperatorMailCycleWorker(operatorMail.Select(x => x.Service).ToArray(), TimeProvider.System,
+    services.GetRequiredService<ILogger<OperatorMailCycleWorker>>()));
 builder.Services.AddHostedService<GatewayWorker>();
 builder.Services.AddHostedService<ArenaSettlementWorker>();
 builder.Services.AddHostedService<WorldBossSettlementWorker>();
@@ -249,6 +294,7 @@ builder.Services.AddHostedService<SourceMineSettlementWorker>();
 builder.Services.AddHostedService<HorseRacingWorker>();
 builder.Services.AddHostedService<FunAnswerWorker>();
 builder.Services.AddHostedService<ForbiddenPatrolWorker>();
+builder.Services.AddHostedService<P3cTourneyWorker>();
 var app = builder.Build();
 app.Use(async (context, next) =>
 {
@@ -286,6 +332,8 @@ app.Use(async (context, next) =>
 });
 app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(contentRoot) });
 app.MapAdminNotices(worlds.AdminNotices);
+app.MapOperatorMail(operatorMail);
+app.MapVoucherIssues(worlds);
 app.MapGet("/admin", () => Results.Content(
     File.ReadAllText(Path.Combine(app.Environment.ContentRootPath, "wwwroot", "admin.html")), "text/html; charset=utf-8"));
 app.MapGet("/admin/api/roles", () => store.Read().Accounts.Where(account => account.World is not null).Select(account =>
@@ -301,7 +349,9 @@ app.MapGet("/admin/api/roles/{accountId}/partners", (ulong accountId) => heroes.
 app.MapPost("/admin/api/roles/{accountId}/level", (ulong accountId, PlayerLevelSetRequest request) => heroes.SetPlayerLevel(accountId, request));
 app.MapGet("/admin/api/save", () => saves.Overview());
 app.MapGet("/admin/api/save/backups", () => saves.ListBackups());
-app.MapPost("/admin/api/save/backups", () => saves.CreateBackup());
+app.MapPost("/admin/api/save/backups", () => crossSaveEnabled
+    ? (IResult)Results.Conflict(new { message = "已启用跨服，请停服后用 --backup-cross-set 创建完整配对备份。" })
+    : Results.Ok(saves.CreateBackup()));
 app.MapGet("/admin/api/save/backups/{backupId}/check", (string backupId) => saves.CheckBackup(backupId));
 app.MapGet("/admin/api/save/backups/{backupId}/download", (string backupId) =>
 {

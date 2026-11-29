@@ -1,5 +1,6 @@
 using DLHH.Protocol.ForbiddenLand.V1;
 using DLHH.Protocol.Battle.V1;
+using DLHH.Protocol.World.V1;
 using Google.Protobuf;
 
 namespace LocalEdition.Server;
@@ -105,75 +106,146 @@ public sealed partial class ForbiddenService
             throw new InvalidDataException("Forbidden source grant/complete wallet/anchors/time differ from the authoritative actual after-world.");
     }
 
+    private sealed record ReceiptSequenceRow(string Key, OperationRecord Operation, ulong Sequence, AccountRecord Before, AccountRecord After);
+
     private static void ValidateReceiptSequences(SaveData data)
     {
-        foreach (var account in data.Accounts.Where(row => row.Forbidden is { Opened: true }))
+        var owners = data.Accounts.Where(row => row.Forbidden is { Opened: true }).ToArray();
+        var index = IndexReceiptSequences(data, owners.Select(row => row.AccountId));
+        foreach (var account in owners)
+            ValidateReceiptSequence(account, index[account.AccountId]);
+    }
+
+    private static Dictionary<ulong, List<ReceiptSequenceRow>> IndexReceiptSequences(SaveData data, IEnumerable<ulong> owners)
+    {
+        var index = new Dictionary<ulong, List<ReceiptSequenceRow>>();
+        foreach (var owner in owners)
+            if (!index.ContainsKey(owner)) index.Add(owner, []);
+        if (index.Count == 0) return index;
+        foreach (var (key, operation) in data.Operations)
         {
-            var receipts = new List<(string Key, OperationRecord Operation, ulong Sequence, AccountRecord Before, AccountRecord After)>();
-            foreach (var (key, operation) in data.Operations)
+            if (operation.ForbiddenReceipt is { } request)
             {
-                if (operation.ForbiddenReceipt is { } request)
-                {
-                    if (request.AccountId == account.AccountId) receipts.Add((key, operation, request.Sequence, request.BeforeAccount, request.AfterAccount));
-                    foreach (var affected in request.AffectedAccounts ?? [])
-                        if (affected.Before.AccountId == account.AccountId) receipts.Add((key, operation, affected.Sequence, affected.Before, affected.After));
-                }
-                if (operation.ForbiddenPatrolEvent is { } system && system.Identity.AccountId == account.AccountId)
-                    receipts.Add((key, operation, system.Sequence, system.BeforeAccount, system.AfterAccount));
+                if (index.TryGetValue(request.AccountId, out var owned))
+                    owned.Add(new(key, operation, request.Sequence, request.BeforeAccount, request.AfterAccount));
+                foreach (var affected in request.AffectedAccounts ?? [])
+                    if (index.TryGetValue(affected.Before.AccountId, out var secondary))
+                        secondary.Add(new(key, operation, affected.Sequence, affected.Before, affected.After));
             }
-            ulong sequence = 1; AccountRecord? latest = null;
-            foreach (var receipt in receipts.OrderBy(row => row.Sequence))
+            if (operation.ForbiddenPatrolEvent is { } system && index.TryGetValue(system.Identity.AccountId, out var patrol))
+                patrol.Add(new(key, operation, system.Sequence, system.BeforeAccount, system.AfterAccount));
+            if (operation.VoucherCommerce is { ProductId: VoucherCommerceService.SweepProductId, AfterPrivilege: { } after } commerce &&
+                index.TryGetValue(commerce.Before.AccountId, out var trade))
+                trade.Add(new(key, operation, commerce.Before.Forbidden!.NextOperationSequence, commerce.Before, after));
+        }
+        return index;
+    }
+
+    internal static void ValidatePrivilegeChanges(SaveData prior, SaveData pending)
+    {
+        if (prior.Forbidden is null && pending.Forbidden is null) return;
+        var originals = prior.Accounts.ToDictionary(account => account.AccountId);
+        foreach (var account in pending.Accounts)
+        {
+            originals.TryGetValue(account.AccountId, out var previous);
+            var previousPeriods = previous?.Forbidden?.PrivilegePeriods ?? [];
+            if (account.Forbidden is not { Opened: true } progress)
             {
-                var operation = receipt.Operation;
-                if (operation.ForbiddenPatrolEvent is { } system)
+                if (previousPeriods.Count != 0)
+                    throw new InvalidDataException("Forbidden privilege projection cannot discard a signed period.");
+                continue;
+            }
+            var periodsChanged = !previousPeriods.SequenceEqual(progress.PrivilegePeriods ?? throw new InvalidDataException("Forbidden privilege projection lacks signed periods."));
+            if (periodsChanged || !account.World.AsSpan().SequenceEqual(previous?.World))
+                ValidatePrivilegeProjection(progress, EnterWorldResponse.Parser.ParseFrom(account.World).ForbiddenLand.Baseline);
+            if (periodsChanged) ValidateReceiptSequence(account, IndexReceiptSequences(pending, [account.AccountId])[account.AccountId]);
+        }
+    }
+
+    private static void ValidateReceiptSequence(AccountRecord account, IReadOnlyList<ReceiptSequenceRow> receipts)
+    {
+        ulong sequence = 1;
+        AccountRecord? latest = null;
+        ForbiddenLandState? latestState = null;
+        foreach (var receipt in receipts.OrderBy(row => row.Sequence))
+        {
+            var operation = receipt.Operation;
+            bool verifiedShopAfter = false;
+            if (operation.ForbiddenPatrolEvent is { } system)
+            {
+                ValidateOperationSource(operation, 0);
+                if (receipt.Key != PatrolEventOperationKey(system.Identity)) throw new InvalidDataException("Patrol automatic event was moved to another deterministic key.");
+            }
+            else if (operation.VoucherCommerce is not null)
+                VoucherCommerceService.ValidateOperation(operation, receipt.Key, VoucherCommerceService.Command);
+            else
+            {
+                var r = operation.ForbiddenReceipt!; ValidateOperationSource(operation, r.Command);
+                verifiedShopAfter = r.Command == 68; // ValidateShopReceipt already parsed this exact after-world.
+                if (operation.ForbiddenSweepStep is { } sweepStep)
                 {
-                    ValidateOperationSource(operation, 0);
-                    if (receipt.Key != PatrolEventOperationKey(system.Identity)) throw new InvalidDataException("Patrol automatic event was moved to another deterministic key.");
+                    if (receipt.Key != SweepStepKey(r.AccountId, sweepStep)) throw new InvalidDataException("Canonical forbidden sweep child was relabeled or moved.");
                 }
                 else
                 {
-                    var r = operation.ForbiddenReceipt!; ValidateOperationSource(operation, r.Command);
-                    if (operation.ForbiddenSweepStep is { } sweepStep)
-                    {
-                        if (receipt.Key != SweepStepKey(r.AccountId, sweepStep)) throw new InvalidDataException("Canonical forbidden sweep child was relabeled or moved.");
-                    }
-                    else
-                    {
                     var op = r.Command switch { 138 => ExecuteForbiddenLandActionRequest.Parser.ParseFrom(r.Request).OpId,
                         139 => StartForbiddenLandBattleRequest.Parser.ParseFrom(r.Request).OpId,
                         68 => DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(r.Request).OpId,
                         _ => throw new InvalidDataException("Unknown canonical forbidden request command.") };
                     if (receipt.Key != $"{r.AccountId}/{r.Command}/{Convert.ToHexString(op.Span)}") throw new InvalidDataException("Forbidden request receipt was moved to another authenticated owner/key.");
-                    }
                 }
-                if (receipt.Sequence != sequence++ || receipt.Before.Forbidden?.NextOperationSequence != receipt.Sequence ||
-                    receipt.After.Forbidden?.NextOperationSequence != checked(receipt.Sequence + 1))
-                    throw new InvalidDataException("Forbidden canonical request/system/affected-account sequence is missing or discontinuous.");
-                if (latest is not null && (!SamePatrol(latest.Forbidden!, receipt.Before.Forbidden!) || !SameProgress(latest, receipt.Before)))
-                    throw new InvalidDataException("Forbidden patrol/privilege state changed between real adjacent canonical receipts.");
-                latest = receipt.After;
             }
-            if (account.Forbidden!.NextOperationSequence != sequence || latest is not null &&
-                (account.Forbidden.NextRunId != latest.Forbidden!.NextRunId || !SamePatrol(account.Forbidden, latest.Forbidden) || !SameProgress(account, latest)))
-                throw new InvalidDataException("Current forbidden cursors/occupation/actualtime/privileges differ from complete canonical history.");
+            if (receipt.Sequence != sequence++ || receipt.Before.Forbidden?.NextOperationSequence != receipt.Sequence ||
+                receipt.After.Forbidden?.NextOperationSequence != checked(receipt.Sequence + 1))
+                throw new InvalidDataException("Forbidden canonical request/system/affected-account sequence is missing or discontinuous.");
+            var beforeState = EnterWorldResponse.Parser.ParseFrom(receipt.Before.World).ForbiddenLand.Baseline;
+            ValidatePrivilegeProjection(receipt.Before.Forbidden, beforeState);
+            var afterState = (verifiedShopAfter
+                ? WorldService.ReadSavedWorldDomains(receipt.After.World!, [EnterWorldResponse.ForbiddenLandFieldNumber])
+                : EnterWorldResponse.Parser.ParseFrom(receipt.After.World)).ForbiddenLand.Baseline;
+            ValidatePrivilegeProjection(receipt.After.Forbidden, afterState);
+            if (latest is null && receipt.Before.Forbidden.PrivilegePeriods.Count != 0)
+                throw new InvalidDataException("Forbidden privilege projection grants a benefit before its first signed operation.");
+            if (latest is not null && (!SamePatrol(latest.Forbidden!, receipt.Before.Forbidden!) ||
+                !SameProgress(latest.Forbidden!, latestState!, receipt.Before.Forbidden!, beforeState)))
+                throw new InvalidDataException("Forbidden patrol/privilege state changed between real adjacent canonical receipts.");
+            latest = receipt.After;
+            latestState = afterState;
         }
+        if (account.Forbidden!.NextOperationSequence != sequence || latest is not null &&
+            (account.Forbidden.NextRunId != latest.Forbidden!.NextRunId || !SamePatrol(account.Forbidden, latest.Forbidden) ||
+                !SameProgress(account.Forbidden, EnterWorldResponse.Parser.ParseFrom(account.World).ForbiddenLand.Baseline, latest.Forbidden, latestState!)))
+            throw new InvalidDataException("Current forbidden cursors/occupation/actualtime/privileges differ from complete canonical history.");
+        if (latest is null && account.Forbidden.PrivilegePeriods.Count != 0)
+            throw new InvalidDataException("Current forbidden privilege projection has no signed operation.");
+    }
+
+    private static void ValidatePrivilegeProjection(ForbiddenAccountState progress, ForbiddenLandState state)
+    {
+        if (progress.PrivilegePeriods is null || progress.PrivilegePeriods.Any(period =>
+            period.DefinitionId is not (4001 or 4002 or 5001 or 6001) || period.StartsAtMs <= 0 || period.EndsAtMs <= period.StartsAtMs))
+            throw new InvalidDataException("Forbidden privilege projection has malformed signed period input.");
+        // 138 and 144 keep the last expiry per privilege, including expired rows, in first purchase order.
+        var expected = progress.PrivilegePeriods.GroupBy(period => period.DefinitionId).Select(group =>
+            new ForbiddenLandPrivilegeActivation { DefinitionId = group.Key, EndsAtMs = checked((ulong)group.Last().EndsAtMs) });
+        if (!state.Privileges.SequenceEqual(expected))
+            throw new InvalidDataException("Forbidden privilege projection disagrees with its exact signed period history.");
     }
     private static bool SamePatrol(ForbiddenAccountState first, ForbiddenAccountState second) =>
         first.LastShopOperationSequence == second.LastShopOperationSequence && first.ShopOpenedAtMs == second.ShopOpenedAtMs && first.InitialShop.SequenceEqual(second.InitialShop) &&
         first.NextJobId == second.NextJobId && first.WorkedMilliseconds == second.WorkedMilliseconds &&
         System.Text.Json.JsonSerializer.Serialize(first.PatrolLands) == System.Text.Json.JsonSerializer.Serialize(second.PatrolLands) &&
         first.PatrolDayTimes.SequenceEqual(second.PatrolDayTimes) && first.PrivilegePeriods.SequenceEqual(second.PrivilegePeriods);
-    private static bool SameProgress(AccountRecord first, AccountRecord second)
+    private static bool SameProgress(ForbiddenAccountState first, ForbiddenLandState firstState, ForbiddenAccountState second, ForbiddenLandState secondState)
     {
-        static byte[] State(AccountRecord account)
+        static byte[] State(ForbiddenAccountState progress, ForbiddenLandState state)
         {
-            var progress = account.Forbidden!; var state = DLHH.Protocol.World.V1.EnterWorldResponse.Parser.ParseFrom(account.World).ForbiddenLand.Baseline;
             return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { progress.NextRunId, progress.NextAttributeBundleId, progress.NextSecretShelfId,
                 progress.HighestAchievementSequence, progress.AttributeBundleId, progress.AttributeBundleFloor, progress.PendingBoxes, progress.SecretShelf, progress.ActiveRun,
                 state.ActiveLayer, state.CurrentFloor, state.TotalStars, state.HighestFloor, state.AvailableStars, state.Progress,
                 state.ClaimedLayerRewards, state.SelectedAttributes, state.AttributeChoices, state.ActiveSecretId, state.PendingBox,
                 FirstWinBits = state.Extreme.FirstWinBits.ToByteArray() });
         }
-        return State(first).AsSpan().SequenceEqual(State(second));
+        return State(first, firstState).AsSpan().SequenceEqual(State(second, secondState));
     }
 }

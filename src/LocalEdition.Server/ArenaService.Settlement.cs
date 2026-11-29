@@ -15,9 +15,13 @@ public sealed partial class ArenaService
         // Actual requests and due cutoffs still serialize through the same authoritative transaction.
         if (!_store.ReadSettlementDecision(data =>
         {
+            var now = _clock.GetUtcNow();
+            var ms = now.ToUnixTimeMilliseconds();
             var current = data.Arena;
-            var ms = _clock.GetUtcNow().ToUnixTimeMilliseconds();
-            return !(current is not null && current.ActivatedAtMs > 0 && ms >= current.ObservedAtMs && ms < current.NextSettlementAtMs) || RulerDue(data, DateTimeOffset.FromUnixTimeMilliseconds(ms)) || GodKingDue(data, DateTimeOffset.FromUnixTimeMilliseconds(ms)) || PeakRoadDue(data, DateTimeOffset.FromUnixTimeMilliseconds(ms));
+            if (current is not null)
+                DurableClockBehindException.ThrowIfBehind("Arena", ms, current.ObservedAtMs);
+            return !(current is { ActivatedAtMs: > 0 } && ms < current.NextSettlementAtMs) ||
+                RulerDue(data, now) || GodKingDue(data, now) || PeakRoadDue(data, now);
         }))
             return;
         _store.Commit(data => { SettleDue(data, _clock.GetUtcNow()); return true; });
@@ -40,8 +44,7 @@ public sealed partial class ArenaService
                 next = next.AddDays(1);
             state.NextSettlementAtMs = next.ToUnixTimeMilliseconds();
         }
-        if (ms < state.ObservedAtMs)
-            throw new InvalidDataException("Arena clock moved backwards behind a committed read, match or settlement; no state was changed.");
+        DurableClockBehindException.ThrowIfBehind("Arena", ms, state.ObservedAtMs);
         while (ms >= state.NextSettlementAtMs)
         {
             var cutoff = state.NextSettlementAtMs;
@@ -112,8 +115,10 @@ public sealed partial class ArenaService
         var purchases = data.Operations.Values.Where(o => o.ArenaReceipt?.Command == 71).Select(o => o.ArenaReceipt!).OrderBy(r => r.PurchaseSequence).ToArray();
         if (state.NextPurchaseSequence != checked((ulong)purchases.Length + 1) || !purchases.Select(r => r.PurchaseSequence).SequenceEqual(Enumerable.Range(1, purchases.Length).Select(i => (ulong)i)))
             throw new InvalidDataException("Arena purchase cursor has a deleted, duplicated or reordered canonical receipt.");
+        var latestPurchaseByOwner = new Dictionary<ulong, ulong>();
+        foreach (var receipt in purchases) latestPurchaseByOwner[receipt.AccountId] = receipt.PurchaseSequence;
         foreach (var account in data.Accounts.Where(a => a.Arena is not null))
-            if (account.Arena!.LastPurchaseSequence != purchases.Where(r => r.AccountId == account.AccountId).Select(r => r.PurchaseSequence).DefaultIfEmpty().Max())
+            if (account.Arena!.LastPurchaseSequence != latestPurchaseByOwner.GetValueOrDefault(account.AccountId))
                 throw new InvalidDataException("Arena current account consumption marker has missing canonical purchase history.");
         if (!data.Accounts.Where(a => a.Arena is not null).Select(a => a.Arena!.InitialRank).Order().SequenceEqual(Enumerable.Range(5001, checked((int)state.NextRank - 5001)).Select(i => (uint)i)))
             throw new InvalidDataException("Arena real enrolment order is discontinuous or duplicated.");
@@ -154,11 +159,12 @@ public sealed class ArenaSettlementWorker(WorldService worlds, ILogger<ArenaSett
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Unexpected persistence/source errors propagate to the host; a missed tick is never reported as success.
-        worlds.Arena.SettleNow();
+        // A save write refused by another process only skips this tick (logged as an error).
+        ZoneSettlement.TickWorlds(logger, nameof(ArenaSettlementWorker), worlds, zone => zone.Arena.SettleNow());
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            worlds.Arena.SettleNow();
+            ZoneSettlement.TickWorlds(logger, nameof(ArenaSettlementWorker), worlds, zone => zone.Arena.SettleNow());
             logger.LogDebug("Arena daily cutoff checked.");
         }
     }

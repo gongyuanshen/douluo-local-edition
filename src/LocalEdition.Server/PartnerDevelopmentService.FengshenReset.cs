@@ -65,22 +65,22 @@ public sealed partial class PartnerDevelopmentService
  // Only the fengshen cursor is required; unrelated legacy cultivation is not a refund proof.
  private static PartnerInvestmentClaim[] FsClaims(SaveData data,ulong account,HeroSummary target,string? stop=null)
  {
-  uint cursor=0;var paid=new Dictionary<string,PartnerInvestmentProof>();var used=new Dictionary<(string,int),ulong>();
+  uint cursor=0;uint? identity=null;var paid=new Dictionary<string,PartnerInvestmentProof>();var used=new Dictionary<(string,int),ulong>();
   foreach(var (key,record) in PartnerInvestmentLedger.CurrentHistory(data)){
    if(key==stop)break;var proof=record.PartnerInvestment;
    if(proof is not null&&proof.AccountId==account&&proof.HeroInstanceId==target.HeroInstanceId&&proof.Kind is "FengshenUpgrade" or "FengshenResetConfirm"){
     var b=All(EnterWorldResponse.Parser.ParseFrom(proof.WorldBefore)).Single(x=>x.HeroInstanceId==target.HeroInstanceId);var a=All(EnterWorldResponse.Parser.ParseFrom(proof.WorldAfter)).Single(x=>x.HeroInstanceId==target.HeroInstanceId);
-    if(b.HeroDefinitionId!=target.HeroDefinitionId||a.HeroDefinitionId!=target.HeroDefinitionId||b.AscensionLevel!=cursor)throw new InvalidDataException("Fengshen actual history is missing or discontinuous; historical investment cannot be inferred.");
+    identity??=b.HeroDefinitionId;if(b.HeroDefinitionId!=identity||a.HeroDefinitionId!=identity||b.AscensionLevel!=cursor)throw new InvalidDataException("Fengshen actual history is missing or discontinuous; historical investment cannot be inferred.");
     if(proof.Kind=="FengshenUpgrade"){
      if(a.AscensionLevel!=cursor+1)throw new InvalidDataException("Invalid actual fengshen step.");paid.Add(key,proof);
     }else if(a.AscensionLevel!=0)throw new InvalidDataException("Fengshen reset cursor is invalid.");cursor=a.AscensionLevel;
    }
-   if(record.PartnerRecovery is {} recovery&&recovery.AccountId==account){var restored=recovery.Plan.CreatedHeroes.Select(HeroSummary.Parser.ParseFrom).SingleOrDefault(x=>x.HeroInstanceId==target.HeroInstanceId);if(restored is not null&&restored.AscensionLevel==0)cursor=0;}
+   if(proof is{Kind:HeroMirrorService.Kind}&&proof.AccountId==account&&proof.HeroInstanceId==target.HeroInstanceId&&identity is not null)identity=HeroMirrorService.Target(proof);if(record.PartnerRecovery is {} recovery&&recovery.AccountId==account){var restored=recovery.Plan.CreatedHeroes.Select(HeroSummary.Parser.ParseFrom).SingleOrDefault(x=>x.HeroInstanceId==target.HeroInstanceId);if(restored is not null&&restored.AscensionLevel==0)cursor=0;}
 
    foreach(var c in record.PartnerInvestment?.Claims??[])used[(c.OriginalOperationKey,c.CostIndex)]=checked(used.GetValueOrDefault((c.OriginalOperationKey,c.CostIndex))+c.Quantity);
    foreach(var c in record.PartnerRecovery?.Plan.Claims??[])used[(c.OriginalOperationKey,c.CostIndex)]=checked(used.GetValueOrDefault((c.OriginalOperationKey,c.CostIndex))+c.Quantity);
   }
-  if(cursor!=target.AscensionLevel)throw new InvalidDataException("Fengshen state lacks continuous actual0-to-N investment evidence.");
+  if(cursor!=target.AscensionLevel||identity is{} last&&last!=target.HeroDefinitionId)throw new InvalidDataException("Fengshen state lacks continuous actual0-to-N investment evidence.");
   return paid.SelectMany(x=>x.Value.Costs.Select((c,i)=>new PartnerInvestmentClaim(x.Key,i,checked(c.Quantity-used.GetValueOrDefault((x.Key,i))),c.RewardType==52?"ConsumedWithoutRefund":"Refunded"))).Where(x=>x.Quantity>0).OrderBy(x=>x.OriginalOperationKey,StringComparer.Ordinal).ThenBy(x=>x.CostIndex).ToArray();
  }
  private static bool FsSame<T>(T a,T b)=>JsonSerializer.SerializeToUtf8Bytes(a).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(b));

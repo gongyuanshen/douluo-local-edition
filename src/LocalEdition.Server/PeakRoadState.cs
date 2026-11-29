@@ -69,7 +69,7 @@ public static class PeakRoadMigration
         _ = WorldPublicationPolicy.RequireActive(before);
         ArenaService.RequireCurrent(before);
         if (before.PeakRoad is not null) return new(false, null);
-        if (before.Accounts.Count == 0 || before.ResourceRulesVersion != BanxiaResourceCatalog.Version ||
+        if (before.ResourceRulesVersion != BanxiaResourceCatalog.Version ||
             before.Operations.Values.Any(operation => operation.CommittedAtMs > at) ||
             before.Accounts.Any(account => account.ObservedWorldInteractionAtMs > (ulong)at))
             throw new InvalidDataException("PeakRoad activation needs an existing ledger owner, current resources and a current clock.");
@@ -79,7 +79,9 @@ public static class PeakRoadMigration
         var audit = before.FormationReceiptAudit!;
         store.Commit(data =>
         {
-            var state = new PeakRoadActivation(PeakRoadRules.Version, PeakRoadRules.SourceSha256, expectedSha256, before.Accounts.Min(account => account.AccountId),
+            // An empty secondary zone records owner 0; its earliest role becomes the owner once one exists (see Owner).
+            var systemOwner = before.Accounts.Count == 0 ? 0UL : before.Accounts.Min(account => account.AccountId);
+            var state = new PeakRoadActivation(PeakRoadRules.Version, PeakRoadRules.SourceSha256, expectedSha256, systemOwner,
                 at, audit.CurrentReceipts.Length, FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts), "");
             data.PeakRoad = state with { Signature = Convert.ToHexString(Sign(data, state)) };
             return true;
@@ -106,11 +108,21 @@ public static class PeakRoadMigration
         }
         if (data.FormationReceiptAudit is not { } audit || state.Version != PeakRoadRules.Version ||
             state.SourceSha256 != PeakRoadRules.SourceSha256 || !Hex(state.BeforeSaveSha256) ||
-            state.AtMs <= 0 || !data.Accounts.Any(account => account.AccountId == state.SystemOwner) ||
+            state.AtMs <= 0 || state.SystemOwner != 0 && !data.Accounts.Any(account => account.AccountId == state.SystemOwner) ||
             state.PriorCount < 0 || state.PriorCount > audit.CurrentReceipts.Length ||
             state.PriorSha256 != FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts[..state.PriorCount]) || !Hex(state.Signature) ||
             !CryptographicOperations.FixedTimeEquals(Sign(data, state), Convert.FromHexString(state.Signature)))
             throw new InvalidDataException("PeakRoad activation differs from its original signed boundary.");
+    }
+
+    // Owner of the period open/close receipts. Zone 1 recorded its earliest role at activation. A secondary
+    // zone activated while empty records 0 and uses its earliest role once one exists; role IDs only grow and
+    // roles are never removed, so that owner is fixed from the first role on. No role yet: no period opens.
+    internal static ulong? Owner(SaveData data)
+    {
+        if (data.PeakRoad is not { } activation) return null;
+        if (activation.SystemOwner != 0) return activation.SystemOwner;
+        return data.Accounts.Count == 0 ? null : data.Accounts.Min(account => account.AccountId);
     }
 
     internal static string EventKey(ulong owner, string period, string kind)

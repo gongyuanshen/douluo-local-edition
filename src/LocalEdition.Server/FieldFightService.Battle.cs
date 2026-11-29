@@ -16,15 +16,24 @@ public sealed partial class FieldFightService
         var key = Key(attacker.AccountId, operationId);
         var attack = JsonSerializer.Deserialize<AccountRecord>(JsonSerializer.SerializeToUtf8Bytes(attacker))!;
         var defend = JsonSerializer.Deserialize<AccountRecord>(JsonSerializer.SerializeToUtf8Bytes(defender))!;
-        var attackSource = original?.AttackerSource ?? SoulCoreBattleRoleInputs.Capture(data, attack);
-        var defendSource = original?.DefenderSource ?? SoulCoreBattleRoleInputs.Capture(data, defend);
+        var currentInputs = original is null ? new SoulCoreBattleRoleInputs.BeforeCurrentAction(data) : null;
+        var attackSource = original?.AttackerSource ?? currentInputs!.Capture(attack);
+        var defendSource = original?.DefenderSource ?? currentInputs!.Capture(defend);
         var attackHistory = original is null ? null : attackSource.Restore(attack, data, key);
         var defendHistory = original is null ? null : defendSource.Restore(defend, data, key);
         var attackResearch = original is null ? GuildResearchEffects.Capture(data, attack.AccountId) : original.AttackerResearch;
         var defendResearch = original is null ? GuildResearchEffects.Capture(data, defend.AccountId) : original.DefenderResearch;
-        var allies = dungeon.PrepareCurrentBattlePlayers(data, attack, GuildResearchEffects.Bind(world.Clone(), attackResearch), now, attackHistory, dressPvp: true);
-        var enemies = dungeon.PrepareCurrentBattlePlayers(data, defend, GuildResearchEffects.Bind(opponent.Clone(), defendResearch), now, defendHistory, dressPvp: true)
-            .Select(actor => actor with { Position = actor.HiddenWeapon is null ? checked(actor.Position + 6) : 14u });
+        var attackWorld = GuildResearchEffects.Bind(world.Clone(), attackResearch);
+        // Only ExecuteLocal's fresh challenge holds the correct home transaction; frozen plays use their recorded prefix.
+        var keys = original is null ? dungeon.ReadHomeBattleEquipmentKeys([attack.AccountId, defend.AccountId]) : null;
+        var allies = keys is null
+            ? dungeon.PrepareCurrentBattlePlayers(data, attack, attackWorld, now, attackHistory, dressPvp: true)
+            : dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, attack, attackWorld, now, keys[attack.AccountId], dressPvp: true);
+        var defendWorld = GuildResearchEffects.Bind(opponent.Clone(), defendResearch);
+        var defense = keys is null
+            ? dungeon.PrepareCurrentBattlePlayers(data, defend, defendWorld, now, defendHistory, dressPvp: true)
+            : dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, defend, defendWorld, now, keys[defend.AccountId], dressPvp: true);
+        var enemies = defense.Select(actor => actor with { Position = actor.HiddenWeapon is null ? checked(actor.Position + 6) : 14u });
         var cursor = 0;
         int ReplayDraw(int upper)
         {

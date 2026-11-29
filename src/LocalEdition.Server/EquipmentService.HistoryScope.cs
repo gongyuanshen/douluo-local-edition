@@ -30,15 +30,44 @@ public sealed partial class EquipmentService
             ledgers.Add(key,ledger);
             return ledger;
         }
-        // These are every OperationRecord input consumed by ValidatePaidOperation/PaidTargets.
-        // Response holds the complete paid request, worlds, investments and cursors; freeze its bytes too.
-        private sealed record PaidOperationInput(string RequestSha256,byte[] Response,long CommittedAtMs,
-            string? RuleVersion,string? SourceSha256,string? Format)
+    }
+
+    // A single arena action may validate the same paid inputs repeatedly; never share across actions or frozen replay.
+    internal sealed class BattlePaidHistory
+    {
+        private sealed record Proof(SaveData Source, EquipmentCatalog Catalog, byte[] SigningKey,
+            (string Key, PaidOperationInput Input)[] Receipts, PaidLedger Ledger);
+        private readonly Dictionary<ulong, Proof> proofs = [];
+
+        internal PaidLedger Read(SaveData data, EquipmentCatalog catalog, ulong owner, KeyValuePair<string,OperationRecord>[] operations)
         {
-            internal static PaidOperationInput Capture(OperationRecord row)=>new(row.RequestSha256,(byte[])row.Response.Clone(),
-                row.CommittedAtMs,row.EquipmentRuleVersion,row.EquipmentSourceSha256,row.ReceiptFormat);
-            internal bool Matches(OperationRecord row)=>RequestSha256==row.RequestSha256&&Response.AsSpan().SequenceEqual(row.Response)&&
-                CommittedAtMs==row.CommittedAtMs&&RuleVersion==row.EquipmentRuleVersion&&SourceSha256==row.EquipmentSourceSha256&&Format==row.ReceiptFormat;
+            if (proofs.TryGetValue(owner, out var prior) && ReferenceEquals(prior.Source, data) &&
+                ReferenceEquals(prior.Catalog, catalog) && prior.SigningKey.AsSpan().SequenceEqual(data.TicketSigningKey) &&
+                data.Accounts.Count(account => account.AccountId == owner) == 1 && SameReceipts(prior.Receipts, operations))
+                return prior.Ledger;
+            var ledger = ReadPaidLedger(data, operations, catalog);
+            if (prior is not null || proofs.Count < 2)
+                proofs[owner] = new(data, catalog, data.TicketSigningKey.ToArray(),
+                    operations.Select(row => (row.Key, PaidOperationInput.Capture(row.Value))).ToArray(), ledger);
+            return ledger;
         }
+
+        private static bool SameReceipts((string Key, PaidOperationInput Input)[] expected, KeyValuePair<string,OperationRecord>[] actual)
+        {
+            if (expected.Length != actual.Length) return false;
+            for (var i = 0; i < actual.Length; i++)
+                if (expected[i].Key != actual[i].Key || !expected[i].Input.Matches(actual[i].Value)) return false;
+            return true;
+        }
+    }
+
+    // Complete input to ReplayPaidOperation, including the bytes of both frozen worlds, paid request and cursors.
+    private sealed record PaidOperationInput(string RequestSha256,byte[] Response,long CommittedAtMs,
+        string? RuleVersion,string? SourceSha256,string? Format)
+    {
+        internal static PaidOperationInput Capture(OperationRecord row)=>new(row.RequestSha256,(byte[])row.Response.Clone(),
+            row.CommittedAtMs,row.EquipmentRuleVersion,row.EquipmentSourceSha256,row.ReceiptFormat);
+        internal bool Matches(OperationRecord row)=>RequestSha256==row.RequestSha256&&Response.AsSpan().SequenceEqual(row.Response)&&
+            CommittedAtMs==row.CommittedAtMs&&RuleVersion==row.EquipmentRuleVersion&&SourceSha256==row.EquipmentSourceSha256&&Format==row.ReceiptFormat;
     }
 }

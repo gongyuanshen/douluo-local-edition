@@ -50,7 +50,7 @@ public sealed partial class ForbiddenService
             var reducer = new ForbiddenService(this, new ReceiptTime(at.ToUnixTimeMilliseconds()), draw);
             var (receipt, plan) = reducer.AcceptSweep(account, world, request, binding, RetainedFifoBoxPolicy);
             var operation = SweepOperation(receipt, SweepRequestFormat); operation.ForbiddenSweepPlan = plan;
-            data.Operations.Add(key, operation); FormationReceiptPolicy.AddCurrent(data, key, operation); return true;
+            data.Operations.Add(key, operation); store.RegisterFinalReceipt(data, key, operation); return true;
         });
         // A repeated/concurrent/restarted original request never resumes any work.
         if (!created) return SweepResponse(accountId, key, true);
@@ -113,7 +113,7 @@ public sealed partial class ForbiddenService
         var key = SweepStepKey(accountId, step);
         if (data.Operations.ContainsKey(key)) throw new CommandRejectedException(ResultCode.RequestConflict, "Deterministic sweep child key already exists.");
         var operation = SweepOperation(receipt, SweepStepFormat); operation.ForbiddenSweepStep = step;
-        data.Operations.Add(key, operation); FormationReceiptPolicy.AddCurrent(data, key, operation); return true;
+        data.Operations.Add(key, operation); store.RegisterFinalReceipt(data, key, operation); return true;
     });
 
     private (ForbiddenReceipt Receipt, ForbiddenSweepStep Step) ReduceSweepStep(SaveData data, AccountRecord account, EnterWorldResponse world,

@@ -15,6 +15,10 @@ public sealed record BattleScenario(uint StageId, string RuleVersion)
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public uint? GuildBossDamageNumerator { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public uint? CrossQualifierPlayerCamp { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public uint? CrossQualifierEnemyCamp { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? MultiwaveRuleVersion { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? HiddenWeaponRuleVersion { get; init; }
@@ -25,6 +29,7 @@ public sealed record BattleCombatant(HeroSummary Hero, uint Position, uint Facti
     uint DisplayQuality, bool PhysicalDamage, BattlePartnerSkillSet Skills, int InitialRage, int RoundRage,
     BattleRageProfile RageProfile, long HitBonusPartsPerMillion, uint FusionIdentityId, bool Boss = false)
 {
+    internal FoeInvasionBattleCatalog? FoeSource { get; init; }
     public BattleSuperCombinedActivation SuperCombinedActivation { get; init; }
     public IReadOnlyList<uint> EquipmentPassiveSkillIds { get; init; } = [];
     public EquipmentResonance? EquipmentResonance { get; init; }
@@ -243,6 +248,12 @@ public static partial class DungeonBattleSimulation
         ArgumentNullException.ThrowIfNull(draw);
         ArgumentNullException.ThrowIfNull(scenario);
         if (battleId == 0) throw new ArgumentOutOfRangeException(nameof(battleId));
+        var foe = scenario.BattleType == FoeInvasionBattleCatalog.BattleType;
+        if (foe != (scenario.RuleVersion == FoeInvasionBattleCatalog.Version) ||
+            actors.Any(a => a.FoeSource is not null && (!foe || a.Position is < 7 or > 12)) ||
+            foe && actors.FirstOrDefault(a => a.Position == 7)?.FoeSource?.Matches(scenario.StageId,
+                actors.Where(a => a.Position is >= 7 and <= 12 or 14)) != true)
+            throw new ArgumentException("External invasion requires its original foe ID, rule, and complete source formation.", nameof(scenario));
         var forbidden = scenario.BattleType is 5 or 9 or 14 && scenario.RuleVersion == ForbiddenCatalog.Version;
         var mine = scenario.BattleType == 20 && scenario.RuleVersion == MineCatalog.RuleVersion;
         var ancient = scenario.BattleType == 18 && scenario.RuleVersion == AncientRuinsCatalog.Version;
@@ -255,14 +266,17 @@ public static partial class DungeonBattleSimulation
         var groupDup = scenario.BattleType == GroupDupBattleRules.BattleType && scenario.RuleVersion == GroupDupBattleRules.Version && scenario.StageId is >= 1 and <= 140;
         var dailyDungeon = scenario.BattleType == 3 && scenario.RuleVersion == DailyDungeonCatalog.Version && DailyDungeonCatalog.IsStage(scenario.StageId);
         var peakRoad = scenario.BattleType == PeakRoadRules.BattleType && scenario.RuleVersion == PeakRoadRules.Version && scenario.StageId == PeakRoadRules.StageId;
+        var peakArena = scenario.BattleType == PeakArenaCatalog.BattleType && scenario.RuleVersion == PeakArenaCatalog.Version && scenario.StageId == PeakArenaCatalog.StageId;
+        var crossQualifier = scenario.BattleType == CrossServerHegemonyCatalog.QualifierBattleType && scenario.RuleVersion == CrossServerHegemonyCatalog.Version && scenario.StageId == CrossServerHegemonyCatalog.QualifierStageId && scenario.CrossQualifierPlayerCamp is >= 1 and <= 4 && scenario.CrossQualifierEnemyCamp is >= 1 and <= 4;
+        var crossArena = scenario.BattleType == CrossServerHegemonyCatalog.ArenaBattleType && scenario.RuleVersion == CrossServerHegemonyCatalog.Version && scenario.StageId == CrossServerHegemonyCatalog.ArenaStageId;
         var wonderland = scenario.BattleType == 28 &&
             (scenario.RuleVersion == WonderlandCheckpointCatalog.Version && scenario.StageId is 1 or 2 ||
              scenario.RuleVersion == WonderlandCheckpointService.ExpansionVersion && scenario.StageId is >= 1 and <= 4 ||
              scenario.RuleVersion == WonderlandCheckpointService.ContinuationVersion && scenario.StageId is >= 1 and <= 6 ||
              scenario.RuleVersion == WonderlandCheckpointService.RegionCompletionVersion && scenario.StageId is >= 1 and <= 10 ||
              scenario.RuleVersion == WonderlandCheckpointService.RegionsVersion && scenario.StageId is >= 1 and <= 40);
-        if (scenario.StageId == 0 || !peakRoad && !dailyDungeon && !forbidden && !mine && !ancient && !worldBoss && !ruler && !godKing && !guildDungeon && !guildBoss && !guildWar && !groupDup && !wonderland && scenario.BattleType is not (1 or 2 or 4 or 6 or 7 or 8 or 21) || string.IsNullOrWhiteSpace(scenario.RuleVersion) ||
-            scenario.BattleType != 11 && scenario.WorldBossFaction is not null || !guildDungeon && scenario.GuildDungeonFaction is not null || !guildBoss && scenario.GuildBossDamageNumerator is not null)
+        if (scenario.StageId == 0 || !foe && !peakRoad && !peakArena && !crossQualifier && !crossArena && !dailyDungeon && !forbidden && !mine && !ancient && !worldBoss && !ruler && !godKing && !guildDungeon && !guildBoss && !guildWar && !groupDup && !wonderland && scenario.BattleType is not (1 or 2 or 4 or 6 or 7 or 8 or 21) || string.IsNullOrWhiteSpace(scenario.RuleVersion) ||
+            scenario.BattleType != 11 && scenario.WorldBossFaction is not null || !guildDungeon && scenario.GuildDungeonFaction is not null || !guildBoss && scenario.GuildBossDamageNumerator is not null || !crossQualifier && (scenario.CrossQualifierPlayerCamp is not null || scenario.CrossQualifierEnemyCamp is not null))
             throw new ArgumentException("Battle scenario requires an explicit stage and rule version.", nameof(scenario));
         if (actors.Any(actor => (actor.DragonLegendTitle is not null || actor.GroupDupTitle is not null) &&
                 (scenario.BattleType != 8 || scenario.RuleVersion != DragonLegendService.Version || actor.HiddenWeapon is not null)))
@@ -983,6 +997,9 @@ public static partial class DungeonBattleSimulation
                 ? checked((ulong)((UInt128)damage*guildBossNumerator/5))
                 : _scenario.GuildDungeonFaction is { } guildFaction && source.Friend && !target.Friend && source.Input.Faction==guildFaction
                 ? checked((ulong)((UInt128)damage*3/2))
+                : (_scenario.CrossQualifierPlayerCamp is { } pCamp && source.Friend && !target.Friend && source.Input.Faction == pCamp) ||
+                  (_scenario.CrossQualifierEnemyCamp is { } eCamp && !source.Friend && target.Friend && source.Input.Faction == eCamp)
+                ? checked((ulong)((UInt128)damage * 11u / 10u))
                 : _scenario.WorldBossFaction is { } faction && source.Friend && !target.Friend
                 ? checked((ulong)((UInt128)damage * (source.Input.Faction == faction ? 4u : 1u) / 100u))
                 : damage;
@@ -1166,7 +1183,7 @@ public static partial class DungeonBattleSimulation
             }
             _script.Completion = completion; _script.Rounds = _round;
             var deaths = _actors.Count(actor => actor.Friend && !actor.Weapon && actor.Hp == 0);
-            _script.PassedStarMask = _scenario.BattleType is 8 or 10 or 11 or PeakRoadRules.BattleType or 19 or GroupDupBattleRules.BattleType or 23 or 24 || completion != BattleCompletionReason.Victory ? 0u : deaths == 0 ? 7u : deaths == 1 ? 3u : 1u;
+            _script.PassedStarMask = _scenario.BattleType is 8 or 10 or 11 or FoeInvasionBattleCatalog.BattleType or PeakRoadRules.BattleType or 19 or GroupDupBattleRules.BattleType or 23 or 24 || completion != BattleCompletionReason.Victory ? 0u : deaths == 0 ? 7u : deaths == 1 ? 3u : 1u;
             if (_scenario.BattleType == 7 && completion == BattleCompletionReason.Victory)
                 _script.PassedStarMask = 1u | (_round <= 5 ? 2u : 0u) | (deaths == 0 ? 4u : 0u);
             _script.Events.Add(new BattleEvent { Completed = new BattleCompleted

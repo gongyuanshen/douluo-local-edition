@@ -35,7 +35,7 @@ public sealed partial class GuildBossRewardService(LocalStore store,TimeProvider
     public static ulong Earned(SaveData data,ulong id,GuildExpectation expected,string? day=null)=>Receipts(data).Where(row=>row.AccountId==id && row.AwardMembership==expected && (day is null || row.AwardBusinessDay==day)).Aggregate(0UL,(sum,row)=>checked(sum+row.Contribution));
     public bool Observe()
     {
-        var now=clock.GetUtcNow();var before=store.Read();if(before.GuildBossRewards is null || Due(before,now).Length==0)return false;
+        var now=clock.GetUtcNow();if(!store.ReadUnsettledProjection(data=>data.GuildBossRewards is not null && Due(data,now).Length!=0))return false;
         return store.Commit(data=>SettleDue(data,now,catalogRoot));
     }
     private static string[] Due(SaveData data,DateTimeOffset now)
@@ -101,7 +101,7 @@ public sealed partial class GuildBossRewardService(LocalStore store,TimeProvider
             var grant=rewards.Value.Grant(account,world,now,award.Rewards);var sequence=state.NextSequence;state.Claims.Add(ClaimKey(id,request.EventId),sequence);state.NextSequence=checked(sequence+1);state.LastClaimAtMs=at;account.World=world.ToByteArray();account.ObservedWorldInteractionAtMs=(ulong)at;
             var receipt=new GuildBossRewardReceipt(Version,GuildBossCatalog.SourceSha256,id,168,sequence,at,expected,data.Guilds.NextSequence,data.GuildEconomy.NextSequence,data.GuildResearch.NextSequence,data.GuildDungeon.NextSequence,request.EventId,Hash(snapshot),award.Membership,BusinessDay(request.EventId),award.Rewards.Where(row=>row.RewardType==57).Aggregate(0UL,(sum,row)=>checked(sum+row.Quantity)),before,LedgerHash(state),raw,[],input,FormationReceiptPolicy.Hash(account.World),FormationReceiptPolicy.Hash(account.PartnerState!),account.NextHeroInstanceId,account.NextEquipmentInstanceId);
             var record=new OperationRecord {ReceiptFormat=Version,GuildBossRewardReceipt=receipt,RequestSha256=hash,Response=[],CommittedAtMs=at};data.Operations.Add(key,record);
-            grant=GuildResearchPublication.Stamp(grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);var response=GuildProtocol.Bind(new GuildBossMutationResponse {State=Projection(data,id,expected,now,request.EventId,true),Grant=grant},expected);record.Response=response.ToByteArray();record.GuildBossRewardReceipt=receipt with {Response=record.Response};FormationReceiptPolicy.AddCurrent(data,key,record);return response;
+            grant=GuildResearchPublication.Stamp(grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);var response=GuildProtocol.Bind(new GuildBossMutationResponse {State=Projection(data,id,expected,now,request.EventId,true),Grant=grant},expected);record.Response=response.ToByteArray();record.GuildBossRewardReceipt=receipt with {Response=record.Response};store.RegisterFinalReceipt(data,key,record);return response;
         });
     }
     private GuildBossState Projection(SaveData data,ulong id,GuildExpectation expected,DateTimeOffset now,string eventId,bool claimed)=>new GuildBossService(store,clock,catalogRoot).Project(data,id,expected,now,eventId,claimed);

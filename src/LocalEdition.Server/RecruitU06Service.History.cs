@@ -11,21 +11,35 @@ namespace LocalEdition.Server;
 public sealed partial class RecruitU06Service
 {
     public static bool IsReceipt(OperationRecord record)=>record.RecruitU06Receipt is not null||record.ReceiptFormat==RecruitU06Catalog.Version;
-    public static void ValidateState(SaveData data)
+    public static void ValidateState(SaveData data) => ValidateState(data, null);
+
+    internal static void ValidateState(SaveData data, SaveData? origin)
     {
+        var previousWire = origin?.Accounts.Where(row => row.World is not null).ToDictionary(row => row.AccountId, row => row.World!);
+        ShopBaseline Shop(AccountRecord account)
+        {
+            var wire = account.World!;
+            return previousWire is not null && previousWire.TryGetValue(account.AccountId, out var previous) &&
+                wire.AsSpan().SequenceEqual(previous)
+                ? WorldService.ReadSavedWorldDomains(wire, [EnterWorldResponse.ShopFieldNumber]).Shop.Baseline
+                : EnterWorldResponse.Parser.ParseFrom(wire).Shop.Baseline;
+        }
         var activation=data.FormationReceiptAudit?.RecruitU06;
         RecruitU06Migration.ValidateActivation(activation);
         if(activation is null)
         {
-            if(data.Accounts.Any(x=>x.RecruitU06 is not null||x.World is not null&&EnterWorldResponse.Parser.ParseFrom(x.World).Shop.Baseline.RecruitPools.Any(p=>p.PoolId is 3 or 10))||data.Operations.Values.Any(IsReceipt))throw new InvalidDataException("U06 history lost its independent explicit activation.");
+            if(data.Accounts.Any(x=>x.RecruitU06 is not null||x.World is not null&&Shop(x).RecruitPools.Any(p=>p.PoolId is 3 or 10))||data.Operations.Values.Any(IsReceipt))throw new InvalidDataException("U06 history lost its independent explicit activation.");
             return;
         }
+        var byOwner = data.FormationReceiptAudit!.CurrentReceipts
+            .Select(row => (row.AccountId, Receipt: data.Operations[row.OperationKey].RecruitU06Receipt))
+            .Where(row => row.Receipt is not null).ToLookup(row => row.AccountId, row => row.Receipt!);
         foreach(var account in data.Accounts.Where(x=>x.World is not null))
         {
             var state=account.RecruitU06??throw new InvalidDataException("Activated U06 role has no actual initial state.");ValidateProgress(state);
-            var world=EnterWorldResponse.Parser.ParseFrom(account.World);var prayer=world.Shop.Baseline.RecruitPools.Single(x=>x.PoolId==3);var twenty=world.Shop.Baseline.RecruitPools.Single(x=>x.PoolId==10);
+            var shop=Shop(account);var prayer=shop.RecruitPools.Single(x=>x.PoolId==3);var twenty=shop.RecruitPools.Single(x=>x.PoolId==10);
             if(prayer.FreeUsed!=state.FreeUsed||prayer.FreeReadyAtMs!=state.FreeReadyAtMs||prayer.DrawCount!=state.PrayerCount||prayer.ShenyuLucky!=state.Lucky||twenty.DrawCount!=state.TwentyCount)throw new InvalidDataException("U06 shop projection differs from actual protected counters.");
-            var rows=data.FormationReceiptAudit!.CurrentReceipts.Where(x=>x.AccountId==account.AccountId&&data.Operations[x.OperationKey].RecruitU06Receipt is not null).Select(x=>data.Operations[x.OperationKey].RecruitU06Receipt!).ToArray();
+            var rows=byOwner[account.AccountId];
             var previous=new RecruitU06Progress{BusinessDay=rows.FirstOrDefault()?.Before.BusinessDay??state.BusinessDay};
             foreach(var receipt in rows)
             {
@@ -56,9 +70,11 @@ public sealed partial class RecruitU06Service
         var body=Response(r.Command,r.Response);var mutation=body switch{RecruitShopResponse x=>x.Mutation,PrayShenYuResponse x=>x.Mutation,RedeemShenYuResponse x=>x.Mutation,_=>throw new InvalidDataException("U06 response type differs.")};
         if(mutation is null||mutation.Replayed||r.Draws.Length!=(r.Command==70?20:r.Command==250?(int)((PrayShenYuRequest)request).Count:0)||EnterWorldResponse.Parser.ParseFrom(r.WorldBefore).Profile.Baseline.Role.PlayerId!=r.AccountId||EnterWorldResponse.Parser.ParseFrom(r.WorldAfter).Profile.Baseline.Role.PlayerId!=r.AccountId)throw new InvalidDataException("U06 frozen real result, samples or world owner differ.");
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.RequireCurrent(data);ValidateState(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);ValidateState(data);
         foreach(var entry in data.FormationReceiptAudit!.CurrentReceipts)
         {
             var record=data.Operations[entry.OperationKey];if(record.RecruitU06Receipt is not{} r)continue;ValidateCommitted(record,entry.OperationKey);

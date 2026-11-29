@@ -95,7 +95,7 @@ public sealed partial class RecruitU06Service
             var response=Perform(account,world,command,request,now,upper=>draw(upper),draws);
             account.World=world.ToByteArray();var receiptNew=new RecruitU06Receipt(RecruitU06Catalog.Version,RecruitU06Catalog.SourceSha256,accountId,command,request.ToByteArray(),response.ToByteArray(),now.ToUnixTimeMilliseconds(),before,Copy(account.RecruitU06!),beforeWorld,account.World,beforePartners,account.PartnerState!,beforeCursor,account.NextHeroInstanceId,beforeTasks,Copy(account.DailyTasks!),heart,core,draws.ToArray()){TitlesBefore=titles};
             var record=new OperationRecord{ReceiptFormat=RecruitU06Catalog.Version,RequestSha256=hash,Response=response.ToByteArray(),CommittedAtMs=now.ToUnixTimeMilliseconds(),RecruitU06Receipt=receiptNew};
-            data.Operations.Add(key,record);FormationReceiptPolicy.AddCurrent(data,key,record);return response;
+            data.Operations.Add(key,record);store.RegisterFinalReceipt(data,key,record);return response;
         },(data,response,stamp)=>
         {
             var account=data.Accounts.Single(x=>x.AccountId==accountId);var world=EnterWorldResponse.Parser.ParseFrom(account.World);
@@ -158,7 +158,7 @@ public sealed partial class RecruitU06Service
     }
     private static IMessage Response(uint command,byte[] bytes)=>command switch{70=>RecruitShopResponse.Parser.ParseFrom(bytes),250=>PrayShenYuResponse.Parser.ParseFrom(bytes),251=>RedeemShenYuResponse.Parser.ParseFrom(bytes),_=>throw new InvalidDataException("Unregistered U06 command.")};
     private static bool Free(RecruitU06Progress state,DateTimeOffset now)=>state.FreeUsed==0&&state.FreeReadyAtMs<=(ulong)now.ToUnixTimeMilliseconds();
-    private static string Day(DateTimeOffset now)=>now.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
+    internal static string Day(DateTimeOffset now)=>now.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
     private static void Debit(EnterWorldResponse world,ulong amount){var diamonds=world.Wallet.Baseline.Currencies.Single(x=>x.CurrencyId==3);if(diamonds.Balance<amount)throw Reject(ResultCode.ShopCurrencyNotEnough,"The whole U06 request needs its actual diamond price.");diamonds.Balance-=amount;}
     private static void Capacity(EnterWorldResponse world,uint count){if((ulong)world.Heroes.Sum(x=>x.BaselineChunk.Heroes.Count)+count>PartnerCatalog.MaximumOwnedCount)throw Reject(ResultCode.ItemResourceAtLimit,$"The complete U06 grant exceeds{PartnerCatalog.MaximumOwnedCount} partners including the protagonist.");}
     private static void RequireLevel(EnterWorldResponse world,uint level){if(world.Profile.Baseline.Role.Level<level)throw Reject(ResultCode.UnsupportedCommand,"U06 source level qualification is not met.");}

@@ -8,9 +8,17 @@ namespace LocalEdition.Server;
 public static class WorldBossGuildService
 {
     public const string Version="WB-guild-v1";
-    private static IEnumerable<KeyValuePair<string,OperationRecord>> Attacks(SaveData data)=>data.Operations.Where(x=>
-        x.Value.ReceiptFormat==WorldBossService.ReceiptFormat && ExecuteFeatureActionRequest.Parser.ParseFrom(
-            JsonSerializer.Deserialize<WorldBossOperationReceipt>(x.Value.Response)!.Request).Action=="world-attack");
+    private static IEnumerable<(string Key,OperationRecord Record,WorldBossOperationReceipt Receipt)> Attacks(SaveData data)
+    {
+        foreach(var (key,record) in data.Operations)
+        {
+            if(record.ReceiptFormat!=WorldBossService.ReceiptFormat)continue;
+            var receipt=JsonSerializer.Deserialize<WorldBossOperationReceipt>(record.Response)
+                ?? throw new InvalidDataException("World Boss operation receipt is null.");
+            if(ExecuteFeatureActionRequest.Parser.ParseFrom(receipt.Request).Action=="world-attack")
+                yield return (key,record,receipt);
+        }
+    }
     private static string Signature(SaveData data,WorldBossGuildWorldState state)
     {
         var copy=WorldBossService.Copy(state);copy.Signature="";
@@ -41,24 +49,37 @@ public static class WorldBossGuildService
     public static WorldBossGuildRank[] Ranked(SaveData data,string period,ulong guildPrefix)
     {
         if(data.WorldBossGuild is not {} state)return [];
-        var members=data.Accounts.Where(x=>x.World is not null).Select(x=>(x.AccountId,Membership:GuildService.AuthorizationAt(data,x.AccountId,guildPrefix).Membership))
-            .Where(x=>x.Membership.GuildId!=0).ToArray();
-        return members.GroupBy(x=>x.Membership.GuildId).Select(group=>
+        return Ranked(data,new GuildService.AuthorizationHistory(data,guildPrefix),guildPrefix,
+            state.Contributions.Values.Where(row=>row.PeriodId==period));
+    }
+
+    private static WorldBossGuildRank[] Ranked(SaveData data,GuildService.AuthorizationHistory history,ulong guildPrefix,
+        IEnumerable<WorldBossGuildContribution> contributions)
+    {
+        var members=history.RoleIds.Select(id=>(Id:id,Membership:history.At(id,guildPrefix).Membership))
+            .Where(row=>row.Membership.GuildId!=0).ToDictionary(row=>row.Id,row=>row.Membership);
+        var honor=new Dictionary<ulong,ulong>();
+        foreach(var contribution in contributions)
+            if(members.TryGetValue(contribution.AccountId,out var membership) && membership==contribution.Membership)
+                honor[membership.GuildId]=checked(honor.GetValueOrDefault(membership.GuildId)+contribution.Honor);
+        return members.GroupBy(row=>row.Value.GuildId).Select(group=>
         {
-            var roster=group.OrderBy(x=>x.AccountId).ToArray();var guild=data.Guilds!.Guilds[group.Key];
-            var honor=state.Contributions.Values.Where(x=>x.PeriodId==period && roster.Any(m=>m.AccountId==x.AccountId&&m.Membership==x.Membership))
-                .Aggregate(0UL,(total,row)=>checked(total+row.Honor));
-            return new WorldBossGuildRank(group.Key,guild.Name,guild.CreatedAtMs,honor,roster.Select(x=>x.AccountId).ToArray());
+            var guild=data.Guilds!.Guilds[group.Key];
+            return new WorldBossGuildRank(group.Key,guild.Name,guild.CreatedAtMs,honor.GetValueOrDefault(group.Key),group.Select(row=>row.Key).Order().ToArray());
         }).Where(x=>x.Honor>0).OrderByDescending(x=>x.Honor).ThenBy(x=>x.CreatedAtMs).ThenBy(x=>x.GuildId).ToArray();
     }
     private static ulong PrefixAt(SaveData data,long at)=>GuildService.OrganizationSequenceBefore(data,at);
     public static void Settle(SaveData data,DateTimeOffset now,WorldBossCatalog catalog)
     {
         if(data.WorldBossGuild is not {} state)return;
+        GuildService.AuthorizationHistory? history=null;
+        ILookup<string,WorldBossGuildContribution>? contributions=null;
         foreach(var period in data.WorldBosses!.Periods.Values.Where(x=>x.ClosesAtMs<=now.ToUnixTimeMilliseconds()&&x.ClosesAtMs>=state.ActivatedAtMs).OrderBy(x=>x.ClosesAtMs))
         {
             if(state.Settlements.ContainsKey(period.Id))continue;
-            var prefix=PrefixAt(data,period.ClosesAtMs);var ranks=Ranked(data,period.Id,prefix);var awards=new List<WorldBossGuildAward>();
+            history??=new(data,data.Guilds!.NextSequence);
+            contributions??=state.Contributions.Values.ToLookup(row=>row.PeriodId,StringComparer.Ordinal);
+            var prefix=PrefixAt(data,period.ClosesAtMs);var ranks=Ranked(data,history,prefix,contributions[period.Id]);var awards=new List<WorldBossGuildAward>();
             foreach(var row in ranks.Take(3).Select((rank,i)=>(Row:rank,Rank:(uint)i+1)))
             foreach(var id in row.Row.Members)
             {
@@ -80,19 +101,30 @@ public static class WorldBossGuildService
         if(state.Version!=Version || state.SourceSha256!=WorldBossCatalog.ManifestSha256 || state.ActivatedAtMs<=0 || state.ActivationBeforeSha256.Length!=64 ||
             !state.ActivationBeforeSha256.All(char.IsAsciiHexDigit) || state.Signature!=Signature(data,state) || data.Guilds is null || data.WorldBosses is null ||
             data.Accounts.Any(x=>x.World is not null&&x.WorldBossGuildRuleVersion!=Version))throw new InvalidDataException("World Boss guild rank lost source, activation, role marker or HMAC.");
-        var attacks=Attacks(data).ToDictionary(x=>x.Key,x=>x.Value);
-        if(state.LegacyAttackKeys.Distinct().Count()!=state.LegacyAttackKeys.Length || state.LegacyAttackKeys.Any(x=>!attacks.ContainsKey(x)) ||
-            !attacks.Keys.Except(state.LegacyAttackKeys).Order(StringComparer.Ordinal).SequenceEqual(state.Contributions.Keys.Order(StringComparer.Ordinal)))throw new InvalidDataException("Guild rank journal omitted or fabricated world attacks.");
-        foreach(var (key,row) in state.Contributions)
+        var legacyKeys=state.LegacyAttackKeys.ToHashSet(StringComparer.Ordinal);
+        if(legacyKeys.Count!=state.LegacyAttackKeys.Length)
+            throw new InvalidDataException("Guild rank journal omitted or fabricated world attacks.");
+        var validated=0;
+        GuildService.AuthorizationHistory? history=null;
+        foreach(var (key,record,r) in Attacks(data))
         {
-            var record=attacks[key];var r=JsonSerializer.Deserialize<WorldBossOperationReceipt>(record.Response)!;
+            if(legacyKeys.Remove(key))continue;
+            if(!state.Contributions.TryGetValue(key,out var row))
+                throw new InvalidDataException("Guild rank journal omitted or fabricated world attacks.");
+            history??=new(data,data.Guilds.NextSequence);
             using var json=JsonDocument.Parse(ExecuteFeatureActionResponse.Parser.ParseFrom(r.Response).ResultJson.Memory);
             if(row.OperationKey!=key || row.RecordHash!=FormationReceiptPolicy.RecordHash(record) || r.AtMs<state.ActivatedAtMs || row.PeriodId!=r.PeriodId || row.AccountId!=r.AccountId ||
-                row.Membership!=GuildService.AuthorizationAt(data,r.AccountId,row.GuildNextSequence).Membership || row.Honor!=json.RootElement.GetProperty("honor").GetUInt64())throw new InvalidDataException("Guild rank contribution differs from original protected battle and organization prefix.");
+                row.Membership!=history.At(r.AccountId,row.GuildNextSequence).Membership || row.Honor!=json.RootElement.GetProperty("honor").GetUInt64())throw new InvalidDataException("Guild rank contribution differs from original protected battle and organization prefix.");
+            validated++;
         }
+        if(legacyKeys.Count!=0 || validated!=state.Contributions.Count)
+            throw new InvalidDataException("Guild rank journal omitted or fabricated world attacks.");
+        ILookup<string,WorldBossGuildContribution>? contributions=null;
         foreach(var (key,row) in state.Settlements)
         {
-            var period=data.WorldBosses.Periods[key];var expected=Ranked(data,key,row.GuildNextSequence);
+            history??=new(data,data.Guilds.NextSequence);
+            contributions??=state.Contributions.Values.ToLookup(contribution=>contribution.PeriodId,StringComparer.Ordinal);
+            var period=data.WorldBosses.Periods[key];var expected=Ranked(data,history,row.GuildNextSequence,contributions[key]);
             if(row.PeriodId!=key || row.ClosesAtMs!=period.ClosesAtMs || !period.Settled || row.GuildNextSequence!=PrefixAt(data,row.ClosesAtMs) ||
                 JsonSerializer.Serialize(expected.Select(x=>new{x.GuildId,x.CreatedAtMs,x.Honor,x.Members}))!=JsonSerializer.Serialize(row.Ranks.Select(x=>new{x.GuildId,x.CreatedAtMs,x.Honor,x.Members})))throw new InvalidDataException("Guild rank settlement differs from its historical member/score snapshot.");
             var recipients=expected.Take(3).SelectMany((rank,i)=>rank.Members.Select(id=>(Id:id,Guild:rank.GuildId,Rank:(uint)i+1,Item:40151u+(uint)i))).ToArray();

@@ -15,8 +15,9 @@ public sealed partial class WonderlandCheckpointService
     {
         var key = Key(attacker.AccountId, operationId);
         var attack = Clone(attacker); var defend = Clone(defender);
-        var attackSource = original?.AttackerSource ?? SoulCoreBattleRoleInputs.Capture(data, attack);
-        var defendSource = original?.DefenderSource ?? SoulCoreBattleRoleInputs.Capture(data, defend);
+        var currentInputs = original is null ? new SoulCoreBattleRoleInputs.BeforeCurrentAction(data) : null;
+        var attackSource = original?.AttackerSource ?? currentInputs!.Capture(attack);
+        var defendSource = original?.DefenderSource ?? currentInputs!.Capture(defend);
         var attackHistory = original is null ? null : attackSource.Restore(attack, data, key);
         var defendHistory = original is null ? null : defendSource.Restore(defend, data, key);
         var attackResearch = original is null ? GuildResearchEffects.Capture(data, attack.AccountId) : original.AttackerResearch;
@@ -24,9 +25,14 @@ public sealed partial class WonderlandCheckpointService
         var attackWorld = GuildResearchEffects.Bind(world.Clone(), attackResearch);
         var defenseWorld = GuildResearchEffects.Bind(opponent.Clone(), defendResearch);
         // Reuse the exact captured research contexts, not today's guild membership on source replay.
-        var allies = dungeon.PrepareCurrentBattlePlayers(data, attack, attackWorld, now, attackHistory, dressPvp: true);
-        var enemies = dungeon.PrepareCurrentBattlePlayers(data, defend, defenseWorld, now, defendHistory, dressPvp: true)
-            .Select(actor => actor with { Position = actor.HiddenWeapon is null ? checked(actor.Position + 6) : 14u });
+        var keys = original is null ? dungeon.ReadHomeBattleEquipmentKeys([attack.AccountId, defend.AccountId]) : null;
+        var allies = keys is null
+            ? dungeon.PrepareCurrentBattlePlayers(data, attack, attackWorld, now, attackHistory, dressPvp: true)
+            : dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, attack, attackWorld, now, keys[attack.AccountId], dressPvp: true);
+        var defense = keys is null
+            ? dungeon.PrepareCurrentBattlePlayers(data, defend, defenseWorld, now, defendHistory, dressPvp: true)
+            : dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, defend, defenseWorld, now, keys[defend.AccountId], dressPvp: true);
+        var enemies = defense.Select(actor => actor with { Position = actor.HiddenWeapon is null ? checked(actor.Position + 6) : 14u });
         var cursor = 0;
         int ReplayDraw(int upper)
         {

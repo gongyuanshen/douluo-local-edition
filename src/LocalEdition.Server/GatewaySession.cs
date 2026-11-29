@@ -9,6 +9,8 @@ using DLHH.Protocol.Divinity.V1;
 using DLHH.Protocol.DivineWing.V1;
 using DLHH.Protocol.Dress.V1;
 using DLHH.Protocol.HiddenWeapon.V1;
+using DLHH.Protocol.Handbook.V1;
+using DLHH.Protocol.HeroMirror.V1;
 using DLHH.Protocol.Equipment.V1;
 using DLHH.Protocol.Formation.V1;
 using DLHH.Protocol.ForbiddenLand.V1;
@@ -23,6 +25,7 @@ using DLHH.Protocol.Hero.V1;
 using DLHH.Protocol.HeroDestiny.V1;
 using DLHH.Protocol.ItemUse.V1;
 using DLHH.Protocol.Voucher.V1;
+using DLHH.Protocol.Redeem.V1;
 using DLHH.Protocol.OpeningFund.V1;
 using DLHH.Protocol.PartnerDevelopment.V1;
 using DLHH.Protocol.Profile.V1;
@@ -47,34 +50,71 @@ using System.Threading.Channels;
 
 namespace LocalEdition.Server;
 
-public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> logger,
-    AccountService accounts, WorldService worlds, ShopService shop, DungeonService dungeon, HeroDevelopmentService heroes)
+public sealed class GatewaySession
 {
+    private readonly TimeProvider clock;
+    private readonly ILogger<GatewaySession> logger;
+    private readonly AccountService accounts;
+    private readonly WorldService primaryWorlds;
+    private readonly ShopService primaryShop;
+    private readonly DungeonService primaryDungeon;
+    private readonly HeroDevelopmentService primaryHeroes;
+    private WorldService worlds;
+    private ShopService shop;
+    private DungeonService dungeon;
+    private HeroDevelopmentService heroes;
+
+    public GatewaySession(TimeProvider clock, ILogger<GatewaySession> logger,
+        AccountService accounts, WorldService worlds, ShopService shop, DungeonService dungeon, HeroDevelopmentService heroes)
+    {
+        this.clock = clock;
+        this.logger = logger;
+        this.accounts = accounts;
+        primaryWorlds = worlds;
+        primaryShop = shop;
+        primaryDungeon = dungeon;
+        primaryHeroes = heroes;
+        primaryWorlds.AttachZone1Peers(shop, dungeon, heroes);
+        this.worlds = worlds;
+        this.shop = shop;
+        this.dungeon = dungeon;
+        this.heroes = heroes;
+    }
     private bool _handshakeComplete;
     private ulong _accountId;
+    private ulong _boundBaseAccountId;
     private ulong _boundAccountId;
+    private uint _selectedZoneId;
     private bool _zoneSelected;
     private bool _coreSent;
     private bool _optionalSent;
     private EnterWorldResponse? _pendingWorldCapture;
     private uint _pushSequence;
     private ArenaChangedPush? _lastArena;
+    private object? _lastIdleArenaVersion;
     private ulong? _chatCursor;
     private ulong? _userBarrageCursor;
+    private UserBarrageService.PollRole? _userBarrageRole;
     private ulong? _systemBarrageCursor;
     private ulong? _adminNoticeCursor;
     private GuildEntrySnapshot? _lastGuild;
     private bool _timedDressCapable;
     private ulong? _lastTimedDressSequence;
+    private object? _lastTimedDressPollVersion;
     private LuckyDrawHomeStamp? _lastLuckyDrawHome;
+    private LuckyDrawService.HomePollPoint? _lastLuckyDrawPoll;
     private (ulong Owner, uint Level, ulong Experience)? _lastTemporaryVipProfile;
     private DLHH.Protocol.GodKing.V1.GodKingChangedPush? _lastGodKing;
+    private ArenaService.GodKingPollPoint? _lastGodKingPoll;
     private string? _lastGroupDupInvites;
     private string? _lastDragonLegend;
     private (string MailboxSha256, string FragmentsSha256)? _lastMailboxSync;
+    private WorldService.MailboxPollPoint? _lastMailboxPoll;
     private ulong _groupDupOnlineId;
     private ulong _guildOnlineAccountId;
     private long _guildOnlineToken;
+    private long _crossSessionToken;
+    private ulong _lastCrossSettlementEventId;
 
     public async Task RunAsync(Stream stream, CancellationToken cancellationToken)
     {
@@ -102,6 +142,7 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
             catch (Exception error) { Retain(error); }
             ClearGroupDupSession();
             ClearGuildOnlineSession();
+            ClearCrossOnlineSession();
         }
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1) throw new AggregateException("Gateway reader and processor failed; all original failures are retained.", failures);
@@ -121,10 +162,13 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
             while (await stream.ReadAsync(headerBytes.AsMemory(0, 1), cancellationToken) != 0)
             {
                 if (!await ReadFramePartAsync(headerBytes.AsMemory(1), "header", null, null)) return;
-                var header = FrameCodec.Decode(headerBytes);
+                FrameHeader header;
+                try { header = FrameCodec.Decode(headerBytes); }
+                catch (Exception error) when (error is InvalidOperationException or OverflowException)
+                { throw new GatewayClientFrameException("Invalid client frame header.", error); }
                 logger.LogInformation("TCP command={Command} sequence={Sequence} bytes={Length}", header.CommandId, header.Sequence, header.PayloadLength);
                 if (header.Flags != 0)
-                    throw new InvalidDataException($"Client request {header.CommandId}/{header.Sequence} has flags {header.Flags}.");
+                    throw new GatewayClientFrameException($"Client request {header.CommandId}/{header.Sequence} has flags {header.Flags}.");
                 var payload = new byte[header.PayloadLength];
                 if (!await ReadFramePartAsync(payload, "payload", header.CommandId, header.Sequence)) return;
                 if (header.CommandId == CommandId.Ping)
@@ -192,8 +236,15 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                         arenaTick = arenaTimer.WaitForNextTickAsync(cancellationToken).AsTask();
                         if (!requests.Reader.TryPeek(out _))
                         {
-                            await WriteArenaPushAsync(stream, writeGate, cancellationToken);
-                            await WriteActivityPushAsync(stream, writeGate, cancellationToken);
+                            try
+                            {
+                                await WriteArenaPushAsync(stream, writeGate, cancellationToken, idle: true);
+                                await WriteActivityPushAsync(stream, writeGate, cancellationToken);
+                            }
+                            catch (StoreWriteUnavailableException error)
+                            {
+                                logger.LogError(error, "Save write refused during an idle push; store unchanged, session continues");
+                            }
                         }
                         continue;
                     }
@@ -211,7 +262,7 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                             if (_coreSent && _optionalSent)
                             {
                                 var worldStarted = Stopwatch.GetTimestamp();
-                                var world = worlds.ReadWorld(_boundAccountId);
+                                var world = worlds.ReadHeartbeatWorld(_boundAccountId);
                                 worldMs = Stopwatch.GetElapsedTime(worldStarted).TotalMilliseconds;
                                 pushStarted = Stopwatch.GetTimestamp();
                                 var recoveryPush = new HomeChangedPush
@@ -229,6 +280,19 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                         }
                         else await ProcessOrdinaryAsync(request, queueMs);
                         request.HelloCompleted?.TrySetResult();
+                    }
+                    catch (StoreWriteUnavailableException error)
+                    {
+                        // Raised by a settlement read or push after this request was answered; the store is unchanged.
+                        logger.LogError(error, "Save write refused after command={Command} sequence={Sequence}; store unchanged, session continues",
+                            request.Header.CommandId, request.Header.Sequence);
+                        request.HelloCompleted?.TrySetResult();
+                    }
+                    catch (DurableClockBehindException error) when (request.PingAcknowledged is not null)
+                    {
+                        // Ping already answered. Publish no recovery push until the next valid observation.
+                        logger.LogError(error, "Heartbeat world update deferred for account={AccountId} sequence={Sequence}",
+                            _boundAccountId, request.Header.Sequence);
                     }
                     catch (Exception error)
                     {
@@ -266,6 +330,20 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
             var dispatchStarted = Stopwatch.GetTimestamp();
             try { messages = Dispatch(request.Header.CommandId, request.Payload); }
             catch (CommandRejectedException error) { await RejectAsync(request.Header, error); return; }
+            catch (DurableClockBehindException error)
+            {
+                logger.LogError(error, "TCP clock blocked command={Command} sequence={Sequence}",
+                    request.Header.CommandId, request.Header.Sequence);
+                await RejectAsync(request.Header, new CommandRejectedException(ResultCode.Retry, error.Message));
+                return;
+            }
+            catch (StoreWriteUnavailableException error)
+            {
+                logger.LogError(error, "Save write refused for command={Command} sequence={Sequence}; store unchanged, answering Retry",
+                    request.Header.CommandId, request.Header.Sequence);
+                await RejectAsync(request.Header, new CommandRejectedException(ResultCode.Retry, "The save file was held by another process; nothing was written."));
+                return;
+            }
             var dispatchMs = Stopwatch.GetElapsedTime(dispatchStarted).TotalMilliseconds;
             var responseStarted = Stopwatch.GetTimestamp();
             await RespondAsync(request.Header, messages);
@@ -291,6 +369,7 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                 (CommandId.ExecuteGroupDupAction, ResultCode.GroupDupStageInvalid) => ResultCode.DungeonStageInvalid,
                 (CommandId.ExecuteGroupDupAction, ResultCode.GroupDupRoomInvalid or ResultCode.GroupDupRoomFull or
                     ResultCode.GroupDupNotLeader or ResultCode.GroupDupStateChanged) => ResultCode.RequestConflict,
+                (_, var rc) when (uint)rc > 255u => rc == ResultCode.PeakArenaClosed ? ResultCode.ActivityUnavailable : ResultCode.RequestConflict,
                 _ => error.ResultCode
             };
             await WriteResponseAsync(stream, header, result, [], false, writeGate, cancellationToken);
@@ -309,17 +388,32 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
         finally { writeGate.Release(); }
     }
 
-    private async Task WriteArenaPushAsync(Stream stream, SemaphoreSlim writeGate, CancellationToken cancellationToken)
+    private async Task WriteArenaPushAsync(Stream stream, SemaphoreSlim writeGate, CancellationToken cancellationToken,
+        bool idle = false)
     {
         if (!_coreSent || !_optionalSent) return;
 
-        var push = worlds.Arena.Change(_boundAccountId);
-        if (push is null || push.Equals(_lastArena)) return;
-        var body = push.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
-        FrameCodec.Encode(body.Length, CommandId.ArenaChangedPush, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
-        body.CopyTo(frame, FrameCodec.HeaderSize);
-        await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
-        _lastArena = push;
+        object? idleVersion = null;
+        ArenaChangedPush? push;
+        if (idle)
+        {
+            var observation = worlds.ObserveIdleArena(_boundAccountId, _lastIdleArenaVersion);
+            idleVersion = observation.Version;
+            push = observation.Push;
+            IdlePublishedPushEvents.Log.Arena(_boundAccountId, !ReferenceEquals(idleVersion, _lastIdleArenaVersion));
+        }
+        else push = worlds.Arena.Change(_boundAccountId);
+
+        if (push is not null && !push.Equals(_lastArena))
+        {
+            var body = push.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
+            FrameCodec.Encode(body.Length, CommandId.ArenaChangedPush, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
+            body.CopyTo(frame, FrameCodec.HeaderSize);
+            await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
+            _lastArena = push;
+        }
+        // Credit only the root used by the read, never the latest root after an asynchronous send.
+        if (idle) _lastIdleArenaVersion = idleVersion;
     }
 
     private async Task WriteActivityPushAsync(Stream stream, SemaphoreSlim writeGate, CancellationToken cancellationToken)
@@ -327,23 +421,28 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
         if (!_coreSent || !_optionalSent) return;
         if (_timedDressCapable)
         {
-            var timed = worlds.Dresses.ReadTimedState(_boundAccountId);
-            var sync = TimedDressSyncProtocol.Read(timed, _boundAccountId);
-            if (_lastTimedDressSequence != sync.TimedSequence)
+            var (version, timed) = worlds.Dresses.PollTimedState(_boundAccountId, _lastTimedDressPollVersion);
+            if (timed is not null)
             {
-                var body = timed.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
-                FrameCodec.Encode(body.Length, (CommandId)DressTimedWireSchema.PushCommand, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
-                body.CopyTo(frame, FrameCodec.HeaderSize); await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
-                _lastTimedDressSequence = sync.TimedSequence;
+                var sync = TimedDressSyncProtocol.Read(timed, _boundAccountId);
+                if (_lastTimedDressSequence != sync.TimedSequence)
+                {
+                    var body = timed.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
+                    FrameCodec.Encode(body.Length, (CommandId)DressTimedWireSchema.PushCommand, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
+                    body.CopyTo(frame, FrameCodec.HeaderSize); await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
+                    _lastTimedDressSequence = sync.TimedSequence;
+                }
             }
+            _lastTimedDressPollVersion = version;
         }
-        if (worlds.LuckyDraw.IsActivated)
+        var (luckyHomePush, luckyPoint) = worlds.LuckyDraw.PollHomeChange(_boundAccountId, _lastLuckyDrawHome, _lastLuckyDrawPoll);
+        if (luckyHomePush is not null)
+            await WriteRecoveryPushAsync(stream, luckyHomePush, writeGate, cancellationToken);
+        if (luckyPoint is not null)
         {
-            var (luckyHomePush, luckyStamp) = worlds.LuckyDraw.ObserveHomeChange(_boundAccountId, _lastLuckyDrawHome);
-            if (luckyHomePush is not null)
-                await WriteRecoveryPushAsync(stream, luckyHomePush, writeGate, cancellationToken);
-            _lastLuckyDrawHome = luckyStamp;
+            _lastLuckyDrawHome = luckyPoint.Stamp;
         }
+        _lastLuckyDrawPoll = luckyPoint;
         var vipProfile = worlds.TemporaryVip.CurrentProfile(_boundAccountId);
         if (vipProfile is not null)
         {
@@ -370,7 +469,7 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                 _lastGuild = guild;
             }
         }
-        var godKing = worlds.Arena.GodKingChange(_boundAccountId);
+        var (godKing, godKingPoint) = worlds.Arena.PollGodKingChange(_boundAccountId, _lastGodKingPoll);
         if (godKing is not null && !godKing.Equals(_lastGodKing))
         {
             var godBody = godKing.ToByteArray(); var godFrame = new byte[FrameCodec.HeaderSize + godBody.Length];
@@ -379,6 +478,7 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
             await WriteFrameAsync(stream, godFrame, writeGate, cancellationToken);
             _lastGodKing = godKing;
         }
+        _lastGodKingPoll = godKingPoint;
         var invitations = dungeon.GroupDup.InvitationRevision(_boundAccountId);
         if (invitations is not null && invitations != _lastGroupDupInvites)
         {
@@ -396,7 +496,7 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
         }
         if (_lastMailboxSync is not null)
         {
-            var (mailPushBody, nextMailStamp) = worlds.ObserveMailboxChange(_boundAccountId, _lastMailboxSync);
+            var (mailPushBody, mailScope) = worlds.ObserveMailboxChange(_boundAccountId, _lastMailboxSync, _lastMailboxPoll);
             if (mailPushBody is not null)
             {
                 var frame = new byte[FrameCodec.HeaderSize + mailPushBody.Length];
@@ -404,64 +504,96 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                 mailPushBody.CopyTo(frame, FrameCodec.HeaderSize);
                 await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
             }
-            _lastMailboxSync = nextMailStamp;
+            _lastMailboxSync = mailScope.Stamp;
+            _lastMailboxPoll = mailScope;
+        }
+        if (_coreSent && _optionalSent && _crossSessionToken != 0 && primaryWorlds.TryResolveZoneRegistry() is { } pushReg)
+        {
+            foreach (var (pushCommand, queuedPayload, afterWrite) in pushReg.Sessions.DrainPendingPushes(_crossSessionToken))
+            {
+                var pushPayload = queuedPayload;
+                var writtenCursor = _lastCrossSettlementEventId;
+                if (pushCommand == (ushort)CommandId.SystemBarrageBatchPush && afterWrite is not null)
+                {
+                    // Back-to-back settlements can queue overlapping unread batches before the first write.
+                    var batch = DLHH.Protocol.Chat.V1.SystemBarrageBatchPush.Parser.ParseFrom(queuedPayload);
+                    int firstUnwritten = 0;
+                    while (firstUnwritten < batch.Messages.Count && batch.Messages[firstUnwritten].EventId <= writtenCursor)
+                        firstUnwritten++;
+                    if (firstUnwritten == batch.Messages.Count) continue;
+                    writtenCursor = batch.Messages[^1].EventId;
+                    if (firstUnwritten != 0)
+                    {
+                        var remaining = new DLHH.Protocol.Chat.V1.SystemBarrageBatchPush();
+                        remaining.Messages.Add(batch.Messages.Skip(firstUnwritten));
+                        pushPayload = remaining.ToByteArray();
+                    }
+                }
+                var frame = new byte[FrameCodec.HeaderSize + pushPayload.Length];
+                FrameCodec.Encode(pushPayload.Length, (CommandId)pushCommand, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
+                pushPayload.CopyTo(frame, FrameCodec.HeaderSize);
+                await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
+                _lastCrossSettlementEventId = writtenCursor;
+                afterWrite?.Invoke();
+            }
         }
         if (_adminNoticeCursor is { } noticeCursor)
         {
-            var notice = worlds.AdminNotices.Poll(_boundAccountId, noticeCursor);
-            if (notice.Batch.Messages.Count != 0)
+            var (notice, nextNotice) = worlds.AdminNotices.PollForPush(_boundAccountId, noticeCursor);
+            if (notice is { Messages.Count: > 0 })
             {
-                var body = notice.Batch.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
+                var body = notice.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
                 FrameCodec.Encode(body.Length, (CommandId)137, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
                 body.CopyTo(frame, FrameCodec.HeaderSize);
                 await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
             }
-            _adminNoticeCursor = notice.Cursor;
+            _adminNoticeCursor = nextNotice;
         }
         if (_systemBarrageCursor is { } systemCursor)
         {
-            var system = worlds.SystemBarrages.Poll(_boundAccountId, systemCursor);
-            if (system.Batch.Messages.Count != 0)
+            var (body, cursorAfterSystem) = worlds.SystemBarrages.PollWire(_boundAccountId, systemCursor);
+            if (body is not null)
             {
-                var body = system.Batch.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
+                var frame = new byte[FrameCodec.HeaderSize + body.Length];
                 FrameCodec.Encode(body.Length, (CommandId)137, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
-                body.CopyTo(frame, FrameCodec.HeaderSize);
+                body.Span.CopyTo(frame.AsSpan(FrameCodec.HeaderSize));
                 await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
             }
-            _systemBarrageCursor = system.Cursor;
+            _systemBarrageCursor = cursorAfterSystem;
         }
         if (_userBarrageCursor is { } barrageCursor)
         {
-            var barrage = worlds.UserBarrages.Poll(_boundAccountId, barrageCursor);
-            if (barrage.Batch.Messages.Count != 0)
+            var (batch, next, role) = worlds.UserBarrages.PollForPush(_boundAccountId, barrageCursor, _userBarrageRole);
+            if (batch is not null)
             {
-                var body = barrage.Batch.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
+                var body = batch.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
                 FrameCodec.Encode(body.Length, (CommandId)136, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
                 body.CopyTo(frame, FrameCodec.HeaderSize);
                 await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
             }
-            _userBarrageCursor = barrage.Cursor;
+            _userBarrageCursor = next;
+            _userBarrageRole = role;
         }
         if (_chatCursor is not { } cursor) return;
-        var delivery = worlds.Chat.Poll(_boundAccountId, cursor);
-        if (delivery.Batch.Messages.Count != 0)
+        var (chat, nextChat) = worlds.Chat.PollForPush(_boundAccountId, cursor);
+        if (chat is { Messages.Count: > 0 })
         {
-            var body = delivery.Batch.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
+            var body = chat.ToByteArray(); var frame = new byte[FrameCodec.HeaderSize + body.Length];
             FrameCodec.Encode(body.Length, (CommandId)134, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
             body.CopyTo(frame, FrameCodec.HeaderSize);
             await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
         }
-        _chatCursor = delivery.Cursor;
+        _chatCursor = nextChat;
     }
 
     private IReadOnlyList<IMessage> Dispatch(CommandId command, byte[] payload)
     {
         if (command == CommandId.ClientHello)
         {
+            var hello = ParseRequest(ClientHello.Parser, payload);
             _handshakeComplete = false;
             _accountId = 0;
             ResetBinding();
-            var hello = ClientHello.Parser.ParseFrom(payload);
             if (hello.ShellAbi != 1 || hello.ClientReleaseId != 2 || !hello.ManifestSha256.IsEmpty)
                 throw new CommandRejectedException(ResultCode.ProtocolMismatch, "Client Hello does not match the supported local release.");
             _handshakeComplete = true;
@@ -478,242 +610,274 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
         {
             case (CommandId)217:
                 RequireWorld();
-                return [worlds.HorseRacing.GetState(_boundAccountId, DLHH.Protocol.HorseRacing.V1.GetHorseRacingStateRequest.Parser.ParseFrom(payload))];
+                return [worlds.HorseRacing.GetState(_boundAccountId, ParseRequest(DLHH.Protocol.HorseRacing.V1.GetHorseRacingStateRequest.Parser, payload))];
             case (CommandId)218:
                 RequireWorld();
-                return [worlds.HorseRacing.GetHistory(_boundAccountId, DLHH.Protocol.HorseRacing.V1.GetHorseRacingHistoryRequest.Parser.ParseFrom(payload))];
+                return [worlds.HorseRacing.GetHistory(_boundAccountId, ParseRequest(DLHH.Protocol.HorseRacing.V1.GetHorseRacingHistoryRequest.Parser, payload))];
             case (CommandId)219:
                 RequireWorld();
-                return [worlds.HorseRacing.Execute(_boundAccountId, DLHH.Protocol.HorseRacing.V1.ExecuteHorseRacingActionRequest.Parser.ParseFrom(payload), payload)];
+                return [worlds.HorseRacing.Execute(_boundAccountId, ParseRequest(DLHH.Protocol.HorseRacing.V1.ExecuteHorseRacingActionRequest.Parser, payload), payload)];
             case (CommandId)202:
                 RequireWorld();
-                return [dungeon.DragonLegend.GetView(_boundAccountId, GetDragonLegendViewRequest.Parser.ParseFrom(payload))];
+                return [dungeon.DragonLegend.GetView(_boundAccountId, ParseRequest(GetDragonLegendViewRequest.Parser, payload))];
             case (CommandId)203:
                 RequireWorld();
-                return [dungeon.DragonLegend.Execute(_boundAccountId, ExecuteDragonLegendRequest.Parser.ParseFrom(payload))];
+                return [dungeon.DragonLegend.Execute(_boundAccountId, ParseRequest(ExecuteDragonLegendRequest.Parser, payload))];
             case CommandId.GetGroupDupState:
                 RequireWorld();
-                if (!GetGroupDupStateRequest.Parser.ParseFrom(payload).Equals(new GetGroupDupStateRequest()))
+                if (!ParseRequest(GetGroupDupStateRequest.Parser, payload).Equals(new GetGroupDupStateRequest()))
                     throw new CommandRejectedException(ResultCode.BadPayload, "GroupDup state request has unexpected fields.");
                 return [dungeon.GroupDup.GetState(_boundAccountId)];
             case CommandId.ExecuteGroupDupAction:
             {
                 RequireWorld();
-                var request = ExecuteGroupDupActionRequest.Parser.ParseFrom(payload);
+                var request = ParseRequest(ExecuteGroupDupActionRequest.Parser, payload);
                 GroupDupPurchaseProtocol.ValidateWire(request, payload);
                 return [dungeon.GroupDup.Execute(_boundAccountId, request)];
             }
             case (CommandId)169:
-                RequireWorld();return [dungeon.GuildWar.GetState(_boundAccountId,GuildWarStateRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [dungeon.GuildWar.GetState(_boundAccountId,ParseRequest(GuildWarStateRequest.Parser, payload))];
             case (CommandId)170:
-                RequireWorld();return [dungeon.GuildWar.GetCity(_boundAccountId,GuildWarCityRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [dungeon.GuildWar.GetCity(_boundAccountId,ParseRequest(GuildWarCityRequest.Parser, payload))];
             case (CommandId)171:
             case (CommandId)172:
             case (CommandId)173:
             case (CommandId)174:
             case (CommandId)175:
             case (CommandId)177:
-                RequireWorld();var warMutation=dungeon.GuildWar.Mutate(_boundAccountId,(ushort)command,GuildWarTargetRequest.Parser.ParseFrom(payload));_lastGuild=null;return [warMutation];
+                RequireWorld();var warMutation=dungeon.GuildWar.Mutate(_boundAccountId,(ushort)command,ParseRequest(GuildWarTargetRequest.Parser, payload));_lastGuild=null;return [warMutation];
             case (CommandId)176:
-                RequireWorld();var warBattle=dungeon.GuildWar.Start(_boundAccountId,GuildWarTargetRequest.Parser.ParseFrom(payload));_lastGuild=null;return [warBattle];
+                RequireWorld();var warBattle=dungeon.GuildWar.Start(_boundAccountId,ParseRequest(GuildWarTargetRequest.Parser, payload));_lastGuild=null;return [warBattle];
             case (CommandId)178:
                 RequireWorld();throw new CommandRejectedException(ResultCode.UnsupportedCommand,"War final rank rewards are delivered to the real mail center.");
             case (CommandId)165:
-                RequireWorld(); return [dungeon.GuildBoss.GetState(_boundAccountId,GuildBossStateRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [dungeon.GuildBoss.GetState(_boundAccountId,ParseRequest(GuildBossStateRequest.Parser, payload))];
             case (CommandId)168:
                 RequireWorld();
-                var bossReward=worlds.GuildBossRewards.Claim(_boundAccountId,GuildBossTargetRequest.Parser.ParseFrom(payload));
+                var bossReward=worlds.GuildBossRewards.Claim(_boundAccountId,ParseRequest(GuildBossTargetRequest.Parser, payload));
                 _lastGuild=null;return [bossReward];
             case (CommandId)166:
                 RequireWorld();
-                var bossPurchase=dungeon.GuildBoss.Buy(_boundAccountId,GuildBossTargetRequest.Parser.ParseFrom(payload));
+                var bossPurchase=dungeon.GuildBoss.Buy(_boundAccountId,ParseRequest(GuildBossTargetRequest.Parser, payload));
                 _lastGuild=null;return [bossPurchase];
             case (CommandId)167:
                 RequireWorld();
-                var bossBattle=dungeon.GuildBoss.Start(_boundAccountId,GuildBossTargetRequest.Parser.ParseFrom(payload));
+                var bossBattle=dungeon.GuildBoss.Start(_boundAccountId,ParseRequest(GuildBossTargetRequest.Parser, payload));
                 _lastGuild=null;return [bossBattle];
             case (CommandId)16:
-                RequireWorld(); return [worlds.Guilds.Directory(_boundAccountId, ListGuildDirectoryRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Guilds.Directory(_boundAccountId, ParseRequest(ListGuildDirectoryRequest.Parser, payload))];
             case (CommandId)17:
-                RequireWorld(); return [worlds.Guilds.Search(_boundAccountId, SearchGuildRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Guilds.Search(_boundAccountId, ParseRequest(SearchGuildRequest.Parser, payload))];
             case (CommandId)18:
-                RequireWorld(); return [GuildMutation(18, CreateGuildRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [GuildMutation(18, ParseRequest(CreateGuildRequest.Parser, payload))];
             case (CommandId)19:
             case (CommandId)20:
             case (CommandId)27:
             case (CommandId)30:
-                RequireWorld(); return [GuildMutation((ushort)command, GuildTargetRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [GuildMutation((ushort)command, ParseRequest(GuildTargetRequest.Parser, payload))];
             case (CommandId)21:
-                RequireWorld(); return [worlds.Guilds.Members(_boundAccountId, ListGuildMembersRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Guilds.Members(_boundAccountId, ParseRequest(ListGuildMembersRequest.Parser, payload))];
             case (CommandId)22:
-                RequireWorld(); return [worlds.Guilds.Applications(_boundAccountId, ListGuildApplicationsRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Guilds.Applications(_boundAccountId, ParseRequest(ListGuildApplicationsRequest.Parser, payload))];
             case (CommandId)23:
-                RequireWorld(); return [GuildMutation(23, ReviewGuildApplicationRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [GuildMutation(23, ParseRequest(ReviewGuildApplicationRequest.Parser, payload))];
             case (CommandId)24:
-                RequireWorld(); return [GuildMutation(24, ChangeGuildRoleRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [GuildMutation(24, ParseRequest(ChangeGuildRoleRequest.Parser, payload))];
             case (CommandId)25:
-                RequireWorld(); return [GuildMutation(25, ChangeGuildNoticeRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [GuildMutation(25, ParseRequest(ChangeGuildNoticeRequest.Parser, payload))];
             case (CommandId)26:
-                RequireWorld(); return [GuildMutation(26, ChangeGuildIconRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [GuildMutation(26, ParseRequest(ChangeGuildIconRequest.Parser, payload))];
             case (CommandId)28:
             case (CommandId)29:
             case (CommandId)160:
-                RequireWorld(); return [GuildMutation((ushort)command, GuildMemberCommandRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [GuildMutation((ushort)command, ParseRequest(GuildMemberCommandRequest.Parser, payload))];
             case (CommandId)31:
-                RequireWorld(); return [worlds.Guilds.Activity(_boundAccountId, ListGuildActivityRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Guilds.Activity(_boundAccountId, ParseRequest(ListGuildActivityRequest.Parser, payload))];
             case (CommandId)159:
-                RequireWorld(); return [GuildMutation(159, ChangeGuildNameRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [GuildMutation(159, ParseRequest(ChangeGuildNameRequest.Parser, payload))];
             case (CommandId)233:
-                RequireWorld(); return [worlds.Guilds.FeatureView(_boundAccountId, GuildFeatureViewRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Guilds.FeatureView(_boundAccountId, ParseRequest(GuildFeatureViewRequest.Parser, payload))];
             case (CommandId)235:
                 RequireWorld();
-                var guildBattle = GuildDungeonBattleRequest.Parser.ParseFrom(payload);
+                var guildBattle = ParseRequest(GuildDungeonBattleRequest.Parser, payload);
                 var guildBattleResult = dungeon.GuildDungeon.Start(_boundAccountId,guildBattle,GuildProtocol.Read(guildBattle));
                 _lastGuild = null;
                 return [guildBattleResult];
             case (CommandId)146:
                 RequireWorld();
-                var flip = ExecuteGuildFlipRequest.Parser.ParseFrom(payload);
+                var flip = ParseRequest(ExecuteGuildFlipRequest.Parser, payload);
                 var flipped = worlds.Guilds.ExecuteFlip(_boundAccountId, flip, GuildProtocol.Read(flip.Context));
                 _lastGuild = null;
                 return [flipped];
             case (CommandId)147:
-                RequireWorld(); return [worlds.Guilds.FlipRank(_boundAccountId, ListGuildFlipRankRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Guilds.FlipRank(_boundAccountId, ParseRequest(ListGuildFlipRankRequest.Parser, payload))];
             case (CommandId)234:
                 RequireWorld();
-                var guildFeatureAction = GuildFeatureActionRequest.Parser.ParseFrom(payload);
+                var guildFeatureAction = ParseRequest(GuildFeatureActionRequest.Parser, payload);
                 var featureResult = worlds.Guilds.FeatureAction(_boundAccountId, guildFeatureAction, GuildProtocol.Read(guildFeatureAction));
                 _lastGuild = null;
                 return [featureResult];
             case (CommandId)133:
                 RequireWorld();
-                var chatSend = DLHH.Protocol.Chat.V1.SendChatMessageRequest.Parser.ParseFrom(payload);
-                if ((int)chatSend.Channel == 4) dungeon.DragonLegend.Advance();
+                var chatSend = ParseRequest(DLHH.Protocol.Chat.V1.SendChatMessageRequest.Parser, payload);
+                if ((int)chatSend.Channel == 4)
+                {
+                    if (dungeon.DragonLegend.TryCrossService() is { } crossChat)
+                        return [crossChat.SendTeamChat(_selectedZoneId == 0 ? 1u : _selectedZoneId, _boundAccountId, chatSend)];
+                    dungeon.DragonLegend.Advance();
+                }
                 return [worlds.Chat.Send(_boundAccountId, chatSend)];
             case (CommandId)135:
-                RequireWorld(); return [worlds.UserBarrages.Send(_boundAccountId, DLHH.Protocol.Chat.V1.SendUserBarrageRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.UserBarrages.Send(_boundAccountId, ParseRequest(DLHH.Protocol.Chat.V1.SendUserBarrageRequest.Parser, payload))];
             case (CommandId)252:
                 RequireWorld();
-                var chatHistory = DLHH.Protocol.Chat.V1.GetChatHistoryRequest.Parser.ParseFrom(payload);
-                if ((int)chatHistory.Channel == 4) dungeon.DragonLegend.Advance();
+                var chatHistory = ParseRequest(DLHH.Protocol.Chat.V1.GetChatHistoryRequest.Parser, payload);
+                if ((int)chatHistory.Channel == 4)
+                {
+                    if (dungeon.DragonLegend.TryCrossService() is { } crossHist)
+                        return [crossHist.GetTeamChatHistory(_selectedZoneId == 0 ? 1u : _selectedZoneId, _boundAccountId, chatHistory)];
+                    dungeon.DragonLegend.Advance();
+                }
                 return [worlds.Chat.History(_boundAccountId, chatHistory)];
             case (CommandId)205:
-                RequireWorld(); return [worlds.Arena.GetGodKing(_boundAccountId, DLHH.Protocol.GodKing.V1.GetGodKingSnapshotRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.GetGodKing(_boundAccountId, ParseRequest(DLHH.Protocol.GodKing.V1.GetGodKingSnapshotRequest.Parser, payload))];
             case (CommandId)206:
-                RequireWorld(); return [worlds.Arena.GodKingRankings(_boundAccountId, DLHH.Protocol.GodKing.V1.ListGodKingRankingsRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.GodKingRankings(_boundAccountId, ParseRequest(DLHH.Protocol.GodKing.V1.ListGodKingRankingsRequest.Parser, payload))];
             case (CommandId)208:
-                RequireWorld(); return [worlds.Arena.GodKingBattle(_boundAccountId, DLHH.Protocol.GodKing.V1.StartGodKingBattleRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.GodKingBattle(_boundAccountId, ParseRequest(DLHH.Protocol.GodKing.V1.StartGodKingBattleRequest.Parser, payload))];
             case (CommandId)209:
-                RequireWorld(); return [worlds.Arena.BuyGodKingMatches(_boundAccountId, DLHH.Protocol.GodKing.V1.BuyGodKingMatchCountRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.BuyGodKingMatches(_boundAccountId, ParseRequest(DLHH.Protocol.GodKing.V1.BuyGodKingMatchCountRequest.Parser, payload))];
             case (CommandId)210:
-                RequireWorld(); return [worlds.Arena.ClaimGodKingDaily(_boundAccountId, DLHH.Protocol.GodKing.V1.ClaimGodKingDailyRewardRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.ClaimGodKingDaily(_boundAccountId, ParseRequest(DLHH.Protocol.GodKing.V1.ClaimGodKingDailyRewardRequest.Parser, payload))];
             case (CommandId)142:
-                RequireWorld();return [worlds.Mine.Execute(_boundAccountId,DLHH.Protocol.Mine.V1.ExecuteMineCommandRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [worlds.Mine.Execute(_boundAccountId,ParseRequest(DLHH.Protocol.Mine.V1.ExecuteMineCommandRequest.Parser, payload))];
             case (CommandId)143:
-                RequireWorld();return [worlds.Mine.Rankings(_boundAccountId,DLHH.Protocol.Mine.V1.ListMineRankingsRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [worlds.Mine.Rankings(_boundAccountId,ParseRequest(DLHH.Protocol.Mine.V1.ListMineRankingsRequest.Parser, payload))];
             case CommandId.OperateTitle:
-                RequireWorld();return [worlds.Titles.Operate(_boundAccountId,DLHH.Protocol.Title.V1.OperateTitleRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [worlds.Titles.Operate(_boundAccountId,ParseRequest(DLHH.Protocol.Title.V1.OperateTitleRequest.Parser, payload))];
             case (CommandId)265:
-                RequireWorld();_ = DLHH.Protocol.RoleInfo.V1.GetRoleInfoRequest.Parser.ParseFrom(payload);return [worlds.Titles.ReadBadges(_boundAccountId)];
+                RequireWorld();_ = ParseRequest(DLHH.Protocol.RoleInfo.V1.GetRoleInfoRequest.Parser, payload);return [worlds.Titles.ReadBadges(_boundAccountId)];
             case (CommandId)266:
-                RequireWorld();return [worlds.Titles.OperateBadge(_boundAccountId,DLHH.Protocol.RoleInfo.V1.ExecuteRoleInfoActionRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [worlds.Titles.OperateBadge(_boundAccountId,ParseRequest(DLHH.Protocol.RoleInfo.V1.ExecuteRoleInfoActionRequest.Parser, payload))];
             case CommandId.GetForbiddenLandConfig:
-                RequireWorld(); _=GetForbiddenLandConfigRequest.Parser.ParseFrom(payload);
+                RequireWorld(); _=ParseRequest(GetForbiddenLandConfigRequest.Parser, payload);
                 return [worlds.Forbidden.GetConfig(_boundAccountId)];
             case CommandId.GetSocialOverview:
-                RequireWorld(); _ = GetSocialOverviewRequest.Parser.ParseFrom(payload); return [worlds.Friends.Overview(_boundAccountId)];
+                RequireWorld(); _ = ParseRequest(GetSocialOverviewRequest.Parser, payload); return [worlds.Friends.Overview(_boundAccountId)];
             case CommandId.SendFriendRequest:
-                RequireWorld(); return [worlds.Friends.Send(_boundAccountId, SendFriendRequestRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Friends.Send(_boundAccountId, ParseRequest(SendFriendRequestRequest.Parser, payload))];
             case CommandId.ResolveFriendRequest:
-                RequireWorld(); return [worlds.Friends.Resolve(_boundAccountId, ResolveFriendRequestRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Friends.Resolve(_boundAccountId, ParseRequest(ResolveFriendRequestRequest.Parser, payload))];
             case CommandId.ChangeSocialRelation:
-                RequireWorld(); return [worlds.Friends.Change(_boundAccountId, ChangeSocialRelationRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Friends.Change(_boundAccountId, ParseRequest(ChangeSocialRelationRequest.Parser, payload))];
             case CommandId.SendFriendEnergy:
-                RequireWorld(); return [worlds.Friends.SendEnergy(_boundAccountId, SendFriendEnergyRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Friends.SendEnergy(_boundAccountId, ParseRequest(SendFriendEnergyRequest.Parser, payload))];
             case CommandId.ClaimFriendEnergy:
-                RequireWorld(); return [worlds.Friends.ClaimEnergy(_boundAccountId, ClaimFriendEnergyRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Friends.ClaimEnergy(_boundAccountId, ParseRequest(ClaimFriendEnergyRequest.Parser, payload))];
             case CommandId.RecommendFriends:
-                RequireWorld(); _ = RecommendFriendsRequest.Parser.ParseFrom(payload); return [worlds.Friends.Recommend(_boundAccountId)];
+                RequireWorld(); _ = ParseRequest(RecommendFriendsRequest.Parser, payload); return [worlds.Friends.Recommend(_boundAccountId)];
             case CommandId.GetPublicPlayerCard:
-                RequireWorld(); return [worlds.Friends.Card(_boundAccountId, GetPublicPlayerCardRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Friends.Card(_boundAccountId, ParseRequest(GetPublicPlayerCardRequest.Parser, payload))];
             case CommandId.ListForbiddenLandPatrolFriends:
-                RequireWorld(); _=ListForbiddenLandPatrolFriendsRequest.Parser.ParseFrom(payload); return [worlds.Forbidden.ListPatrolFriends(_boundAccountId)];
+                RequireWorld(); _=ParseRequest(ListForbiddenLandPatrolFriendsRequest.Parser, payload); return [worlds.Forbidden.ListPatrolFriends(_boundAccountId)];
             case CommandId.ExecuteForbiddenLandAction:
-                RequireWorld(); return [worlds.Forbidden.Execute(_boundAccountId, ExecuteForbiddenLandActionRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Forbidden.Execute(_boundAccountId, ParseRequest(ExecuteForbiddenLandActionRequest.Parser, payload))];
             case CommandId.StartForbiddenLandBattle:
-                RequireWorld(); return [worlds.Forbidden.StartBattle(_boundAccountId, StartForbiddenLandBattleRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Forbidden.StartBattle(_boundAccountId, ParseRequest(StartForbiddenLandBattleRequest.Parser, payload))];
             case CommandId.ChangeSoulToolPlacement:
-                RequireWorld();return [worlds.SoulTools.ChangePlacement(_boundAccountId,ChangeSoulToolPlacementRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [worlds.SoulTools.ChangePlacement(_boundAccountId,ParseRequest(ChangeSoulToolPlacementRequest.Parser, payload))];
             case CommandId.StrengthenSoulTool:
-                RequireWorld();return [worlds.SoulTools.Strengthen(_boundAccountId,StrengthenSoulToolRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [worlds.SoulTools.Strengthen(_boundAccountId,ParseRequest(StrengthenSoulToolRequest.Parser, payload))];
             case CommandId.PreviewSoulToolDecompose:
-                RequireWorld();return [worlds.SoulTools.PreviewDecompose(_boundAccountId,PreviewSoulToolDecomposeRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [worlds.SoulTools.PreviewDecompose(_boundAccountId,ParseRequest(PreviewSoulToolDecomposeRequest.Parser, payload))];
             case CommandId.ConfirmSoulToolDecompose:
-                RequireWorld();return [worlds.SoulTools.ConfirmDecompose(_boundAccountId,ConfirmSoulToolDecomposeRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [worlds.SoulTools.ConfirmDecompose(_boundAccountId,ParseRequest(ConfirmSoulToolDecomposeRequest.Parser, payload))];
             case CommandId.Ping:
-                _ = PingRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(PingRequest.Parser, payload);
                 return [new PingResponse { ServerTimeMs = checked((ulong)clock.GetUtcNow().ToUnixTimeMilliseconds()) }];
             case CommandId.Register:
             {
                 RequireUnauthenticated();
-                var response = accounts.Register(RegisterRequest.Parser.ParseFrom(payload));
+                var response = accounts.Register(ParseRequest(RegisterRequest.Parser, payload));
                 _accountId = response.AccountId;
                 return [response];
             }
             case CommandId.Login:
             {
                 RequireUnauthenticated();
-                var response = accounts.Login(LoginRequest.Parser.ParseFrom(payload));
+                var response = accounts.Login(ParseRequest(LoginRequest.Parser, payload));
                 _accountId = response.AccountId;
                 return [response];
             }
             case CommandId.ResumeAccount:
             {
                 RequireUnauthenticated();
-                var response = accounts.Resume(ResumeAccountRequest.Parser.ParseFrom(payload));
+                var response = accounts.Resume(ParseRequest(ResumeAccountRequest.Parser, payload));
                 _accountId = response.AccountId;
                 return [response];
             }
             case CommandId.BindAccountTicket:
             {
                 RequireAuthenticated();
-                var response = accounts.Bind(BindAccountTicketRequest.Parser.ParseFrom(payload).Ticket);
+                var response = accounts.Bind(ParseRequest(BindAccountTicketRequest.Parser, payload).Ticket);
                 if (response.AccountId != _accountId)
                     throw new CommandRejectedException(ResultCode.InvalidCredentials, "Ticket identity does not match the authenticated connection.");
                 ResetBinding();
+                _boundBaseAccountId = response.AccountId;
                 _boundAccountId = response.AccountId;
                 return [response];
             }
             case CommandId.RefreshAccountTicket:
                 RequireAuthenticated();
-                _ = RefreshAccountTicketRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(RefreshAccountTicketRequest.Parser, payload);
                 return [accounts.Refresh(_accountId)];
             case CommandId.ListZones:
                 RequireBound(selectedZone: false);
-                _ = ListZonesRequest.Parser.ParseFrom(payload);
-                return [worlds.ListZones(_boundAccountId)];
+                _ = ParseRequest(ListZonesRequest.Parser, payload);
+                return [primaryWorlds.ListZones(_boundBaseAccountId)];
+            case CommandId.GetZoneInfo:
+                RequireBound(selectedZone: false);
+                return [primaryWorlds.GetZoneInfo(ParseRequest(GetZoneInfoRequest.Parser, payload).ZoneId)];
             case CommandId.SelectZone:
             {
                 RequireBound(selectedZone: false);
-                var response = worlds.SelectZone(_boundAccountId, SelectZoneRequest.Parser.ParseFrom(payload).ZoneId);
+                var targetZoneId = ParseRequest(SelectZoneRequest.Parser, payload).ZoneId;
+                var (zone, response) = primaryWorlds.SelectZoneWithRuntime(_boundBaseAccountId, targetZoneId);
+                var zoneId = zone?.Entry.ZoneId ?? 1u;
+                var accountId = zone is null ? _boundBaseAccountId : CrossRoleKey.Encode(zoneId, _boundBaseAccountId);
                 ClearGroupDupSession();
                 ClearGuildOnlineSession();
+                ClearCrossOnlineSession();
+                worlds = zone?.Worlds ?? primaryWorlds;
+                shop = zone?.Shop ?? primaryShop;
+                dungeon = zone?.Dungeon ?? primaryDungeon;
+                heroes = zone?.Heroes ?? primaryHeroes;
+                _selectedZoneId = zoneId;
+                _boundAccountId = accountId;
                 _zoneSelected = true;
                 _coreSent = false;
                 _optionalSent = false;
                 _pendingWorldCapture = null;
                 _lastMailboxSync = null;
+                _lastArena = null;
+                _lastIdleArenaVersion = null;
+                _lastGuild = null;
+                _lastGodKing = null; _lastGodKingPoll = null;
                 return [response];
             }
             case CommandId.RandomRoleName:
                 RequireBound(selectedZone: true);
-                return [worlds.RandomName(RandomRoleNameRequest.Parser.ParseFrom(payload).Sex)];
+                return [worlds.RandomName(ParseRequest(RandomRoleNameRequest.Parser, payload).Sex)];
             case CommandId.CreateRole:
             {
                 RequireBound(selectedZone: true);
-                var response = worlds.CreateRole(_boundAccountId, CreateRoleRequest.Parser.ParseFrom(payload));
+                var createReq = ParseRequest(CreateRoleRequest.Parser, payload);
+                if (_selectedZoneId >= 2u && primaryWorlds.TryResolveZoneRegistry() is { } regCreate)
+                    _boundAccountId = regCreate.EnsureZoneAccountProvisioned(_selectedZoneId, _boundBaseAccountId);
+                var response = worlds.CreateRole(_boundAccountId, createReq);
                 ClearGroupDupSession();
                 ClearGuildOnlineSession();
+                ClearCrossOnlineSession();
                 _coreSent = false;
                 _optionalSent = false;
                 _pendingWorldCapture = null;
@@ -723,10 +887,11 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
             case CommandId.EnterWorld:
             {
                 RequireBound(selectedZone: true);
-                _ = EnterWorldRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(EnterWorldRequest.Parser, payload);
                 _pendingWorldCapture = worlds.ReadWorld(_boundAccountId, forSync: true);
                 ClearGroupDupSession();
                 ClearGuildOnlineSession();
+                ClearCrossOnlineSession();
                 var chunks = WorldService.CoreChunks(_pendingWorldCapture);
                 _coreSent = true;
                 _optionalSent = false;
@@ -735,62 +900,114 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
             }
             case CommandId.GetPartnerDevelopmentState:
                 RequireBound(selectedZone: true);
-                _ = GetPartnerDevelopmentStateRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(GetPartnerDevelopmentStateRequest.Parser, payload);
                 return [worlds.ReadPartnerState(_boundAccountId)];
             case CommandId.LoadOptionalWorld:
             {
                 RequireBound(selectedZone: true);
-                _ = EnterWorldRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(EnterWorldRequest.Parser, payload);
                 if (!_coreSent || _pendingWorldCapture is null)
                     throw new CommandRejectedException(ResultCode.WorldSyncRequired, "Optional world requires the pending core capture; restart world synchronization.");
                 var capturedWorld = _pendingWorldCapture;
+                ulong? chatCursor = worlds.Chat.IsActivated ? worlds.Chat.CurrentSequence(_boundAccountId) : null;
+                ulong? userBarrageCursor = worlds.UserBarrages.IsActivated ? worlds.UserBarrages.CurrentSequence(_boundAccountId) : null;
+                var systemBarrageCursor = worlds.SystemBarrages.CurrentSequence(_boundAccountId);
+                var adminNoticeCursor = worlds.AdminNotices.CurrentSequence(_boundAccountId);
+                LuckyDrawHomeStamp? luckyDrawHome = worlds.LuckyDraw.IsActivated ? LuckyDrawService.StampFromWorld(capturedWorld) : null;
+                var level = capturedWorld.Profile.Baseline.Role.Level;
+                if (primaryWorlds.TryResolveZoneRegistry() is { } optReg)
+                    _crossSessionToken = optReg.Sessions.Enter(_selectedZoneId, _boundAccountId, level);
+                try
+                {
+                    // The notice queues to the registered cross session, but a refused commit must leave the capture retryable.
+                    if (worlds.ChampionNotices is { } notices && notices.IsActivated())
+                        notices.OnPlayerEnteredMainCity(_selectedZoneId, _boundAccountId, level,
+                            DateTimeOffset.FromUnixTimeMilliseconds(checked((long)capturedWorld.Ready.ServerTimeMs)));
+                }
+                catch (StoreWriteUnavailableException)
+                {
+                    ClearCrossOnlineSession();
+                    throw;
+                }
+
+                SocialMailService.HideExpired(capturedWorld.Mailbox, clock);
                 var chunks = WorldService.OptionalChunks(capturedWorld);
-                _pendingWorldCapture = null;
-                _optionalSent = true;
                 dungeon.GroupDup.EnterSession(_boundAccountId);
                 dungeon.DragonLegend.EnterSession(_boundAccountId);
                 _groupDupOnlineId = _boundAccountId;
-                ClearGuildOnlineSession();
-                _guildOnlineAccountId = _boundAccountId;
                 _guildOnlineToken = worlds.Guilds.EnterSession(_boundAccountId);
-                _chatCursor = worlds.Chat.IsActivated ? worlds.Chat.CurrentSequence(_boundAccountId) : null;
-                _userBarrageCursor = worlds.UserBarrages.IsActivated ? worlds.UserBarrages.CurrentSequence(_boundAccountId) : null;
-                _systemBarrageCursor = worlds.SystemBarrages.CurrentSequence(_boundAccountId);
-                _adminNoticeCursor = worlds.AdminNotices.CurrentSequence(_boundAccountId);
-                _lastLuckyDrawHome = worlds.LuckyDraw.IsActivated ? LuckyDrawService.StampFromWorld(capturedWorld) : null;
+                _guildOnlineAccountId = _boundAccountId;
+                _chatCursor = chatCursor;
+                _userBarrageCursor = userBarrageCursor;
+                _userBarrageRole = null;
+                _systemBarrageCursor = systemBarrageCursor;
+                _adminNoticeCursor = adminNoticeCursor;
+                _lastIdleArenaVersion = null;
+                _lastLuckyDrawHome = luckyDrawHome;
                 _lastMailboxSync = WorldService.MailboxSyncStamp(capturedWorld);
+                _pendingWorldCapture = null;
+                _optionalSent = true;
                 return chunks.Cast<IMessage>().ToArray();
             }
             case CommandId.GetArenaSnapshot:
-                RequireWorld(); _ = GetArenaSnapshotRequest.Parser.ParseFrom(payload); return [worlds.Arena.Snapshot(_boundAccountId)];
+                RequireWorld(); _ = ParseRequest(GetArenaSnapshotRequest.Parser, payload); return [worlds.Arena.Snapshot(_boundAccountId)];
+            case CommandId.GetPeakArenaState:
+                RequireWorld();
+                if (worlds.PeakArena is null) throw new CommandRejectedException(ResultCode.ActivityUnavailable, "巅峰斗魂场尚未启用。");
+                return [worlds.PeakArena.GetState(_selectedZoneId, _boundAccountId, ParseRequest(GetPeakArenaStateRequest.Parser, payload))];
+            case CommandId.RegisterPeakArena:
+                RequireWorld();
+                if (worlds.PeakArena is null) throw new CommandRejectedException(ResultCode.ActivityUnavailable, "巅峰斗魂场尚未启用。");
+                return [worlds.PeakArena.Register(_selectedZoneId, _boundAccountId, ParseRequest(RegisterPeakArenaRequest.Parser, payload))];
+            case CommandId.CheerPeakArena:
+                RequireWorld();
+                if (worlds.PeakArena is null) throw new CommandRejectedException(ResultCode.ActivityUnavailable, "巅峰斗魂场尚未启用。");
+                return [worlds.PeakArena.Cheer(_selectedZoneId, _boundAccountId, ParseRequest(CheerPeakArenaRequest.Parser, payload))];
+            case CommandId.GetPeakArenaReplay:
+                RequireWorld();
+                if (worlds.PeakArena is null) throw new CommandRejectedException(ResultCode.ActivityUnavailable, "巅峰斗魂场尚未启用。");
+                return [worlds.PeakArena.GetReplay(_selectedZoneId, _boundAccountId, ParseRequest(GetPeakArenaReplayRequest.Parser, payload))];
+            case CommandId.SettlePeakArena:
+                RequireWorld();
+                if (worlds.PeakArena is null) throw new CommandRejectedException(ResultCode.ActivityUnavailable, "巅峰斗魂场尚未启用。");
+                return [worlds.PeakArena.Settle(_selectedZoneId, _boundAccountId, ParseRequest(SettlePeakArenaRequest.Parser, payload))];
             case (CommandId)63:
-                RequireWorld(); return [worlds.Arena.GetRuler(_boundAccountId, GetArenaRulerRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.GetRuler(_boundAccountId, ParseRequest(GetArenaRulerRequest.Parser, payload))];
             case (CommandId)64:
-                RequireWorld(); return [worlds.Arena.RulerBattle(_boundAccountId, StartArenaRulerBattleRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.RulerBattle(_boundAccountId, ParseRequest(StartArenaRulerBattleRequest.Parser, payload))];
             case (CommandId)65:
-                RequireWorld(); return [worlds.Arena.RulerRankings(_boundAccountId, ListArenaRulerRankingsRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.RulerRankings(_boundAccountId, ParseRequest(ListArenaRulerRankingsRequest.Parser, payload))];
             case CommandId.ListArenaRankings:
-                RequireWorld(); _ = ListArenaRankingsRequest.Parser.ParseFrom(payload); return [worlds.Arena.Rankings(_boundAccountId)];
+                RequireWorld(); _ = ParseRequest(ListArenaRankingsRequest.Parser, payload); return [worlds.Arena.Rankings(_boundAccountId)];
             case CommandId.StartArenaBattle:
-                RequireWorld(); return [worlds.Arena.Battle(_boundAccountId, StartArenaBattleRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.Battle(_boundAccountId, ParseRequest(StartArenaBattleRequest.Parser, payload))];
             case CommandId.RunArenaSeries:
-                RequireWorld(); return [worlds.Arena.Series(_boundAccountId, RunArenaSeriesRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.Series(_boundAccountId, ParseRequest(RunArenaSeriesRequest.Parser, payload))];
             case CommandId.GetPublicPlayerFormation:
-                RequireWorld(); return [worlds.Arena.Formation(_boundAccountId, GetPublicPlayerFormationRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.GetPublicPlayerFormation(_boundAccountId, ParseRequest(GetPublicPlayerFormationRequest.Parser, payload))];
             case CommandId.PurchaseArenaPrestigeItem:
-                RequireWorld(); return [worlds.Arena.Purchase(_boundAccountId, PurchaseArenaPrestigeItemRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.Arena.Purchase(_boundAccountId, ParseRequest(PurchaseArenaPrestigeItemRequest.Parser, payload))];
             case CommandId.GetShopConfig:
                 RequireBound(selectedZone: true);
-                _ = GetShopConfigRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(GetShopConfigRequest.Parser, payload);
                 return [shop.GetConfig(_boundAccountId)];
             case CommandId.ClaimCumulativeSpendTier:
                 RequireWorld();
-                var rebateClaim = ParseFeature(ClaimCumulativeSpendTierRequest.Parser, payload);
+                var rebateClaim = ParseRequest(ClaimCumulativeSpendTierRequest.Parser, payload);
                 SevenDayRebateService.ValidateWire(rebateClaim, payload);
                 return [worlds.SevenDayRebate.Claim(_boundAccountId, rebateClaim)];
             case CommandId.GetHomeActivityDetail:
                 RequireWorld();
-                var activityDetail = ParseFeature(GetHomeActivityDetailRequest.Parser, payload);
+                var activityDetail = ParseRequest(GetHomeActivityDetailRequest.Parser, payload);
+                if (VoucherCampaignService.Owns(activityDetail.ActivityId) || VoucherCommerceService.OwnsDirectActivity(activityDetail.ActivityId))
+                {
+                    if (!payload.AsSpan().SequenceEqual(new GetHomeActivityDetailRequest
+                        { ActivityId = activityDetail.ActivityId, WindowId = activityDetail.WindowId }.ToByteArray()))
+                        throw new CommandRejectedException(ResultCode.BadPayload, "券活动 154 请求不符合原生参数。");
+                    return [VoucherCampaignService.Owns(activityDetail.ActivityId)
+                        ? worlds.VoucherCampaigns.GetDetail(_boundAccountId, activityDetail)
+                        : worlds.VoucherOffers.GetDetail(_boundAccountId, activityDetail)];
+                }
                 if (activityDetail.ActivityId == SevenDayRebateService.ActivityId && !payload.AsSpan().SequenceEqual(
                     new GetHomeActivityDetailRequest { ActivityId = SevenDayRebateService.ActivityId, WindowId = SevenDayRebateService.WindowId }.ToByteArray()))
                     throw new CommandRejectedException(ResultCode.BadPayload, "Seven-day154 requires its exact canonical activity/window wire.");
@@ -810,18 +1027,21 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                     ? worlds.Dependencies.GetNativeDetail(_boundAccountId,activityDetail) : worlds.LevelGifts.GetDetail(_boundAccountId, activityDetail)];
             case CommandId.PurchaseValueSaleOffer:
                 RequireWorld();
-                var valueSale = PurchaseValueSaleOfferRequest.Parser.ParseFrom(payload);
+                var valueSale = ParseRequest(PurchaseValueSaleOfferRequest.Parser, payload);
                 return [valueSale.ActivityId == FestivalActivityService.ActivityId
-                    ? worlds.FestivalActivity.Purchase(_boundAccountId, ParseFeature(PurchaseValueSaleOfferRequest.Parser, payload), payload)
+                    ? worlds.FestivalActivity.Purchase(_boundAccountId, ParseRequest(PurchaseValueSaleOfferRequest.Parser, payload), payload)
                     : worlds.Dependencies.PurchaseNative(_boundAccountId, valueSale)];
             case CommandId.LightDivinityNode:
                 RequireWorld();
-                return [worlds.Divinity.Light(_boundAccountId, LightDivinityNodeRequest.Parser.ParseFrom(payload))];
+                return [worlds.Divinity.Light(_boundAccountId, ParseRequest(LightDivinityNodeRequest.Parser, payload))];
             case CommandId.ComposeDivineWing:
-                RequireWorld(); return [worlds.DivineWings.Compose(_boundAccountId, ComposeDivineWingRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.Compose(_boundAccountId, ParseRequest(ComposeDivineWingRequest.Parser, payload))];
             case CommandId.OperateDress:
                 RequireWorld();
-                var dressRequest = TimedDressProtocol.ReadRequest(payload);
+                TimedDressRequest dressRequest;
+                try { dressRequest = TimedDressProtocol.ReadRequest(payload); }
+                catch (Exception error) when (error is InvalidDataException or InvalidProtocolBufferException)
+                { throw new CommandRejectedException(ResultCode.BadPayload, error.Message); }
                 if (dressRequest.SourceCommodityId is not null && !_timedDressCapable) throw new CommandRejectedException(ResultCode.BadPayload, "Timed dress capability has not been confirmed by ReadState7.");
                 var dressResponse = worlds.Dresses.Operate(_boundAccountId, dressRequest.Request);
                 if (_timedDressCapable && !TimedDressSyncProtocol.HasSync(dressResponse))
@@ -830,59 +1050,61 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                 { _timedDressCapable = true; _lastTimedDressSequence = TimedDressSyncProtocol.Read(dressResponse, _boundAccountId).TimedSequence; }
                 return [dressResponse];
             case CommandId.ChangeDivineWingLoadout:
-                RequireWorld(); return [worlds.DivineWings.ChangeLoadout(_boundAccountId, ChangeDivineWingLoadoutRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.ChangeLoadout(_boundAccountId, ParseRequest(ChangeDivineWingLoadoutRequest.Parser, payload))];
             case CommandId.AdvanceDivineWingStrength:
-                RequireWorld(); return [worlds.DivineWings.AdvanceStrength(_boundAccountId, AdvanceDivineWingStrengthRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.AdvanceStrength(_boundAccountId, ParseRequest(AdvanceDivineWingStrengthRequest.Parser, payload))];
             case CommandId.RefineDivineWing:
-                RequireWorld(); return [worlds.DivineWings.Refine(_boundAccountId, RefineDivineWingRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.Refine(_boundAccountId, ParseRequest(RefineDivineWingRequest.Parser, payload))];
             case CommandId.EcloseDivineWing:
-                RequireWorld(); return [worlds.DivineWings.Eclose(_boundAccountId, EcloseDivineWingRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.Eclose(_boundAccountId, ParseRequest(EcloseDivineWingRequest.Parser, payload))];
             case CommandId.AdvanceDivineWingQuality:
-                RequireWorld(); return [worlds.DivineWings.AdvanceQuality(_boundAccountId, AdvanceDivineWingQualityRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.AdvanceQuality(_boundAccountId, ParseRequest(AdvanceDivineWingQualityRequest.Parser, payload))];
             case CommandId.InlayDivineWingGem:
-                RequireWorld(); return [worlds.DivineWings.InlayGem(_boundAccountId, InlayDivineWingGemRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.InlayGem(_boundAccountId, ParseRequest(InlayDivineWingGemRequest.Parser, payload))];
             case CommandId.ComposeDivineWingGem:
-                RequireWorld(); return [worlds.DivineWings.ComposeGem(_boundAccountId, ComposeDivineWingGemRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.ComposeGem(_boundAccountId, ParseRequest(ComposeDivineWingGemRequest.Parser, payload))];
             case CommandId.PreviewDivineWingLifecycle:
-                RequireWorld(); return [worlds.DivineWings.PreviewLifecycle(_boundAccountId, PreviewDivineWingLifecycleRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.PreviewLifecycle(_boundAccountId, ParseRequest(PreviewDivineWingLifecycleRequest.Parser, payload))];
             case CommandId.ConfirmDivineWingLifecycle:
-                RequireWorld(); return [worlds.DivineWings.ConfirmLifecycle(_boundAccountId, ConfirmDivineWingLifecycleRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.ConfirmLifecycle(_boundAccountId, ParseRequest(ConfirmDivineWingLifecycleRequest.Parser, payload))];
             case CommandId.DecomposeDivineWingGem:
-                RequireWorld(); return [worlds.DivineWings.DecomposeGem(_boundAccountId, DecomposeDivineWingGemRequest.Parser.ParseFrom(payload))];
+                RequireWorld(); return [worlds.DivineWings.DecomposeGem(_boundAccountId, ParseRequest(DecomposeDivineWingGemRequest.Parser, payload))];
             case CommandId.ComposeHiddenWeapon:
                 RequireWorld();
-                return [worlds.HiddenWeapons.Compose(_boundAccountId, ComposeHiddenWeaponRequest.Parser.ParseFrom(payload))];
+                return [worlds.HiddenWeapons.Compose(_boundAccountId, ParseRequest(ComposeHiddenWeaponRequest.Parser, payload))];
             case CommandId.AdvanceHiddenWeaponStage:
                 RequireWorld();
-                return [worlds.HiddenWeapons.Advance(_boundAccountId, AdvanceHiddenWeaponStageRequest.Parser.ParseFrom(payload))];
+                return [worlds.HiddenWeapons.Advance(_boundAccountId, ParseRequest(AdvanceHiddenWeaponStageRequest.Parser, payload))];
             case CommandId.StrengthenHiddenWeapon:
                 RequireWorld();
-                return [worlds.HiddenWeapons.Strengthen(_boundAccountId, StrengthenHiddenWeaponRequest.Parser.ParseFrom(payload))];
+                return [worlds.HiddenWeapons.Strengthen(_boundAccountId, ParseRequest(StrengthenHiddenWeaponRequest.Parser, payload))];
             case CommandId.ChangeHiddenWeaponLoadout:
                 RequireWorld();
-                return [worlds.HiddenWeapons.ChangeLoadout(_boundAccountId, ChangeHiddenWeaponLoadoutRequest.Parser.ParseFrom(payload))];
+                return [worlds.HiddenWeapons.ChangeLoadout(_boundAccountId, ParseRequest(ChangeHiddenWeaponLoadoutRequest.Parser, payload))];
             case CommandId.PreviewHiddenWeaponLifecycle:
                 RequireWorld();
-                return [worlds.HiddenWeapons.PreviewLifecycle(_boundAccountId, PreviewHiddenWeaponLifecycleRequest.Parser.ParseFrom(payload))];
+                return [worlds.HiddenWeapons.PreviewLifecycle(_boundAccountId, ParseRequest(PreviewHiddenWeaponLifecycleRequest.Parser, payload))];
             case CommandId.GetHiddenWeaponMastery:
                 RequireWorld();
-                _ = GetHiddenWeaponMasteryRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(GetHiddenWeaponMasteryRequest.Parser, payload);
                 return [worlds.HiddenWeapons.GetMastery(_boundAccountId)];
             case CommandId.ConfirmHiddenWeaponLifecycle:
                 RequireWorld();
-                return [worlds.HiddenWeapons.ConfirmLifecycle(_boundAccountId, ConfirmHiddenWeaponLifecycleRequest.Parser.ParseFrom(payload))];
+                return [worlds.HiddenWeapons.ConfirmLifecycle(_boundAccountId, ParseRequest(ConfirmHiddenWeaponLifecycleRequest.Parser, payload))];
             case CommandId.PurchaseHiddenWeaponAncientShop:
                 RequireWorld();
-                return [worlds.HiddenWeapons.Purchase(_boundAccountId, PurchaseHiddenWeaponAncientShopRequest.Parser.ParseFrom(payload))];
+                return [worlds.HiddenWeapons.Purchase(_boundAccountId, ParseRequest(PurchaseHiddenWeaponAncientShopRequest.Parser, payload))];
             case CommandId.ExecuteAncientRuins:
                 RequireWorld();
-                return [worlds.AncientRuins.Execute(_boundAccountId, DLHH.Protocol.AncientRuins.V1.ExecuteAncientRuinsRequest.Parser.ParseFrom(payload))];
+                return [worlds.AncientRuins.Execute(_boundAccountId, ParseRequest(DLHH.Protocol.AncientRuins.V1.ExecuteAncientRuinsRequest.Parser, payload))];
             case CommandId.ListAncientRuinsRankings:
                 RequireWorld();
-                return [worlds.AncientRuins.ListRankings(_boundAccountId, DLHH.Protocol.AncientRuins.V1.ListAncientRuinsRankingsRequest.Parser.ParseFrom(payload))];
+                return [worlds.AncientRuins.ListRankings(_boundAccountId, ParseRequest(DLHH.Protocol.AncientRuins.V1.ListAncientRuinsRankingsRequest.Parser, payload))];
             case CommandId.ExecuteActivityAction:
                 RequireWorld();
-                var activityAction = ParseFeature(ExecuteActivityActionRequest.Parser, payload);
+                var activityAction = ParseRequest(ExecuteActivityActionRequest.Parser, payload);
+                if (VoucherCampaignService.Owns(activityAction.ActivityId))
+                    return [worlds.VoucherCampaigns.Execute(_boundAccountId, activityAction, payload)];
                 SignInAdvancedProtocol.ValidateWire(activityAction, payload);
                 PremiumRouletteService.ValidateWire(activityAction, payload);
                 LevelGiftExchangeProtocol.ValidateWire(activityAction, payload);
@@ -902,21 +1124,21 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                     ? worlds.PrivilegeInvestments.Execute(_boundAccountId, activityAction) : worlds.LevelGifts.Execute(_boundAccountId, activityAction)];
             case CommandId.GetTaskView:
                 RequireWorld();
-                _ = GetTaskViewRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(GetTaskViewRequest.Parser, payload);
                 return [worlds.Tasks.GetView(_boundAccountId)];
             case CommandId.ClaimTaskReward:
                 RequireWorld();
-                var taskClaim=ClaimTaskRewardRequest.Parser.ParseFrom(payload);
+                var taskClaim=ParseRequest(ClaimTaskRewardRequest.Parser, payload);
                 return [taskClaim.DefinitionId is >=30001 and <=30008?dungeon.Trials.ClaimAchievement(_boundAccountId,taskClaim):worlds.Tasks.Claim(_boundAccountId,taskClaim)];
             case (CommandId)191:
                 RequireWorld();
-                return [dungeon.Trials.GetShop(_boundAccountId,GetSeaTrialShopRequest.Parser.ParseFrom(payload))];
+                return [dungeon.Trials.GetShop(_boundAccountId,ParseRequest(GetSeaTrialShopRequest.Parser, payload))];
             case (CommandId)192:
                 RequireWorld();
-                return [dungeon.Trials.PassRecords(_boundAccountId,GetSeaTrialPassRecordRequest.Parser.ParseFrom(payload))];
+                return [dungeon.Trials.PassRecords(_boundAccountId,ParseRequest(GetSeaTrialPassRecordRequest.Parser, payload))];
             case (CommandId)193:
                 RequireWorld();
-                return [dungeon.Trials.Purchase(_boundAccountId,PurchaseSeaTrialProductRequest.Parser.ParseFrom(payload))];
+                return [dungeon.Trials.Purchase(_boundAccountId,ParseRequest(PurchaseSeaTrialProductRequest.Parser, payload))];
             case CommandId.GetDragonTreasureState:
                 RequireWorld();
                 DragonTreasureProtocol.ValidateStateRequest(payload);
@@ -925,87 +1147,105 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                 RequireWorld();
                 return [worlds.DragonTreasure.Execute(_boundAccountId, DragonTreasureProtocol.ReadRequest(payload))];
             case CommandId.ListDragonTreasureRank:
+                RequireDragonTreasureRank();
+                return [worlds.DragonTreasure.ListRank(_boundAccountId, DragonTreasureProtocol.ReadListRankRequest(payload))];
             case CommandId.ClaimDragonTreasureRank:
+                RequireDragonTreasureRank();
+                return [worlds.DragonTreasure.ClaimRank(_boundAccountId, DragonTreasureProtocol.ReadClaimRankRequest(payload))];
+            case (CommandId)SocialMailService.Command:
                 RequireWorld();
-                throw new CommandRejectedException(ResultCode.UnsupportedCommand, "Dragon-treasure multiplayer ranking and rank rewards (F15) are not implemented in DT-personal-local-v1.");
+                return [worlds.SocialMail.Send(_boundAccountId,
+                    ParseRequest(DLHH.Protocol.Chat.V1.SendChatMessageRequest.Parser, payload))];
             case CommandId.MarkMailRead:
             {
                 RequireWorld();
-                var markRes = worlds.Mail.MarkRead(_boundAccountId, MarkMailReadRequest.Parser.ParseFrom(payload));
+                var markRes = worlds.Mail.MarkRead(_boundAccountId, ParseRequest(MarkMailReadRequest.Parser, payload));
                 _lastMailboxSync = worlds.CurrentMailboxSyncStamp(_boundAccountId);
                 return [markRes];
             }
             case CommandId.ClaimMail:
             {
                 RequireWorld();
-                var claimRes = worlds.Mail.Claim(_boundAccountId, ClaimMailRequest.Parser.ParseFrom(payload));
+                var claimRes = worlds.Mail.Claim(_boundAccountId, ParseRequest(ClaimMailRequest.Parser, payload));
                 _lastMailboxSync = worlds.CurrentMailboxSyncStamp(_boundAccountId);
                 return [claimRes];
             }
             case CommandId.ClaimAllMail:
             {
                 RequireWorld();
-                var claimAllRes = worlds.Mail.ClaimAll(_boundAccountId, ClaimAllMailRequest.Parser.ParseFrom(payload));
+                var claimAllRes = worlds.Mail.ClaimAll(_boundAccountId, ParseRequest(ClaimAllMailRequest.Parser, payload));
                 _lastMailboxSync = worlds.CurrentMailboxSyncStamp(_boundAccountId);
                 return [claimAllRes];
             }
             case CommandId.PurchaseShopItem:
                 RequireWorld();
-                return [shop.Purchase(_boundAccountId, PurchaseShopItemRequest.Parser.ParseFrom(payload))];
+                return [shop.Purchase(_boundAccountId, ParseRequest(PurchaseShopItemRequest.Parser, payload))];
+            case CommandId.ClaimShopVipGift:
+                RequireWorld();
+                return [shop.ClaimVipGift(_boundAccountId, ParseRequest(ClaimShopVipGiftRequest.Parser, payload))];
             case CommandId.GetTianqiShopState:
                 RequireWorld();
-                return [worlds.PrivateShops.Get(_boundAccountId, GetTianqiShopStateRequest.Parser.ParseFrom(payload))];
+                return [worlds.PrivateShops.Get(_boundAccountId, ParseRequest(GetTianqiShopStateRequest.Parser, payload))];
             case CommandId.RefreshTianqiShop:
                 RequireWorld();
-                return [worlds.PrivateShops.Refresh(_boundAccountId, RefreshTianqiShopRequest.Parser.ParseFrom(payload))];
+                return [worlds.PrivateShops.Refresh(_boundAccountId, ParseRequest(RefreshTianqiShopRequest.Parser, payload))];
             case CommandId.PurchaseTianqiShopItem:
                 RequireWorld();
-                return [worlds.PrivateShops.Purchase(_boundAccountId, PurchaseTianqiShopItemRequest.Parser.ParseFrom(payload))];
+                return [worlds.PrivateShops.Purchase(_boundAccountId, ParseRequest(PurchaseTianqiShopItemRequest.Parser, payload))];
             case CommandId.GetShenYuState:
                 RequireWorld();
-                return [shop.Recruitment.U06.Get(_boundAccountId,GetShenYuStateRequest.Parser.ParseFrom(payload))];
+                return [shop.Recruitment.U06.Get(_boundAccountId,ParseRequest(GetShenYuStateRequest.Parser, payload))];
             case CommandId.PrayShenYu:
                 RequireWorld();
-                return [shop.Recruitment.U06.Pray(_boundAccountId,PrayShenYuRequest.Parser.ParseFrom(payload))];
+                return [shop.Recruitment.U06.Pray(_boundAccountId,ParseRequest(PrayShenYuRequest.Parser, payload))];
             case CommandId.RedeemShenYu:
                 RequireWorld();
-                return [shop.Recruitment.U06.Redeem(_boundAccountId,RedeemShenYuRequest.Parser.ParseFrom(payload))];
+                return [shop.Recruitment.U06.Redeem(_boundAccountId,ParseRequest(RedeemShenYuRequest.Parser, payload))];
             case CommandId.RecruitShop:
                 RequireWorld();
-                return [shop.Recruitment.Draw(_boundAccountId, RecruitShopRequest.Parser.ParseFrom(payload))];
+                return [shop.Recruitment.Draw(_boundAccountId, ParseRequest(RecruitShopRequest.Parser, payload))];
             case CommandId.GetOpeningFundState:
                 RequireWorld();
-                var fundState = ParseOpeningFund(GetOpeningFundStateRequest.Parser, payload);
+                var fundState = ParseRequest(GetOpeningFundStateRequest.Parser, payload);
                 OpeningFundService.ValidateWire(fundState, payload);
                 return [worlds.OpeningFund.GetState(_boundAccountId)];
             case CommandId.PurchaseOpeningFund:
                 RequireWorld();
-                var fundPurchase = ParseOpeningFund(PurchaseOpeningFundRequest.Parser, payload);
+                var fundPurchase = ParseRequest(PurchaseOpeningFundRequest.Parser, payload);
                 OpeningFundService.ValidateWire(fundPurchase, payload);
                 return [worlds.OpeningFund.Purchase(_boundAccountId, fundPurchase)];
             case CommandId.ClaimOpeningFundReturn:
                 RequireWorld();
-                var fundReturn = ParseOpeningFund(ClaimOpeningFundRequest.Parser, payload);
+                var fundReturn = ParseRequest(ClaimOpeningFundRequest.Parser, payload);
                 OpeningFundService.ValidateWire(fundReturn, payload, 246);
                 return [worlds.OpeningFund.ClaimLevel(_boundAccountId, fundReturn)];
             case CommandId.ClaimOpeningFundWelfare:
                 RequireWorld();
-                var fundWelfare = ParseOpeningFund(ClaimOpeningFundRequest.Parser, payload);
+                var fundWelfare = ParseRequest(ClaimOpeningFundRequest.Parser, payload);
                 OpeningFundService.ValidateWire(fundWelfare, payload, 247);
                 return [worlds.OpeningFund.ClaimWelfare(_boundAccountId, fundWelfare)];
+            case CommandId.RedeemCode:
+                RequireWorld();
+                return [worlds.VoucherRedemption.Redeem(_boundAccountId, worlds.ZoneId, ParseRequest(RedeemCodeRequest.Parser, payload), payload)];
             case CommandId.GetVoucherState:
                 RequireWorld();
-                var cardState = VoucherStateRequest.Parser.ParseFrom(payload);
+                var cardState = ParseRequest(VoucherStateRequest.Parser, payload);
                 MonthCardService.ValidateWire(cardState, payload);
                 return [worlds.MonthCards.GetState(_boundAccountId, cardState)];
+            case CommandId.PurchaseWithVouchers:
+                RequireWorld();
+                var voucherPurchase = ParseRequest(PurchaseWithVouchersRequest.Parser, payload);
+                return [voucherPurchase.ProductId == MonthCardService.ProductId
+                    ? worlds.MonthCards.Purchase(_boundAccountId, voucherPurchase, payload)
+                    : worlds.VoucherCommerce.Purchase(_boundAccountId, voucherPurchase, payload)];
             case CommandId.ClaimRechargeCard:
                 RequireWorld();
-                var cardClaim = ClaimRechargeCardRequest.Parser.ParseFrom(payload);
+                var cardClaim = ParseRequest(ClaimRechargeCardRequest.Parser, payload);
                 MonthCardService.ValidateWire(cardClaim, payload);
                 return [worlds.MonthCards.Claim(_boundAccountId, cardClaim)];
             case CommandId.UseDirectItem:
                 RequireWorld();
-                var directItem = UseDirectItemRequest.Parser.ParseFrom(payload);
+                var directItem = ParseRequest(UseDirectItemRequest.Parser, payload);
                 if (TemporaryVipCatalog.IsItem(directItem.ItemId))
                 {
                     if (!payload.AsSpan().SequenceEqual(directItem.ToByteArray())) throw new CommandRejectedException(ResultCode.BadPayload, "Temporary-VIP53 requires canonical protobuf bytes.");
@@ -1025,141 +1265,141 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                 return [shop.Inventory.Use(_boundAccountId, directItem)];
             case CommandId.OpenFixedItemBox:
                 RequireWorld();
-                return [shop.Inventory.OpenFixed(_boundAccountId, OpenFixedItemBoxRequest.Parser.ParseFrom(payload))];
+                return [shop.Inventory.OpenFixed(_boundAccountId, ParseRequest(OpenFixedItemBoxRequest.Parser, payload))];
             case CommandId.OpenChoiceItemBox:
                 RequireWorld();
-                return [shop.Inventory.OpenChoice(_boundAccountId, OpenChoiceItemBoxRequest.Parser.ParseFrom(payload))];
+                return [shop.Inventory.OpenChoice(_boundAccountId, ParseRequest(OpenChoiceItemBoxRequest.Parser, payload))];
             case CommandId.AdvanceRandomItemBox:
                 RequireWorld();
-                return [shop.Inventory.OpenRandom(_boundAccountId, AdvanceRandomItemBoxRequest.Parser.ParseFrom(payload))];
+                return [shop.Inventory.OpenRandom(_boundAccountId, ParseRequest(AdvanceRandomItemBoxRequest.Parser, payload))];
             case CommandId.PreviewBagItemCompose:
                 RequireWorld();
-                return [shop.Inventory.PreviewCompose(_boundAccountId, PreviewBagItemComposeRequest.Parser.ParseFrom(payload))];
+                return [shop.Inventory.PreviewCompose(_boundAccountId, ParseRequest(PreviewBagItemComposeRequest.Parser, payload))];
             case CommandId.ComposeBagItem:
                 RequireWorld();
-                return [shop.Inventory.Compose(_boundAccountId, ComposeBagItemRequest.Parser.ParseFrom(payload))];
+                return [shop.Inventory.Compose(_boundAccountId, ParseRequest(ComposeBagItemRequest.Parser, payload))];
             case CommandId.GetFragmentSaleRules:
                 RequireWorld();
-                _ = GetFragmentSaleRulesRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(GetFragmentSaleRulesRequest.Parser, payload);
                 return [shop.Inventory.GetFragmentSaleRules(_boundAccountId)];
             case CommandId.SellFragments:
                 RequireWorld();
-                return [shop.Inventory.SellFragments(_boundAccountId, SellFragmentsRequest.Parser.ParseFrom(payload))];
+                return [shop.Inventory.SellFragments(_boundAccountId, ParseRequest(SellFragmentsRequest.Parser, payload))];
             case CommandId.ComposeEquipment:
                 RequireWorld();
-                return [shop.Inventory.ComposeEquipment(_boundAccountId, ComposeEquipmentRequest.Parser.ParseFrom(payload))];
+                return [shop.Inventory.ComposeEquipment(_boundAccountId, ParseRequest(ComposeEquipmentRequest.Parser, payload))];
             case CommandId.UpdateFormation:
                 RequireWorld();
-                return [heroes.Formation.Update(_boundAccountId, UpdateFormationRequest.Parser.ParseFrom(payload))];
+                return [heroes.Formation.Update(_boundAccountId, ParseRequest(UpdateFormationRequest.Parser, payload))];
             case CommandId.ChangeEquipmentLoadout:
                 RequireWorld();
-                return [heroes.Equipment.ChangeLoadout(_boundAccountId, ChangeEquipmentLoadoutRequest.Parser.ParseFrom(payload))];
+                return [heroes.Equipment.ChangeLoadout(_boundAccountId, ParseRequest(ChangeEquipmentLoadoutRequest.Parser, payload))];
             case CommandId.SellEquipment:
                 RequireWorld();
-                return [heroes.Equipment.Sell(_boundAccountId, SellEquipmentRequest.Parser.ParseFrom(payload))];
+                return [heroes.Equipment.Sell(_boundAccountId, ParseRequest(SellEquipmentRequest.Parser, payload))];
             case CommandId.PreviewEquipmentRecovery:
                 RequireWorld();
-                return [heroes.Equipment.PreviewRecovery(_boundAccountId, PreviewEquipmentRecoveryRequest.Parser.ParseFrom(payload))];
+                return [heroes.Equipment.PreviewRecovery(_boundAccountId, ParseRequest(PreviewEquipmentRecoveryRequest.Parser, payload))];
             case CommandId.PreviewHeroRecovery:
                 RequireWorld();
-                return [heroes.Recovery.PreviewPublished(_boundAccountId,PreviewHeroRecoveryRequest.Parser.ParseFrom(payload))];
+                return [heroes.Recovery.PreviewPublished(_boundAccountId,ParseRequest(PreviewHeroRecoveryRequest.Parser, payload))];
             case CommandId.ConfirmHeroRecovery:
                 RequireWorld();
-                return [heroes.Recovery.ConfirmPublished(_boundAccountId,ConfirmHeroRecoveryRequest.Parser.ParseFrom(payload))];
+                return [heroes.Recovery.ConfirmPublished(_boundAccountId,ParseRequest(ConfirmHeroRecoveryRequest.Parser, payload))];
             case CommandId.ConfirmEquipmentRecovery:
                 RequireWorld();
-                return [heroes.Equipment.ConfirmRecovery(_boundAccountId, ConfirmEquipmentRecoveryRequest.Parser.ParseFrom(payload))];
+                return [heroes.Equipment.ConfirmRecovery(_boundAccountId, ParseRequest(ConfirmEquipmentRecoveryRequest.Parser, payload))];
             case CommandId.AdvanceEquipmentGrowth:
                 RequireWorld();
-                return [heroes.Equipment.Grow(_boundAccountId, AdvanceEquipmentGrowthRequest.Parser.ParseFrom(payload))];
+                return [heroes.Equipment.Grow(_boundAccountId, ParseRequest(AdvanceEquipmentGrowthRequest.Parser, payload))];
             case CommandId.RefineEquipmentBatch:
                 RequireWorld();
-                return [heroes.Equipment.RefineBatch(_boundAccountId, RefineEquipmentBatchRequest.Parser.ParseFrom(payload))];
+                return [heroes.Equipment.RefineBatch(_boundAccountId, ParseRequest(RefineEquipmentBatchRequest.Parser, payload))];
             case CommandId.ChangeSoulBoneLoadout:
                 RequireWorld();
-                return [heroes.SoulBones.ChangeLoadout(_boundAccountId, ChangeSoulBoneLoadoutRequest.Parser.ParseFrom(payload))];
+                return [heroes.SoulBones.ChangeLoadout(_boundAccountId, ParseRequest(ChangeSoulBoneLoadoutRequest.Parser, payload))];
             case CommandId.ComposeSoulBone:
                 RequireWorld();
-                return [heroes.SoulBones.Compose(_boundAccountId, ComposeSoulBoneRequest.Parser.ParseFrom(payload))];
+                return [heroes.SoulBones.Compose(_boundAccountId, ParseRequest(ComposeSoulBoneRequest.Parser, payload))];
             case CommandId.StrengthenSoulBone:
                 RequireWorld();
-                return [heroes.SoulBones.Strengthen(_boundAccountId, StrengthenSoulBoneRequest.Parser.ParseFrom(payload))];
+                return [heroes.SoulBones.Strengthen(_boundAccountId, ParseRequest(StrengthenSoulBoneRequest.Parser, payload))];
             case CommandId.AdvanceSoulBoneGrowth:
                 RequireWorld();
-                return [heroes.SoulBones.AdvanceGrowth(_boundAccountId, AdvanceSoulBoneGrowthRequest.Parser.ParseFrom(payload))];
+                return [heroes.SoulBones.AdvanceGrowth(_boundAccountId, ParseRequest(AdvanceSoulBoneGrowthRequest.Parser, payload))];
             case CommandId.TransformSoulBone:
                 RequireWorld();
-                return [heroes.SoulBones.Transform(_boundAccountId, TransformSoulBoneRequest.Parser.ParseFrom(payload))];
+                return [heroes.SoulBones.Transform(_boundAccountId, ParseRequest(TransformSoulBoneRequest.Parser, payload))];
             case CommandId.SellSoulBones:
                 RequireWorld();
-                return [heroes.SoulBones.Sell(_boundAccountId, SellSoulBonesRequest.Parser.ParseFrom(payload))];
+                return [heroes.SoulBones.Sell(_boundAccountId, ParseRequest(SellSoulBonesRequest.Parser, payload))];
             case CommandId.ListSoulBoneRobOpponents:
                 RequireWorld();
-                return [worlds.SoulBoneRob.ListOpponents(_boundAccountId, ListSoulBoneRobOpponentsRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulBoneRob.ListOpponents(_boundAccountId, ParseRequest(ListSoulBoneRobOpponentsRequest.Parser, payload))];
             case CommandId.RobSoulBone:
                 RequireWorld();
-                return [worlds.SoulBoneRob.Rob(_boundAccountId, RobSoulBoneRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulBoneRob.Rob(_boundAccountId, ParseRequest(RobSoulBoneRequest.Parser, payload))];
             case CommandId.SetSoulBoneImmunity:
                 RequireWorld();
-                return [worlds.SoulBoneRob.SetImmunity(_boundAccountId, SetSoulBoneImmunityRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulBoneRob.SetImmunity(_boundAccountId, ParseRequest(SetSoulBoneImmunityRequest.Parser, payload))];
             case CommandId.ClaimSoulBoneAchievement:
                 RequireWorld();
-                return [worlds.SoulBoneRob.ClaimAchievement(_boundAccountId, ClaimSoulBoneAchievementRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulBoneRob.ClaimAchievement(_boundAccountId, ParseRequest(ClaimSoulBoneAchievementRequest.Parser, payload))];
             case CommandId.PreviewSoulBoneRecovery:
                 RequireWorld();
-                return [heroes.SoulBones.PreviewRecovery(_boundAccountId, PreviewSoulBoneRecoveryRequest.Parser.ParseFrom(payload))];
+                return [heroes.SoulBones.PreviewRecovery(_boundAccountId, ParseRequest(PreviewSoulBoneRecoveryRequest.Parser, payload))];
             case CommandId.ConfirmSoulBoneRecovery:
                 RequireWorld();
-                return [heroes.SoulBones.ConfirmRecovery(_boundAccountId, ConfirmSoulBoneRecoveryRequest.Parser.ParseFrom(payload))];
+                return [heroes.SoulBones.ConfirmRecovery(_boundAccountId, ParseRequest(ConfirmSoulBoneRecoveryRequest.Parser, payload))];
             case CommandId.GetDungeonChapterView:
                 RequireWorld();
-                return [dungeon.GetChapterView(_boundAccountId, GetDungeonChapterViewRequest.Parser.ParseFrom(payload))];
+                return [dungeon.GetChapterView(_boundAccountId, ParseRequest(GetDungeonChapterViewRequest.Parser, payload))];
             case CommandId.MarkDungeonStoryViewed:
                 RequireWorld();
-                return [dungeon.MarkStoryViewed(_boundAccountId, MarkDungeonStoryViewedRequest.Parser.ParseFrom(payload))];
+                return [dungeon.MarkStoryViewed(_boundAccountId, ParseRequest(MarkDungeonStoryViewedRequest.Parser, payload))];
             case CommandId.StartDungeonBattle:
                 RequireWorld();
-                return [dungeon.StartBattle(_boundAccountId, StartDungeonBattleRequest.Parser.ParseFrom(payload))];
+                return [dungeon.StartBattle(_boundAccountId, ParseRequest(StartDungeonBattleRequest.Parser, payload))];
             case CommandId.ClaimDungeonBox:
                 RequireWorld();
-                return [dungeon.ClaimBox(_boundAccountId, ClaimDungeonBoxRequest.Parser.ParseFrom(payload))];
+                return [dungeon.ClaimBox(_boundAccountId, ParseRequest(ClaimDungeonBoxRequest.Parser, payload))];
             case CommandId.PurchaseDungeonAttempts:
                 RequireWorld();
-                return [dungeon.PurchaseAttempts(_boundAccountId, PurchaseDungeonAttemptsRequest.Parser.ParseFrom(payload))];
+                return [dungeon.PurchaseAttempts(_boundAccountId, ParseRequest(PurchaseDungeonAttemptsRequest.Parser, payload))];
             case CommandId.AdvanceDungeonSweep:
                 RequireWorld();
-                return [dungeon.AdvanceSweep(_boundAccountId, AdvanceDungeonSweepRequest.Parser.ParseFrom(payload))];
+                return [dungeon.AdvanceSweep(_boundAccountId, ParseRequest(AdvanceDungeonSweepRequest.Parser, payload))];
             case CommandId.GetDungeonPrivilegeSweepPlans:
                 RequireWorld();
-                _ = GetDungeonPrivilegeSweepPlansRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(GetDungeonPrivilegeSweepPlansRequest.Parser, payload);
                 return [dungeon.GetPrivilegeSweepPlans(_boundAccountId)];
             case CommandId.UpdateDungeonPrivilegeSweepPlan:
                 RequireWorld();
-                return [dungeon.UpdatePrivilegeSweepPlan(_boundAccountId, UpdateDungeonPrivilegeSweepPlanRequest.Parser.ParseFrom(payload))];
+                return [dungeon.UpdatePrivilegeSweepPlan(_boundAccountId, ParseRequest(UpdateDungeonPrivilegeSweepPlanRequest.Parser, payload))];
             case (CommandId)241:
                 RequireWorld();
-                _ = GetMidasStateRequest.Parser.ParseFrom(payload);
+                _ = ParseRequest(GetMidasStateRequest.Parser, payload);
                 return [worlds.Midas.GetState(_boundAccountId)];
             case (CommandId)242:
                 RequireWorld();
-                return [worlds.Midas.Draw(_boundAccountId, DrawMidasRequest.Parser.ParseFrom(payload))];
+                return [worlds.Midas.Draw(_boundAccountId, ParseRequest(DrawMidasRequest.Parser, payload))];
             case (CommandId)243:
                 RequireWorld();
-                return [worlds.Midas.Claim(_boundAccountId, ClaimMidasBoxRequest.Parser.ParseFrom(payload))];
+                return [worlds.Midas.Claim(_boundAccountId, ParseRequest(ClaimMidasBoxRequest.Parser, payload))];
             case (CommandId)256:
                 RequireWorld();
-                var centerView = ParseFeature(DLHH.Protocol.Community.V1.GetRedPacketsRequest.Parser, payload);
+                var centerView = ParseRequest(DLHH.Protocol.Community.V1.GetRedPacketsRequest.Parser, payload);
                 if (!payload.AsSpan().SequenceEqual(centerView.ToByteArray()))
                     throw new CommandRejectedException(ResultCode.BadPayload, "Claim-center256 requires canonical protobuf.");
                 return [worlds.ClaimCenter.Get(_boundAccountId, centerView)];
             case (CommandId)257:
                 RequireWorld();
-                var centerAction = ParseFeature(DLHH.Protocol.Community.V1.ExecuteRedPacketActionRequest.Parser, payload);
+                var centerAction = ParseRequest(DLHH.Protocol.Community.V1.ExecuteRedPacketActionRequest.Parser, payload);
                 ClaimCenterService.ValidateWire(centerAction, payload);
                 return [worlds.ClaimCenter.Execute(_boundAccountId, centerAction)];
             case (CommandId)258:
                 RequireWorld();
-                var featureView=ParseFeature(Dlhh.FeatureView.V1.GetFeatureViewRequest.Parser, payload);
+                var featureView=ParseRequest(Dlhh.FeatureView.V1.GetFeatureViewRequest.Parser, payload);
                 if (featureView.Feature == SixBoxDependencyService.Feature && featureView.View == "wonderland")
                 {
                     SixBoxDependencyService.ValidateWorkshopViewWire(featureView, payload);
@@ -1198,6 +1438,11 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                     return [worlds.ZeroPurchase.Get(_boundAccountId, featureView)];
                 }
                 if (featureView.Feature == FunAnswerService.Feature) return [worlds.FunAnswer.Get(_boundAccountId, featureView)];
+                if (featureView.Feature == CrossServerHegemonyCatalog.FeatureName)
+                {
+                    if (worlds.CrossHegemony is null) throw new CommandRejectedException(ResultCode.ActivityUnavailable, "跨服争霸尚未启用。");
+                    return [worlds.CrossHegemony.GetView(_selectedZoneId, _boundAccountId, featureView)];
+                }
                 if (featureView.Feature == ArenaService.PeakRoadFeature) return [worlds.Arena.GetPeakRoad(_boundAccountId, featureView)];
                 if(featureView.Feature==PartnerStarService.Feature)return [heroes.Stars.GetView(_boundAccountId,featureView)];
                 if(featureView.Feature==TitleAcquisitionService.Feature)return [worlds.TitleSources.GetView(_boundAccountId,featureView)];
@@ -1205,7 +1450,9 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                 return [featureView.Feature==SixBoxDependencyService.Feature?worlds.Dependencies.GetView(_boundAccountId,featureView):dungeon.Beasts.GetView(_boundAccountId,featureView)];
             case (CommandId)259:
                 RequireWorld();
-                var featureAction=ParseFeature(Dlhh.FeatureView.V1.ExecuteFeatureActionRequest.Parser, payload);
+                var featureAction=ParseRequest(Dlhh.FeatureView.V1.ExecuteFeatureActionRequest.Parser, payload);
+                if (featureAction.Feature == DungeonService.FoeFeature)
+                    return [dungeon.StartFoeBattle(_boundAccountId,featureAction,payload)];
                 if (featureAction.Feature == SixBoxDependencyService.Feature && featureAction.Action is "exchange-protection" or "occult-batch")
                 {
                     SixBoxDependencyService.ValidateWorkshopWire(featureAction, payload);
@@ -1246,6 +1493,11 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                     FunAnswerService.ValidateWire(featureAction, payload);
                     return [worlds.FunAnswer.Execute(_boundAccountId, featureAction)];
                 }
+                if (featureAction.Feature == CrossServerHegemonyCatalog.FeatureName)
+                {
+                    if (worlds.CrossHegemony is null) throw new CommandRejectedException(ResultCode.ActivityUnavailable, "跨服争霸尚未启用。");
+                    return [worlds.CrossHegemony.ExecuteAction(_selectedZoneId, _boundAccountId, featureAction)];
+                }
                 if (featureAction.Feature == ArenaService.PeakRoadFeature)
                 {
                     ArenaService.ValidatePeakRoadWire(featureAction, payload);
@@ -1259,55 +1511,55 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                 return [featureAction.Feature==SixBoxDependencyService.Feature?worlds.Dependencies.Execute(_boundAccountId,featureAction):dungeon.Beasts.Execute(_boundAccountId,featureAction)];
             case CommandId.BreakthroughHero:
                 RequireWorld();
-                return [heroes.Breakthrough(_boundAccountId, BreakthroughHeroRequest.Parser.ParseFrom(payload))];
+                return [heroes.Breakthrough(_boundAccountId, ParseRequest(BreakthroughHeroRequest.Parser, payload))];
             case (CommandId)97:
                 RequireWorld();
-                return [worlds.SoulWeapons.ChangeLoadout(_boundAccountId,ChangeSoulWeaponLoadoutRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.ChangeLoadout(_boundAccountId,ParseRequest(ChangeSoulWeaponLoadoutRequest.Parser, payload))];
             case (CommandId)98:
                 RequireWorld();
-                return [worlds.SoulWeapons.Compose(_boundAccountId,ComposeSoulWeaponRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.Compose(_boundAccountId,ParseRequest(ComposeSoulWeaponRequest.Parser, payload))];
             case (CommandId)99:
                 RequireWorld();
-                return [worlds.SoulWeapons.Strengthen(_boundAccountId,StrengthenSoulWeaponRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.Strengthen(_boundAccountId,ParseRequest(StrengthenSoulWeaponRequest.Parser, payload))];
             case (CommandId)100:
                 RequireWorld();
-                return [worlds.SoulWeapons.Advance(_boundAccountId,AdvanceSoulWeaponRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.Advance(_boundAccountId,ParseRequest(AdvanceSoulWeaponRequest.Parser, payload))];
             case (CommandId)101:
                 RequireWorld();
-                return [worlds.SoulWeapons.Star(_boundAccountId,StarSoulWeaponRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.Star(_boundAccountId,ParseRequest(StarSoulWeaponRequest.Parser, payload))];
             case (CommandId)102:
                 RequireWorld();
-                return [worlds.SoulWeapons.SetWashLock(_boundAccountId,ToggleSoulWeaponWashLockRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.SetWashLock(_boundAccountId,ParseRequest(ToggleSoulWeaponWashLockRequest.Parser, payload))];
             case (CommandId)103:
                 RequireWorld();
-                return [worlds.SoulWeapons.ProposeWash(_boundAccountId,ProposeSoulWeaponWashRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.ProposeWash(_boundAccountId,ParseRequest(ProposeSoulWeaponWashRequest.Parser, payload))];
             case (CommandId)104:
                 RequireWorld();
-                return [worlds.SoulWeapons.ReplaceWash(_boundAccountId,AcceptSoulWeaponWashRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.ReplaceWash(_boundAccountId,ParseRequest(AcceptSoulWeaponWashRequest.Parser, payload))];
             case (CommandId)105:
                 RequireWorld();
-                return [worlds.SoulWeapons.CastSoul(_boundAccountId,CastSoulWeaponRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.CastSoul(_boundAccountId,ParseRequest(CastSoulWeaponRequest.Parser, payload))];
             case (CommandId)106:
                 RequireWorld();
-                return [worlds.SoulWeapons.Forge(_boundAccountId,ForgeSoulWeaponRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.Forge(_boundAccountId,ParseRequest(ForgeSoulWeaponRequest.Parser, payload))];
             case (CommandId)108:
                 RequireWorld();
-                return [worlds.SoulWeapons.Purchase(_boundAccountId,PurchaseSoulWeaponShopRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.Purchase(_boundAccountId,ParseRequest(PurchaseSoulWeaponShopRequest.Parser, payload))];
             case (CommandId)186:
                 RequireWorld();
-                return [worlds.SoulWeapons.Rankings(_boundAccountId,ListSoulWeaponRankingsRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.Rankings(_boundAccountId,ParseRequest(ListSoulWeaponRankingsRequest.Parser, payload))];
             case (CommandId)187:
                 RequireWorld();
-                return [worlds.SoulWeapons.PreviewLifecycle(_boundAccountId,PreviewSoulWeaponLifecycleRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.PreviewLifecycle(_boundAccountId,ParseRequest(PreviewSoulWeaponLifecycleRequest.Parser, payload))];
             case (CommandId)188:
                 RequireWorld();
-                return [worlds.SoulWeapons.ConfirmLifecycle(_boundAccountId,ConfirmSoulWeaponLifecycleRequest.Parser.ParseFrom(payload))];
+                return [worlds.SoulWeapons.ConfirmLifecycle(_boundAccountId,ParseRequest(ConfirmSoulWeaponLifecycleRequest.Parser, payload))];
             case (CommandId)107:
                 RequireWorld();
-                return [worlds.Sales.SellResidue(_boundAccountId,DLHH.Protocol.SoulWeapon.V1.SellSoulWeaponResidueRequest.Parser.ParseFrom(payload))];
+                return [worlds.Sales.SellResidue(_boundAccountId,ParseRequest(DLHH.Protocol.SoulWeapon.V1.SellSoulWeaponResidueRequest.Parser, payload))];
             case CommandId.ExecutePartnerDevelopment:
                 RequireWorld();
-                var development = ExecutePartnerDevelopmentRequest.Parser.ParseFrom(payload);
+                var development = ParseRequest(ExecutePartnerDevelopmentRequest.Parser, payload);
                 return [development.Action switch
                 {
                     PartnerDevelopmentAction.SoulStarUpgrade or PartnerDevelopmentAction.SoulStarUpgradeLevel or
@@ -1320,55 +1572,83 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
                 }];
             case CommandId.GetGrowthState:
                 RequireWorld();
-                var growthRead=GetGrowthStateRequest.Parser.ParseFrom(payload);
+                var growthRead=ParseRequest(GetGrowthStateRequest.Parser, payload);
                 if(growthRead.HeroInstanceId==0&&!worlds.SoulCore.IsActivated(_boundAccountId))return [heroes.DomainAura.Read(_boundAccountId,growthRead)];
                 return [growthRead.HeroInstanceId==0?worlds.SoulCore.Read(_boundAccountId,growthRead):heroes.HeartMethods.Read(_boundAccountId,growthRead)];
             case CommandId.ExecuteGrowthAction:
                 RequireWorld();
-                var growthAction=ExecuteGrowthActionRequest.Parser.ParseFrom(payload);
+                var growthAction=ParseRequest(ExecuteGrowthActionRequest.Parser, payload);
                 if((uint)growthAction.Action is >=10 and <=17)return [heroes.HeartMethods.Execute(_boundAccountId,growthAction)];
-                if(growthAction.Action==GrowthAction.SoulCoreBuyShopOffer){var quote=ReadCoreGeneration(growthAction,1);return [worlds.SoulCore.Execute(_boundAccountId,ExecuteGrowthActionRequest.Parser.ParseFrom(quote.Original),quote.Generation)];}
+                if(growthAction.Action==GrowthAction.SoulCoreBuyShopOffer){var quote=ReadCoreGeneration(payload,1);return [worlds.SoulCore.Execute(_boundAccountId,ParseRequest(ExecuteGrowthActionRequest.Parser,quote.Original),quote.Generation)];}
                 return [worlds.SoulCore.Execute(_boundAccountId,growthAction)];
             case CommandId.ListSoulCoreRankings:
-                RequireWorld();return [worlds.SoulCore.Rankings(_boundAccountId,ListSoulCoreRankingsRequest.Parser.ParseFrom(payload))];
+                RequireWorld();return [worlds.SoulCore.Rankings(_boundAccountId,ParseRequest(ListSoulCoreRankingsRequest.Parser, payload))];
             case CommandId.StartSoulCoreChallenge:
-                RequireWorld();var challenge=ReadCoreGeneration(StartSoulCoreChallengeRequest.Parser.ParseFrom(payload),2);
-                return [worlds.SoulCore.Challenge(_boundAccountId,StartSoulCoreChallengeRequest.Parser.ParseFrom(challenge.Original),challenge.Generation)];
+                RequireWorld();var challenge=ReadCoreGeneration(payload,2);
+                return [worlds.SoulCore.Challenge(_boundAccountId,ParseRequest(StartSoulCoreChallengeRequest.Parser,challenge.Original),challenge.Generation)];
             case CommandId.AdvanceHeroDestiny:
                 RequireWorld();
-                return [heroes.Destiny.Advance(_boundAccountId, AdvanceHeroDestinyRequest.Parser.ParseFrom(payload))];
+                return [heroes.Destiny.Advance(_boundAccountId, ParseRequest(AdvanceHeroDestinyRequest.Parser, payload))];
             case CommandId.EquipHeroAwakeningSlot:
                 RequireWorld();
-                return [heroes.Awakening.Equip(_boundAccountId, EquipHeroAwakeningSlotRequest.Parser.ParseFrom(payload))];
+                return [heroes.Awakening.Equip(_boundAccountId, ParseRequest(EquipHeroAwakeningSlotRequest.Parser, payload))];
             case CommandId.ComposeHeroAwakeningItem:
                 RequireWorld();
-                return [heroes.Awakening.Compose(_boundAccountId, ComposeHeroAwakeningItemRequest.Parser.ParseFrom(payload))];
+                return [heroes.Awakening.Compose(_boundAccountId, ParseRequest(ComposeHeroAwakeningItemRequest.Parser, payload))];
             case CommandId.DecomposeHeroAwakeningItem:
                 RequireWorld();
-                return [heroes.Awakening.Decompose(_boundAccountId, DecomposeHeroAwakeningItemRequest.Parser.ParseFrom(payload))];
+                return [heroes.Awakening.Decompose(_boundAccountId, ParseRequest(DecomposeHeroAwakeningItemRequest.Parser, payload))];
             case CommandId.SetHeroAwakeningItemMark:
                 RequireWorld();
-                return [heroes.Awakening.SetMark(_boundAccountId, SetHeroAwakeningItemMarkRequest.Parser.ParseFrom(payload))];
+                return [heroes.Awakening.SetMark(_boundAccountId, ParseRequest(SetHeroAwakeningItemMarkRequest.Parser, payload))];
             case CommandId.AdvanceHeroAwakening:
                 RequireWorld();
-                return [heroes.Awakening.Advance(_boundAccountId, AdvanceHeroAwakeningRequest.Parser.ParseFrom(payload))];
+                return [heroes.Awakening.Advance(_boundAccountId, ParseRequest(AdvanceHeroAwakeningRequest.Parser, payload))];
+            case CommandId.PreviewHeroMirror:
+                RequireWorld();
+                return [heroes.Mirror.Preview(_boundAccountId, ParseRequest(PreviewHeroMirrorRequest.Parser, payload))];
+            case CommandId.ConfirmHeroMirror:
+                RequireWorld();
+                return [heroes.Mirror.Confirm(_boundAccountId, ParseRequest(ConfirmHeroMirrorRequest.Parser, payload))];
+            // B08: player-reachable commands the client already sends; read views return the real save state, empty where the source has no data.
+            case CommandId.ChangePassword:
+                RequireAuthenticated();
+                return [accounts.ChangePassword(_accountId, ParseRequest(ChangePasswordRequest.Parser, payload))];
+            case CommandId.GetHandbookState:
+                RequireWorld();
+                _ = ParseRequest(GetHandbookStateRequest.Parser, payload);
+                return [worlds.ReadHandbook(_boundAccountId)];
+            case CommandId.ClaimHandbookReward:
+                RequireWorld();
+                return [worlds.ClaimHandbookReward(_boundAccountId, ParseRequest(ClaimHandbookRewardRequest.Parser, payload))];
+            case CommandId.SwapSausages:
+                RequireWorld();
+                return [worlds.SwapSausages(_boundAccountId, ParseRequest(DLHH.Protocol.ItemUse.V1.SwapSausagesRequest.Parser, payload))];
+            case CommandId.ExecuteHallAction:
+                RequireWorld();
+                return [worlds.ExecuteHallAction(_boundAccountId, ParseRequest(DLHH.Protocol.Community.V1.ExecuteHallActionRequest.Parser, payload))];
+            case CommandId.GetHallOfFame:
+                RequireWorld();
+                _ = ParseRequest(GetHallOfFameRequest.Parser, payload);
+                return [worlds.ReadHallOfFame(_boundAccountId)];
+            case CommandId.ListDungeonStarRankings:
+                RequireWorld();
+                return [dungeon.ReadStarRankings(_boundAccountId, ParseRequest(ListDungeonStarRankingsRequest.Parser, payload).DungeonType)];
+            case CommandId.GetDungeonFoeInvasions:
+                RequireWorld();
+                _ = ParseRequest(GetDungeonFoeInvasionsRequest.Parser, payload);
+                return [dungeon.ReadFoeInvasions(_boundAccountId)];
             default:
                 throw new CommandRejectedException(ResultCode.UnsupportedCommand, $"Command {command} is not implemented by the local server.");
         }
     }
 
-    private static T ParseFeature<T>(MessageParser<T> parser, byte[] payload) where T : class, IMessage<T>
+    // Only client bytes cross this boundary; durable protobuf failures must still surface.
+    private static T ParseRequest<T>(MessageParser<T> parser, byte[] payload) where T : class, IMessage<T>
     {
         try { return parser.ParseFrom(payload); }
         catch (InvalidProtocolBufferException error)
-        { throw new CommandRejectedException(ResultCode.BadPayload, "Feature request has malformed protobuf: " + error.Message); }
-    }
-
-    private static T ParseOpeningFund<T>(MessageParser<T> parser, byte[] payload) where T : class, IMessage<T>
-    {
-        try { return parser.ParseFrom(payload); }
-        catch (InvalidProtocolBufferException error)
-        { throw new CommandRejectedException(ResultCode.BadPayload, "Opening-fund request has malformed protobuf: " + error.Message); }
+        { throw new CommandRejectedException(ResultCode.BadPayload, "Request has malformed protobuf: " + error.Message); }
     }
 
     private GuildMutationResponse GuildMutation(ushort command, IMessage request)
@@ -1391,15 +1671,26 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
         return response;
     }
 
-    private (byte[] Original,ulong Generation) ReadCoreGeneration(IMessage request,uint kind)
+    private (byte[] Original,ulong Generation) ReadCoreGeneration(byte[] payload,uint kind)
     {
-        try{return GrowthDomainProtocol.ReadGeneration(request,kind,_boundAccountId);}
-        catch(InvalidDataException error){throw new CommandRejectedException(ResultCode.BadPayload,error.Message);}
+        try{return GrowthDomainProtocol.ReadGeneration(payload,kind,_boundAccountId);}
+        catch(Exception error) when(error is InvalidDataException or InvalidProtocolBufferException)
+        {throw new CommandRejectedException(ResultCode.BadPayload,error.Message);}
     }
     private void RequireUnauthenticated()
     {
         if (_accountId != 0)
             throw new CommandRejectedException(ResultCode.AlreadyAuthenticated, "This connection already has an authenticated account.");
+    }
+
+    private void RequireDragonTreasureRank()
+    {
+        RequireWorld();
+        // Gate F15 before reading its additive wire fields; older clients have no 197 window ID.
+        if (worlds.TryResolveZoneRegistry() is not { } registry ||
+            !registry.RequireZone(worlds.ZoneId).Store.ReadUnsettledProjection(DragonTreasureService.IsRankActivated))
+            throw new CommandRejectedException(ResultCode.UnsupportedCommand,
+                "Dragon-treasure multiplayer ranking and rank rewards (F15) are not activated.");
     }
 
     private void RequireWorld()
@@ -1417,7 +1708,7 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
 
     private void RequireBound(bool selectedZone)
     {
-        if (_boundAccountId == 0)
+        if (_boundBaseAccountId == 0 || _boundAccountId == 0)
             throw new CommandRejectedException(ResultCode.AuthenticationRequired, "This connection requires an authenticated account ticket binding.");
         if (selectedZone && !_zoneSelected)
             throw new CommandRejectedException(ResultCode.ZoneNotSelected, "Select the local zone before this command.");
@@ -1427,20 +1718,30 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
     {
         ClearGroupDupSession();
         ClearGuildOnlineSession();
+        ClearCrossOnlineSession();
+        worlds = primaryWorlds;
+        shop = primaryShop;
+        dungeon = primaryDungeon;
+        heroes = primaryHeroes;
+        _boundBaseAccountId = 0;
         _boundAccountId = 0;
+        _selectedZoneId = 0;
         _zoneSelected = false;
         _coreSent = false;
         _optionalSent = false;
         _pendingWorldCapture = null;
         _lastArena = null;
+        _lastIdleArenaVersion = null;
         _chatCursor = null;
         _userBarrageCursor = null;
+        _userBarrageRole = null;
         _systemBarrageCursor = null;
         _adminNoticeCursor = null;
         _lastGuild = null;
-        _lastGodKing = null;
+        _lastGodKing = null; _lastGodKingPoll = null;
         _lastGroupDupInvites = null;
-        _lastTemporaryVipProfile = null; _timedDressCapable = false; _lastTimedDressSequence = null; _lastLuckyDrawHome = null; _lastMailboxSync = null;
+        _lastLuckyDrawPoll = null;
+        _lastTemporaryVipProfile = null; _timedDressCapable = false; _lastTimedDressSequence = null; _lastTimedDressPollVersion = null; _lastLuckyDrawHome = null; _lastMailboxSync = null; _lastMailboxPoll = null;
     }
 
     private void ClearGroupDupSession()
@@ -1459,6 +1760,14 @@ public sealed class GatewaySession(TimeProvider clock, ILogger<GatewaySession> l
         worlds.Guilds.LeaveSession(_guildOnlineAccountId, _guildOnlineToken);
         _guildOnlineAccountId = 0;
         _guildOnlineToken = 0;
+    }
+
+    private void ClearCrossOnlineSession()
+    {
+        if (_crossSessionToken == 0) return;
+        primaryWorlds.TryResolveZoneRegistry()?.Sessions.Leave(_crossSessionToken);
+        _crossSessionToken = 0;
+        _lastCrossSettlementEventId = 0;
     }
 
     private static async Task WriteResponseAsync(Stream stream, FrameHeader header, ResultCode result, byte[] body,

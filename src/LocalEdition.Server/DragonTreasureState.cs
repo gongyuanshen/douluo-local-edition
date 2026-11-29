@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using DLHH.Protocol.DragonTreasure.V1;
 using DLHH.Protocol.Resource.V1;
 
@@ -23,6 +24,18 @@ public sealed class DragonTreasureWindowState
     public required DragonTreasureSavedSlot[] Slots { get; set; }
     public required long OpenedAtMs { get; set; }
     public required long LastUpdatedAtMs { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? PointsReachedAtMs { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NormalRankClaimed { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HighRankClaimed { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? RankClaimAtMs { get; set; }
 }
 
 public sealed record DragonTreasureArchivedWindow(
@@ -37,7 +50,11 @@ public sealed record DragonTreasureArchivedWindow(
     DragonTreasureSavedSlot[] FinalSlots,
     long OpenedAtMs,
     long LastUpdatedAtMs,
-    long ArchivedAtMs);
+    long ArchivedAtMs,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PointsReachedAtMs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NormalRankClaimed = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HighRankClaimed = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? RankClaimAtMs = null);
 
 public sealed class DragonTreasureAccountState
 {
@@ -64,6 +81,34 @@ public sealed class DragonTreasureReceipt
     public required byte[] BeforeAccount { get; set; }
     public required byte[] AfterAccount { get; set; }
     public required DragonTreasureRngSample[] Samples { get; set; }
+    public required int BeforeReceiptCount { get; set; }
+    public required string BeforeReceiptSha256 { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RankRuleVersion { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReturnedNormalRankClaimable { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReturnedHighRankClaimable { get; set; }
+}
+
+public sealed class DragonTreasureRankClaimReceipt
+{
+    public required string Version { get; set; }
+    public required string SourceSha256 { get; set; }
+    public required ulong AccountId { get; set; }
+    public required uint ZoneId { get; set; }
+    public required long CommittedAtMs { get; set; }
+    public required string WindowId { get; set; }
+    public required string FrozenWindowSha256 { get; set; }
+    public required uint NormalRank { get; set; }
+    public required uint HighRank { get; set; }
+    public required byte[] Request { get; set; }
+    public required byte[] Response { get; set; }
+    public required byte[] BeforeAccount { get; set; }
+    public required byte[] AfterAccount { get; set; }
     public required int BeforeReceiptCount { get; set; }
     public required string BeforeReceiptSha256 { get; set; }
 }

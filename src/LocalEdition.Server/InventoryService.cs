@@ -130,7 +130,7 @@ public sealed partial class InventoryService
                 };
                 LuckyDrawService.ValidateBoxUseOperation(boxOperation, key, 53, _randomBoxes);
                 data.Operations.Add(key, boxOperation);
-                FormationReceiptPolicy.AddCurrent(data, key, boxOperation);
+                _store.RegisterFinalReceipt(data, key, boxOperation);
                 return boxMutation;
             }
             if (request.ItemId is not (40002 or 40003 or 40013))

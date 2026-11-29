@@ -105,7 +105,9 @@ public sealed partial class DragonLegendService
         var week = BusinessWeek(now);
         var ranks = data.DragonLegendTitleActivation is { } activation && battle.Sequence > activation.BeforeDragonSequence
             ? TitleRanks(data, before, now) : null;
-        if (battle.First.Concat(battle.Second).Any(role => role.Fighter.Title != FreezeTitle(ranks, week, role.Fighter.AccountId)))
+        if (battle.First.Concat(battle.Second).Any(role => role.Bot is null
+                ? role.Fighter.Title != FreezeTitle(ranks, week, role.Fighter.AccountId)
+                : role.Fighter.Title is not null))
             throw new InvalidDataException($"DragonLegend match {battle.Id} title eligibility differs from the signed pre-match honor and rank.");
     }
 }

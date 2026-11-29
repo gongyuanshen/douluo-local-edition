@@ -59,15 +59,18 @@ public sealed partial class GuildDungeonChapterRewardService
         if(!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(state.ActivationSignature),Convert.FromHexString(ActivationSignature(data,state))))
             throw new InvalidDataException("Chapter activation differs from its independent authority signature.");
         var replay=NewState(state.ActivatedAtMs,state.ActivationBeforeSha256);replay.ActivationSignature=state.ActivationSignature;
+        GuildWarIncome.History? warPrefixes=null;
+        GuildService.ResearchHistory? research=null;
         foreach(var (key,record) in records.OrderBy(pair=>pair.Value.GuildDungeonChapterRewardReceipt?.Sequence))
         {
             ValidateCommitted(data,key,record);var r=record.GuildDungeonChapterRewardReceipt!;
             if(r.Sequence!=replay.NextSequence || r.AtMs<replay.ObservedAtMs || r.BeforeStateSha256!=Hash(replay) || replay.Claims.ContainsKey(ClaimKey(r.AccountId,r.Chapter)))
                 throw new InvalidDataException("Chapter permanent account claim,clock or before-state chain differs.");
-            var spent=data.Operations.Values.Select(operation=>operation.GuildResearchReceipt).OfType<GuildResearchReceipt>()
-                .Where(receipt=>receipt.Expected.GuildId==r.Expected.GuildId && receipt.Sequence<r.ResearchNextSequence)
-                .Aggregate(0uL,(sum,receipt)=>checked(sum+receipt.FundsBefore-receipt.FundsAfter));
-            var progress=GuildService.ResearchProgressAt(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,GuildWarIncome.Before(data,r.AccountId,r.Command,r.Request));
+            research??=new(data);
+            var spent=research.Debits[r.Expected.GuildId].Where(receipt=>receipt.Sequence<r.ResearchNextSequence)
+                .Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.FundsBefore-receipt.FundsAfter));
+            var warBound=(warPrefixes??=new(data)).Before(r.AccountId,r.Command,r.Request);
+            var progress=GuildService.ResearchProgress(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,warBound,research);
             var publication=GuildResearchPublication.Read(GuildFeatureActionResponse.Parser.ParseFrom(r.Response).Grant)!;
             if(r.GuildLevel!=progress.Rule.Level || r.GuildLevel<2 || !CompletedChapters(data,r.Expected.GuildId,r.DungeonNextSequence,r.EconomyNextSequence,r.ResearchNextSequence).Contains(r.Chapter) ||
                 publication.Entry.Guild.Level!=r.GuildLevel || publication.Entry.Guild.Experience!=progress.Experience || publication.Entry.Guild.MaximumExperience!=progress.Rule.MaximumExperience)
@@ -77,9 +80,11 @@ public sealed partial class GuildDungeonChapterRewardService
         }
         if(Hash(replay)!=Hash(state))throw new InvalidDataException("Chapter permanent flags cannot be rebuilt from all exact protected claims.");
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        ValidateState(data);if(data.GuildDungeonChapterRewards is null)return;FormationReceiptPolicy.RequireCurrent(data);
+        ValidateState(data);if(data.GuildDungeonChapterRewards is null)return;FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         foreach(var record in data.Operations.Values.Where(IsReceipt))
         {
             var r=record.GuildDungeonChapterRewardReceipt!;var input=r.BeforeGrant;var world=EnterWorldResponse.Parser.ParseFrom(input.World);

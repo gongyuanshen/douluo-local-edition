@@ -51,7 +51,7 @@ public sealed class AccountService(LocalStore store, TimeProvider clock)
             return new RegisterResponse
             {
                 AccountId = account.AccountId,
-                Ticket = IssueTicket(data, account.AccountId),
+                Ticket = IssueTicket(data.TicketSigningKey, account.AccountId),
                 ResumeCredential = ByteString.CopyFrom(account.ResumeCredential)
             };
         });
@@ -60,38 +60,53 @@ public sealed class AccountService(LocalStore store, TimeProvider clock)
     public LoginResponse Login(LoginRequest request)
     {
         ValidateCredentials(request.Username, request.Password, registration: false);
-        var data = store.Read();
-        var account = data.Accounts.SingleOrDefault(candidate => string.Equals(candidate.Username, request.Username, StringComparison.Ordinal));
-        if (account is null)
-            throw new CommandRejectedException(ResultCode.InvalidCredentials, "Login credentials do not identify an account.");
-        var passwordHash = HashPassword(request.Password, account.PasswordSalt);
-        var matches = CryptographicOperations.FixedTimeEquals(passwordHash, account.PasswordHash);
-        CryptographicOperations.ZeroMemory(passwordHash);
-        if (!matches)
-            throw new CommandRejectedException(ResultCode.InvalidCredentials, "Login credentials do not identify an account.");
-        return new LoginResponse
+        var identity = store.ReadUnsettledProjection(data =>
         {
-            AccountId = account.AccountId,
-            Ticket = IssueTicket(data, account.AccountId),
-            ResumeCredential = ByteString.CopyFrom(account.ResumeCredential)
-        };
+            var account = data.Accounts.SingleOrDefault(candidate => string.Equals(candidate.Username, request.Username, StringComparison.Ordinal));
+            if (account is null)
+                throw new CommandRejectedException(ResultCode.InvalidCredentials, "Login credentials do not identify an account.");
+            // Copy only the auth inputs; password derivation must not hold the save lock.
+            return (account.AccountId, Salt: account.PasswordSalt.ToArray(), Hash: account.PasswordHash.ToArray(),
+                Resume: ByteString.CopyFrom(account.ResumeCredential), Key: data.TicketSigningKey.ToArray());
+        });
+        try
+        {
+            var passwordHash = HashPassword(request.Password, identity.Salt);
+            var matches = CryptographicOperations.FixedTimeEquals(passwordHash, identity.Hash);
+            CryptographicOperations.ZeroMemory(passwordHash);
+            if (!matches)
+                throw new CommandRejectedException(ResultCode.InvalidCredentials, "Login credentials do not identify an account.");
+            return new LoginResponse
+            {
+                AccountId = identity.AccountId,
+                Ticket = IssueTicket(identity.Key, identity.AccountId),
+                ResumeCredential = identity.Resume
+            };
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(identity.Hash);
+            CryptographicOperations.ZeroMemory(identity.Key);
+        }
     }
 
     public ResumeAccountResponse Resume(ResumeAccountRequest request)
     {
         if (request.Credential.Length != 32)
             throw new CommandRejectedException(ResultCode.BadPayload, "Resume credential must contain exactly 32 bytes.");
-        var data = store.Read();
-        var account = data.Accounts.SingleOrDefault(candidate =>
-            CryptographicOperations.FixedTimeEquals(candidate.ResumeCredential, request.Credential.Span));
-        if (account is null)
-            throw new CommandRejectedException(ResultCode.InvalidCredentials, "Resume credential does not identify an account.");
-        return new ResumeAccountResponse
+        return store.ReadUnsettledProjection(data =>
         {
-            AccountId = account.AccountId,
-            Ticket = IssueTicket(data, account.AccountId),
-            ResumeCredential = ByteString.CopyFrom(account.ResumeCredential)
-        };
+            var account = data.Accounts.SingleOrDefault(candidate =>
+                CryptographicOperations.FixedTimeEquals(candidate.ResumeCredential, request.Credential.Span));
+            if (account is null)
+                throw new CommandRejectedException(ResultCode.InvalidCredentials, "Resume credential does not identify an account.");
+            return new ResumeAccountResponse
+            {
+                AccountId = account.AccountId,
+                Ticket = IssueTicket(data.TicketSigningKey, account.AccountId),
+                ResumeCredential = ByteString.CopyFrom(account.ResumeCredential)
+            };
+        });
     }
 
     public BindAccountTicketResponse Bind(AuthTicket ticket)
@@ -99,17 +114,19 @@ public sealed class AccountService(LocalStore store, TimeProvider clock)
         if (ticket is null || ticket.Version != 1 || ticket.KeyId != 1 || ticket.AccountId == 0 ||
             ticket.Nonce.Length != 16 || ticket.Signature.Length != 32 || ticket.ExpiresAtUnix <= ticket.IssuedAtUnix)
             throw new CommandRejectedException(ResultCode.BadPayload, "Account ticket is missing required fields or uses an unsupported format.");
-        var data = store.Read();
-        if (!CryptographicOperations.FixedTimeEquals(SignTicket(data, ticket), ticket.Signature.Span))
-            throw new CommandRejectedException(ResultCode.InvalidCredentials, "Account ticket signature is invalid.");
-        var now = clock.GetUtcNow().ToUnixTimeSeconds();
-        if (ticket.IssuedAtUnix > now)
-            throw new CommandRejectedException(ResultCode.InvalidCredentials, "Account ticket is not yet valid.");
-        if (ticket.ExpiresAtUnix <= now)
-            throw new CommandRejectedException(ResultCode.SessionExpired, "Account ticket has expired.");
-        if (!data.Accounts.Any(account => account.AccountId == ticket.AccountId))
-            throw new CommandRejectedException(ResultCode.InvalidCredentials, "Account ticket refers to an account absent from the save.");
-        return new BindAccountTicketResponse { AccountId = ticket.AccountId, ExpiresAtUnix = ticket.ExpiresAtUnix };
+        return store.ReadUnsettledProjection(data =>
+        {
+            if (!CryptographicOperations.FixedTimeEquals(SignTicket(data.TicketSigningKey, ticket), ticket.Signature.Span))
+                throw new CommandRejectedException(ResultCode.InvalidCredentials, "Account ticket signature is invalid.");
+            var now = clock.GetUtcNow().ToUnixTimeSeconds();
+            if (ticket.IssuedAtUnix > now)
+                throw new CommandRejectedException(ResultCode.InvalidCredentials, "Account ticket is not yet valid.");
+            if (ticket.ExpiresAtUnix <= now)
+                throw new CommandRejectedException(ResultCode.SessionExpired, "Account ticket has expired.");
+            if (!data.Accounts.Any(account => account.AccountId == ticket.AccountId))
+                throw new CommandRejectedException(ResultCode.InvalidCredentials, "Account ticket refers to an account absent from the save.");
+            return new BindAccountTicketResponse { AccountId = ticket.AccountId, ExpiresAtUnix = ticket.ExpiresAtUnix };
+        });
     }
 
     // The gateway supplies the identity already authenticated on this connection.
@@ -117,10 +134,43 @@ public sealed class AccountService(LocalStore store, TimeProvider clock)
     {
         if (accountId == 0)
             throw new CommandRejectedException(ResultCode.AuthenticationRequired, "Ticket refresh requires an authenticated account.");
-        var data = store.Read();
-        if (!data.Accounts.Any(account => account.AccountId == accountId))
-            throw new CommandRejectedException(ResultCode.InvalidCredentials, "Ticket refresh account is absent from the save.");
-        return new RefreshAccountTicketResponse { Ticket = IssueTicket(data, accountId) };
+        return store.ReadUnsettledProjection(data =>
+        {
+            if (!data.Accounts.Any(account => account.AccountId == accountId))
+                throw new CommandRejectedException(ResultCode.InvalidCredentials, "Ticket refresh account is absent from the save.");
+            return new RefreshAccountTicketResponse { Ticket = IssueTicket(data.TicketSigningKey, accountId) };
+        });
+    }
+
+    // Verify outside the save lock like Login; commit only if the hash is unchanged since the check.
+    public ChangePasswordResponse ChangePassword(ulong accountId, ChangePasswordRequest request)
+    {
+        if (request.NewPassword.Length == 0)
+            throw new CommandRejectedException(ResultCode.InvalidPassword, "Password must not be empty.");
+        try { StrictUtf8.GetCharCount(request.NewPassword.Span); }
+        catch (DecoderFallbackException) { throw new CommandRejectedException(ResultCode.InvalidPassword, "Password is not valid UTF-8."); }
+        var identity = store.ReadUnsettledProjection(data =>
+        {
+            var account = data.Accounts.SingleOrDefault(candidate => candidate.AccountId == accountId)
+                ?? throw new CommandRejectedException(ResultCode.InvalidCredentials, "Account does not exist.");
+            return (Salt: account.PasswordSalt.ToArray(), Hash: account.PasswordHash.ToArray());
+        });
+        var current = HashPassword(request.CurrentPassword, identity.Salt);
+        var matches = CryptographicOperations.FixedTimeEquals(current, identity.Hash);
+        CryptographicOperations.ZeroMemory(current);
+        if (!matches)
+            throw new CommandRejectedException(ResultCode.InvalidCredentials, "Current password is incorrect.");
+        var salt = RandomNumberGenerator.GetBytes(16);
+        var next = HashPassword(request.NewPassword, salt);
+        return store.Commit(data =>
+        {
+            var account = data.Accounts.Single(candidate => candidate.AccountId == accountId);
+            if (!CryptographicOperations.FixedTimeEquals(account.PasswordHash, identity.Hash))
+                throw new CommandRejectedException(ResultCode.RequestConflict, "Password changed concurrently.");
+            account.PasswordSalt = salt;
+            account.PasswordHash = next;
+            return new ChangePasswordResponse();
+        });
     }
 
     private static void ValidateCredentials(string username, ByteString password, bool registration)
@@ -148,7 +198,7 @@ public sealed class AccountService(LocalStore store, TimeProvider clock)
             Password = ByteString.CopyFrom(passwordHash)
         }.ToByteArray());
 
-    private AuthTicket IssueTicket(SaveData data, ulong accountId)
+    private AuthTicket IssueTicket(ReadOnlySpan<byte> signingKey, ulong accountId)
     {
         var now = clock.GetUtcNow().ToUnixTimeSeconds();
         var ticket = new AuthTicket
@@ -160,14 +210,14 @@ public sealed class AccountService(LocalStore store, TimeProvider clock)
             ExpiresAtUnix = checked(now + 3600),
             Nonce = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(16))
         };
-        ticket.Signature = ByteString.CopyFrom(SignTicket(data, ticket));
+        ticket.Signature = ByteString.CopyFrom(SignTicket(signingKey, ticket));
         return ticket;
     }
 
-    private static byte[] SignTicket(SaveData data, AuthTicket ticket)
+    private static byte[] SignTicket(ReadOnlySpan<byte> signingKey, AuthTicket ticket)
     {
         var unsigned = ticket.Clone();
         unsigned.Signature = ByteString.Empty;
-        return HMACSHA256.HashData(data.TicketSigningKey, unsigned.ToByteArray());
+        return HMACSHA256.HashData(signingKey, unsigned.ToByteArray());
     }
 }

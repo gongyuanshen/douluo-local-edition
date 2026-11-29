@@ -177,7 +177,7 @@ public sealed class PartnerStarService(LocalStore store,TimeProvider clock,HeroD
             if(record.PartnerInvestment is{} proof)
             {
                 var before=All(EnterWorldResponse.Parser.ParseFrom(proof.WorldBefore));var after=All(EnterWorldResponse.Parser.ParseFrom(proof.WorldAfter));
-                foreach(var hero in before)Check(hero);
+                foreach(var hero in before)Check(hero);if(proof.Kind==HeroMirrorService.Kind&&state.TryGetValue(proof.HeroInstanceId,out var mirrored))state[proof.HeroInstanceId]=(HeroMirrorService.Target(proof),mirrored.Star);
                 if(proof.Kind==Kind){ValidateOperation(entry.OperationKey,record);var target=after.Single(x=>x.HeroInstanceId==proof.HeroInstanceId);state[target.HeroInstanceId]=(target.HeroDefinitionId,target.StarLevel);}
                 foreach(var hero in after)Check(hero);
                 foreach(var removed in before.Where(x=>after.All(y=>y.HeroInstanceId!=x.HeroInstanceId)))state.Remove(removed.HeroInstanceId);

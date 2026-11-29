@@ -1,13 +1,12 @@
 namespace LocalEdition.Server;
 
-public sealed class SourceMineSettlementWorker(WorldService worlds) : BackgroundService
+public sealed class SourceMineSettlementWorker(WorldService worlds, ILogger<SourceMineSettlementWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        worlds.SourceMine.SettleNow();
+        ZoneSettlement.TickWorlds(logger, nameof(SourceMineSettlementWorker), worlds, zone => zone.SourceMine.SettleNow());
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
         while (await timer.WaitForNextTickAsync(stoppingToken))
-            worlds.SourceMine.SettleNow();
+            ZoneSettlement.TickWorlds(logger, nameof(SourceMineSettlementWorker), worlds, zone => zone.SourceMine.SettleNow());
     }
 }
-

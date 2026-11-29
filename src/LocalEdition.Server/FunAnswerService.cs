@@ -82,7 +82,7 @@ public sealed partial class FunAnswerService(LocalStore store, TimeProvider cloc
                 Response = reply.ToByteArray(), FunAnswerReceipt = fact, ResourceRuleVersion = BanxiaResourceCatalog.Version,
                 ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256 };
             data.Operations.Add(key, committed);
-            FormationReceiptPolicy.AddCurrent(data, key, committed);
+            store.RegisterFinalReceipt(data, key, committed);
             return reply;
         });
     }

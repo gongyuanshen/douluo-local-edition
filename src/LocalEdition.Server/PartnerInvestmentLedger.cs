@@ -39,7 +39,7 @@ public static class PartnerInvestmentLedger
         var before=EnterWorldResponse.Parser.ParseFrom(capture.World);var after=EnterWorldResponse.Parser.ParseFrom(account.World);
         var beforePartners=GetPartnerDevelopmentStateResponse.Parser.ParseFrom(capture.Partners);
         var afterPartners=GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState);
-        var costs=exactCosts??Debits(before,after,capture.HeroInstanceId,beforePartners,kind is not ("Upgrade" or "Sell"));
+        var costs=exactCosts??Debits(before,after,capture.HeroInstanceId,beforePartners,kind is not ("Upgrade" or "Sell" or HeroMirrorService.Kind));
         operation.PartnerInvestment=new(Version,capture.AccountId,capture.HeroInstanceId,kind,sourceRule,capture.World,account.World!,
             capture.Partners,account.PartnerState!,costs,claims??[],consumed??[],Unknown(data,capture.AccountId,capture.HeroInstanceId,capture.HistoryBefore,capture.ExistingCultivationBefore),
             capture.HistoryBefore,All(after).Any(x=>x.HeroInstanceId==capture.HeroInstanceId)?History(account,after,afterPartners,capture.HeroInstanceId):null,capture.ExistingCultivationBefore);
@@ -51,24 +51,41 @@ public static class PartnerInvestmentLedger
         GetPartnerDevelopmentStateResponse partners,IEnumerable<ulong> heroIds)
     {
         FormationReceiptPolicy.RequireCurrent(data);
-        return PrepareHistory(CurrentHistory(data),account,world,partners,heroIds);
+        return PrepareHistory(new HistoryPrefix(CurrentHistory(data)),account,world,partners,heroIds);
     }
 
     internal static KeyValuePair<string,OperationRecord>[] CurrentHistory(SaveData data)=>
         data.FormationReceiptAudit!.CurrentReceipts.Select(x=>new KeyValuePair<string,OperationRecord>(x.OperationKey,data.Operations[x.OperationKey])).ToArray();
 
-    // The caller supplies an exact prefix of the already verified independent registry when replaying a frozen transaction.
-    internal static PartnerRefundPlan PrepareHistory(KeyValuePair<string,OperationRecord>[] history,AccountRecord account,
+    // Only one exact prefix of the authenticated append order can feed these indexes.
+    internal sealed class HistoryPrefix(KeyValuePair<string,OperationRecord>[] rows)
+    {
+        internal KeyValuePair<string,OperationRecord>[] Rows { get; }=rows;
+        private ILookup<(string Key,int Index),ulong>? claimed;
+        private ILookup<(ulong Account,ulong Hero),(KeyValuePair<string,OperationRecord> Row,int Index)>? investments;
+        internal ulong Claimed(string key,int index)
+        {
+            claimed??=Rows.SelectMany(row=>Claims(row.Value)).ToLookup(claim=>(Key:claim.OriginalOperationKey,Index:claim.CostIndex),claim=>claim.Quantity);
+            return claimed[(key,index)].Aggregate(0uL,(sum,quantity)=>checked(sum+quantity));
+        }
+        internal IEnumerable<KeyValuePair<string,OperationRecord>> InvestmentsFor(ulong accountId,ulong[] ids)
+        {
+            var lookup=investments??=Rows.Select((row,index)=>(Row:row,Index:index)).Where(entry=>entry.Row.Value.PartnerInvestment is not null)
+                .ToLookup(entry=>(Account:entry.Row.Value.PartnerInvestment!.AccountId,Hero:entry.Row.Value.PartnerInvestment!.HeroInstanceId));
+            return ids.Distinct().SelectMany(id=>lookup[(accountId,id)]).OrderBy(entry=>entry.Index).Select(entry=>entry.Row);
+        }
+    }
+    internal static PartnerRefundPlan PrepareHistory(HistoryPrefix history,AccountRecord account,
         EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,IEnumerable<ulong> heroIds)
     {
         var ids=heroIds.ToArray();var claims=new List<PartnerInvestmentClaim>();var refunds=new List<PartnerPaidCost>();
-        foreach(var (key,record) in history.Where(x=>x.Value.PartnerInvestment is { } p && p.AccountId==account.AccountId && ids.Contains(p.HeroInstanceId)))
+        foreach(var (key,record) in history.InvestmentsFor(account.AccountId,ids))
         {
             var proof=record.PartnerInvestment!;
             for(var index=0;index<proof.Costs.Length;index++)
             {
                 var cost=proof.Costs[index];if(!cost.Refundable)continue;
-                var used=ClaimedHistory(history,key,index);var remaining=checked(cost.Quantity-used);if(remaining==0)continue;
+                var used=history.Claimed(key,index);var remaining=checked(cost.Quantity-used);if(remaining==0)continue;
                 claims.Add(new(key,index,remaining,"Refunded"));refunds.Add(cost with{Quantity=remaining});
             }
         }
@@ -76,7 +93,7 @@ public static class PartnerInvestmentLedger
         {
             var hero=All(world).Single(x=>x.HeroInstanceId==id);var partner=partners.States.Single(x=>x.HeroInstanceId==id);
             return new PartnerConsumedSnapshot(id,hero.ToByteArray(),partner.ToByteArray(),
-                account.TrainingInvestments?.GetValueOrDefault(id),account.PromotionInvestments?.GetValueOrDefault(id),UnknownHistory(history,account.AccountId,id,History(account,world,partners,id),Domains(account,world,partners,id)),account.HeartMethods);
+                account.TrainingInvestments?.GetValueOrDefault(id),account.PromotionInvestments?.GetValueOrDefault(id),UnknownHistory(history.Rows,account.AccountId,id,History(account,world,partners,id),Domains(account,world,partners,id)),account.HeartMethods);
         }).ToArray();
         var restored=refunds.Where(x=>x.RewardType==1).Select(x=>HeroSummary.Parser.ParseFrom(x.Hero)).ToArray();
         if(restored.Select(x=>x.HeroInstanceId).Distinct().Count()!=restored.Length || restored.Any(x=>All(world).Any(y=>y.HeroInstanceId==x.HeroInstanceId)))
@@ -130,11 +147,23 @@ public static class PartnerInvestmentLedger
     {
         if(data.Operations.Values.Any(x=>x.ReceiptFormat==FormationReceiptPolicy.PartnerRefundFormat&&x.PartnerInvestment is null))
             throw new InvalidDataException("A new refund-capable partner operation has no real independently anchored investment proof.");
-        foreach(var (key,record) in data.Operations.Where(x=>x.Value.PartnerInvestment is not null))ValidateProof(data,key,record);
+        var recoveryTokens=new Dictionary<(ulong Owner,string TokenSha),string>();
+        foreach(var (key,record) in data.Operations)
+        {
+            if(record.PartnerInvestment is not null)ValidateProof(data,key,record);
+            if(record.PartnerRecovery is { } recovery&&!recoveryTokens.TryAdd((recovery.AccountId,recovery.TokenSha256),key))
+                throw new InvalidDataException("Partner recovery preview was committed more than once for its actual owner.");
+        }
+        ILookup<(string Key,int Index),ulong>? claimsByCost=null;
         foreach(var (key,record) in data.Operations.Where(x=>x.Value.PartnerInvestment is not null))
             for(var index=0;index<record.PartnerInvestment!.Costs.Length;index++)
-                if(Claimed(data,key,index)>record.PartnerInvestment.Costs[index].Quantity)throw new InvalidDataException("Partner investment component was returned or closed more than once.");
+            {
+                claimsByCost??=data.Operations.Values.SelectMany(Claims).ToLookup(claim=>(Key:claim.OriginalOperationKey,Index:claim.CostIndex),claim=>claim.Quantity);
+                var claimed=claimsByCost[(key,index)].Aggregate(0uL,(sum,quantity)=>checked(sum+quantity));
+                if(claimed>record.PartnerInvestment.Costs[index].Quantity)throw new InvalidDataException("Partner investment component was returned or closed more than once.");
+            }
         ValidateCurrentOwnership(data);
+        ActivityReceiptReadIndex.RecordPartnerRecovery(data,recoveryTokens);
     }
 
     private static void ValidateCurrentOwnership(SaveData data)
@@ -188,7 +217,7 @@ public static class PartnerInvestmentLedger
         if(!All(before).Any(x=>x.HeroInstanceId==proof.HeroInstanceId))throw new InvalidDataException("Partner proof target was not actually owned before its transaction.");
         var expectedSource=proof.Kind switch
         {
-            PartnerStarService.Kind=>PartnerStarService.Version,
+            PartnerStarService.Kind=>PartnerStarService.Version,HeroMirrorService.Kind=>HeroMirrorService.Version,
             "FengshenResetConfirm"=>PartnerDevelopmentService.FengshenResetFormat,
             "Destiny" or "Breakthrough" or "FengshenUpgrade" or "SoulStarUpgrade" or "SoulStarUpgradeLevel" or "SoulGridUpgrade" or "SoulGridWash" or "AwakeningEquip" or "AwakeningAdvance" or "Upgrade" or "Sell"=>DevelopmentSource,
             "TrainingPropose" or "TrainingConfirm"=>TrainingCatalog.SourceSha256,
@@ -197,14 +226,14 @@ public static class PartnerInvestmentLedger
             "SoulSpiritUpgrade" or "SoulSpiritReset"=>"banxia-soul-spirit-gold-v1",
             _=>throw new InvalidDataException("Partner proof declares an unsupported cultivation kind.")
         };
-        var expectedCommand=proof.Kind switch {PartnerStarService.Kind=>"259","Destiny"=>"35","Breakthrough"=>"73","AwakeningEquip"=>"111","AwakeningAdvance"=>"115","HeartMethodOpen"=>"223",_ when proof.Kind.StartsWith("HeartMethod",StringComparison.Ordinal)=>"224",_=>"228"};
+        var expectedCommand=proof.Kind switch {PartnerStarService.Kind=>"259",HeroMirrorService.Kind=>"190","Destiny"=>"35","Breakthrough"=>"73","AwakeningEquip"=>"111","AwakeningAdvance"=>"115","HeartMethodOpen"=>"223",_ when proof.Kind.StartsWith("HeartMethod",StringComparison.Ordinal)=>"224",_=>"228"};
         if(proof.SourceRule!=expectedSource||parts[1]!=expectedCommand)throw new InvalidDataException("Partner proof source rule or command differs from its actual domain.");
         if(before.Profile.Baseline.Role.PlayerId!=proof.AccountId||after.Profile.Baseline.Role.PlayerId!=proof.AccountId)
             throw new InvalidDataException("Partner proof world belongs to a different account.");
         ValidateActor(record,proof,expectedCommand);
         if(proof.Kind is not ("Upgrade" or "Sell"))
         {
-            var actual=Debits(before,after,proof.HeroInstanceId,partners,proof.Kind is not ("SoulSpiritReset" or "FengshenResetConfirm"));
+            var actual=Debits(before,after,proof.HeroInstanceId,partners,proof.Kind is not ("SoulSpiritReset" or "FengshenResetConfirm" or HeroMirrorService.Kind));
             if(!JsonSerializer.SerializeToUtf8Bytes(actual).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(proof.Costs)))
                 throw new InvalidDataException("Partner proof costs differ from the actual original debit and consumed-instance snapshots.");
             if(proof.Kind is ("SoulSpiritReset" or "FengshenResetConfirm") && (proof.Costs.Length!=1||proof.Costs[0]!=new PartnerPaidCost(95,0,1000,false)))
@@ -234,7 +263,7 @@ public static class PartnerInvestmentLedger
                 proof.Kind is not ("Upgrade" or "Sell") && paid.HeroInstanceId!=proof.HeroInstanceId)
                 throw new InvalidDataException("Partner refund claim was moved to a different consumed or reset instance.");
         }
-        if(proof.Kind is "Upgrade" or "Sell")ValidateDisposal(data,record,proof,before,after,partners);
+        if(proof.Kind is "Upgrade" or "Sell")ValidateDisposal(data,record,proof,before,after,partners);if(proof.Kind==HeroMirrorService.Kind)HeroMirrorService.ValidateProof(proof);
     }
 
     private static void ValidateActor(OperationRecord record,PartnerInvestmentProof proof,string command)
@@ -266,7 +295,7 @@ public static class PartnerInvestmentLedger
                 if(response.Action.ToString()!=proof.Kind)throw new InvalidDataException("Soul proof kind differs from its genuine response action.");
             }
         }
-        else if(command=="111")actor=DLHH.Protocol.Awakening.V1.EquipHeroAwakeningSlotResponse.Parser.ParseFrom(record.Response).Mutation.Hero.HeroInstanceId;
+        else if(command=="190")actor=DLHH.Protocol.HeroMirror.V1.ConfirmHeroMirrorResponse.Parser.ParseFrom(record.Response).Hero.HeroInstanceId;else if(command=="111")actor=DLHH.Protocol.Awakening.V1.EquipHeroAwakeningSlotResponse.Parser.ParseFrom(record.Response).Mutation.Hero.HeroInstanceId;
         else actor=DLHH.Protocol.Awakening.V1.AdvanceHeroAwakeningResponse.Parser.ParseFrom(record.Response).Mutation.Hero.HeroInstanceId;
         if(actor!=proof.HeroInstanceId)throw new InvalidDataException("Partner investment was moved from the actual source actor to another instance.");
     }
@@ -329,10 +358,10 @@ public static class PartnerInvestmentLedger
         return result.ToArray();
     }
     public static ulong ClaimedAmount(SaveData data,string key,int index)=>Claimed(data,key,index);
-    internal static ulong ClaimedHistory(KeyValuePair<string,OperationRecord>[] history,string key,int index)=>history
-        .SelectMany(x=>x.Value.PartnerInvestment?.Claims??x.Value.PartnerRecovery?.Plan.Claims??[]).Where(x=>x.OriginalOperationKey==key&&x.CostIndex==index).Aggregate(0uL,(sum,x)=>checked(sum+x.Quantity));
     private static ulong Claimed(SaveData data,string key,int index)=>data.Operations.Values
-        .SelectMany(x=>x.PartnerInvestment?.Claims??x.PartnerRecovery?.Plan.Claims??[]).Where(x=>x.OriginalOperationKey==key&&x.CostIndex==index).Aggregate(0uL,(sum,x)=>checked(sum+x.Quantity));
+        .SelectMany(Claims).Where(x=>x.OriginalOperationKey==key&&x.CostIndex==index).Aggregate(0uL,(sum,x)=>checked(sum+x.Quantity));
+    private static PartnerInvestmentClaim[] Claims(OperationRecord operation)=>
+        operation.PartnerInvestment?.Claims??operation.PartnerRecovery?.Plan.Claims??[];
     private static string[] Unknown(SaveData data,ulong accountId,ulong id,string currentHistory,string[] currentDomains)
         =>UnknownHistory(CurrentHistory(data),accountId,id,currentHistory,currentDomains);
     private static string[] UnknownHistory(KeyValuePair<string,OperationRecord>[] entries,ulong accountId,ulong id,string currentHistory,string[] currentDomains)

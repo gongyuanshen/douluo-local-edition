@@ -54,9 +54,15 @@ internal sealed class DailyDungeonService(LocalStore store, TimeProvider clock, 
         var key = Key(accountId, request.OpId);
         var requestBytes = request.ToByteArray();
         var requestHash = FormationReceiptPolicy.Hash(requestBytes);
+        SaveData? published = null;
         return store.ResolveOrCommit(data =>
         {
-            if (!data.Operations.TryGetValue(key, out var prior)) return null;
+            if (!data.Operations.TryGetValue(key, out var prior))
+            {
+                // ResolveOrCommit keeps this verified root and the fresh draft under the same store gate.
+                published = data;
+                return null;
+            }
             if (!IsReceipt(prior) || prior.RequestSha256 != requestHash)
                 throw Reject(ResultCode.RequestConflict, "Dungeon operation ID already belongs to another request.");
             var account = RequireActive(data, accountId);
@@ -82,7 +88,8 @@ internal sealed class DailyDungeonService(LocalStore store, TimeProvider clock, 
             var beforeWorld = world.ToByteArray();
             var beforePartners = account.PartnerState!.ToArray();
             var roleInputs = SoulCoreBattleRoleInputs.Capture(data, account);
-            var (reply, randomDraws, actorSha, won) = Play(data, account, world, stage, chapter, now, BattleId(accountId, request.OpId), null, null);
+            var (reply, randomDraws, actorSha, won) = Play(data, account, world, stage, chapter, now, BattleId(accountId, request.OpId), null, null,
+                published ?? throw new InvalidOperationException("A fresh daily battle has no owning published root."));
             account.World = world.ToByteArray();
             var receipt = new DailyDungeonReceipt(accountId, stage.Id, chapter.AttemptBusinessDay, now.ToUnixTimeMilliseconds(), requestBytes,
                 beforeWorld, beforePartners, roleInputs, account.HeartMethods, account.SoulCore, account.Titles, account.DressState, randomDraws, actorSha,
@@ -93,19 +100,22 @@ internal sealed class DailyDungeonService(LocalStore store, TimeProvider clock, 
                 Response = reply.ToByteArray(), DailyDungeonReceipt = receipt
             };
             data.Operations.Add(key, record);
-            FormationReceiptPolicy.AddCurrent(data, key, record);
+            store.RegisterFinalReceipt(data, key, record);
             return reply;
         });
     }
 
     private (BattleResult Reply, DungeonBattleRandomDraw[] Draws, string Actors, bool Won) Play(SaveData data, AccountRecord account,
         EnterWorldResponse world, DailyDungeonStage stage, ChapterStageProgress chapter, DateTimeOffset now, ulong battleId,
-        DungeonBattleRandomDraw[]? replay, SoulCoreBattleRoleInputs.HistorySelection? history)
+        DungeonBattleRandomDraw[]? replay, SoulCoreBattleRoleInputs.HistorySelection? history, SaveData? published = null)
     {
         var stamina = world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 5);
         if (stamina.Balance < stage.Stamina)
             throw Reject(ResultCode.DungeonStaminaNotEnough, $"日常副本需要 {stage.Stamina} 体力。");
-        var players = battle.PrepareCurrentBattlePlayers(data, account, world, now, history);
+        var players = published is null
+            ? battle.PrepareCurrentBattlePlayers(data, account, world, now, history)
+            : battle.PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world, now,
+                ActivityReceiptReadIndex.PublishedEquipmentKeys(published, account.AccountId));
         stamina.Balance -= stage.Stamina;
         var cursor = 0;
         int Draw(int upper)
@@ -251,11 +261,13 @@ internal sealed class DailyDungeonService(LocalStore store, TimeProvider clock, 
             throw new InvalidDataException("Daily Type3 receipt carries unrelated operation metadata.");
     }
 
-    internal void ValidateSourceReceipts(SaveData data)
+    internal void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         DailyDungeonMigration.Validate(data);
         if (data.DailyDungeon is not { } activation) return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         _ = Catalog;
         var history = new Dictionary<ulong, List<DailyDungeonReceipt>>();
         var audit = data.FormationReceiptAudit!;

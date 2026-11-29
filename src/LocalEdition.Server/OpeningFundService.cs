@@ -81,10 +81,10 @@ public sealed class OpeningFundService(LocalStore store, TimeProvider clock, str
                 CommittedAtMs = now.ToUnixTimeMilliseconds(), ResourceRuleVersion = BanxiaResourceCatalog.Version,
                 ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256, Response = result.ToByteArray(), OpeningFundTransaction = fact };
             ValidateOperation(record, key, command);
-            RefreshHome(data, world, now, buyers + (command == 245 ? 1UL : 0));
+            RefreshHome(data, world, activation, buyers + (command == 245 ? 1UL : 0));
             account.World = world.ToByteArray();
             data.Operations.Add(key, record);
-            FormationReceiptPolicy.AddCurrent(data, key, record);
+            store.RegisterFinalReceipt(data, key, record);
             return result;
         });
     }
@@ -176,12 +176,12 @@ public sealed class OpeningFundService(LocalStore store, TimeProvider clock, str
     public static void RefreshHome(SaveData data, EnterWorldResponse world, DateTimeOffset now)
     {
         if (data.FormationReceiptAudit?.OpeningFund is null) return;
-        RefreshHome(data, world, now, BuyerCount(data));
+        var buyers = BuyerCount(data);
+        RefreshHome(data, world, Require(data, now), buyers);
     }
 
-    private static void RefreshHome(SaveData data, EnterWorldResponse world, DateTimeOffset now, ulong buyers)
+    private static void RefreshHome(SaveData data, EnterWorldResponse world, OpeningFundActivation activation, ulong buyers)
     {
-        var activation = Require(data, now);
         var account = WorldService.RequireAccount(data, world.Profile.Baseline.Role.PlayerId);
         var home = world.Home.Baseline;
         var entry = home.Activities.SingleOrDefault(row => row.DefinitionId == 10000008);
@@ -261,9 +261,11 @@ public sealed class OpeningFundService(LocalStore store, TimeProvider clock, str
         catch (CommandRejectedException error) { throw new InvalidDataException($"Opening-fund receipt {key} has an ineligible input.", error); }
     }
 
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.Validate(data);
+        FormationReceiptPolicy.Validate(data, startupAudit);
         ValidateState(data);
         foreach (var entry in data.FormationReceiptAudit?.CurrentReceipts ?? [])
         {
@@ -290,7 +292,11 @@ public sealed class OpeningFundService(LocalStore store, TimeProvider clock, str
                 throw new InvalidDataException("Opening-fund rights require a real role.");
         }
         var operations = data.Operations.Where(row => IsReceipt(row.Value)).ToDictionary(row => row.Key, row => row.Value);
-        if (operations.Count == 0 && data.Accounts.All(row => row.OpeningFund is null)) return;
+        if (operations.Count == 0 && data.Accounts.All(row => row.OpeningFund is null))
+        {
+            ActivityReceiptReadIndex.RecordOpeningFund(data, 0, 0);
+            return;
+        }
         var activation = OpeningFundMigration.RequireCurrent(data);
         var audit = data.FormationReceiptAudit!;
         var states = new Dictionary<ulong, OpeningFundAccountState?>();
@@ -323,10 +329,12 @@ public sealed class OpeningFundService(LocalStore store, TimeProvider clock, str
         if (seen.Count != operations.Count || states.Keys.Any(id => !data.Accounts.Any(row => row.AccountId == id)) ||
             data.Accounts.Any(row => !Same(row.OpeningFund, states.GetValueOrDefault(row.AccountId))))
             throw new InvalidDataException("Opening-fund rights differ from their complete signed history.");
+        ActivityReceiptReadIndex.RecordOpeningFund(data, (ulong)buyers.Count, lastAt);
     }
 
     private static ulong BuyerCount(SaveData data)
     {
+        if (ActivityReceiptReadIndex.OpeningFund(data) is { } index) return index.Buyers;
         var buyers = new HashSet<ulong>();
         foreach (var entry in data.FormationReceiptAudit!.CurrentReceipts)
             if (entry.Command == 245 && IsReceipt(data.Operations[entry.OperationKey]) && !buyers.Add(entry.AccountId))
@@ -357,8 +365,14 @@ public sealed class OpeningFundService(LocalStore store, TimeProvider clock, str
     private static string Key(ulong owner, uint command, ByteString id) => FormattableString.Invariant($"{owner}/{command}/{Convert.ToHexString(id.Span)}");
     private static OpeningFundActivation Require(SaveData data, DateTimeOffset now)
     {
-        var activation = OpeningFundMigration.RequireCurrent(data);
         var at = now.ToUnixTimeMilliseconds();
+        if (ActivityReceiptReadIndex.OpeningFund(data) is { } index && data.FormationReceiptAudit?.OpeningFund is { } verified)
+        {
+            if (at < verified.AtMs || at < index.LastAt)
+                throw new InvalidDataException("Opening-fund clock predates explicit activation or protected history.");
+            return verified;
+        }
+        var activation = OpeningFundMigration.RequireCurrent(data);
         if (at < activation.AtMs || data.Operations.Values.Any(row => IsReceipt(row) && row.CommittedAtMs > at))
             throw new InvalidDataException("Opening-fund clock predates explicit activation or protected history.");
         return activation;

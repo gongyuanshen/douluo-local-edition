@@ -122,9 +122,17 @@ public sealed partial class BeastService
     {
         if (data.Beasts is null) return; // Explicit unactivated legacy save; no new feature state is invented.
         var state = data.Beasts; var day = Day(now);
-        if (state.Days.Keys.Any(value => string.CompareOrdinal(value, day) > 0))
-            throw new InvalidDataException("Beast ranking clock moved behind a committed participation day.");
-        foreach (var previous in state.Days.Values.Where(value => !value.Settled && string.CompareOrdinal(value.BusinessDay, day) < 0).OrderBy(value => value.BusinessDay))
+        List<BeastRankingDay>? due = null;
+        // Check every committed date before awarding any mail, even if a due row comes first.
+        foreach (var (key, previous) in state.Days)
+        {
+            if (string.CompareOrdinal(key, day) > 0)
+                throw new InvalidDataException("Beast ranking clock moved behind a committed participation day.");
+            if (!previous.Settled && string.CompareOrdinal(previous.BusinessDay, day) < 0)
+                (due ??= []).Add(previous);
+        }
+        if (due is null) return;
+        foreach (var previous in due.OrderBy(value => value.BusinessDay))
         {
             foreach (var merit in new[] { true, false })
                 foreach (var (participant, rank) in Ranked(previous, merit).Select((value, index) => (value, Rank: (uint)index + 1)))

@@ -105,6 +105,7 @@ public sealed class HeroGrowth
         foreach (var item in soulBones) SoulBones.Apply(item);
         foreach (var item in world.DivineWings.SelectMany(block => block.BaselineChunk.DivineWings)) DivineWingSourceCatalog.Shared.Apply(item);
         foreach (var item in world.SoulWeapons.SelectMany(block => block.BaselineChunk.SoulWeapons)) SoulWeaponSourceCatalog.Shared.Apply(item);
+        IReadOnlyDictionary<string, decimal>? soulCoreAttributes = null;
         foreach (var hero in heroes.Values)
         {
             var equipped = equipment.Where(item => item.OwnerHeroInstanceId == hero.HeroInstanceId).ToArray();
@@ -123,7 +124,7 @@ public sealed class HeroGrowth
                 .Concat(NightMarketBuffEffects.Attributes(nightMarketBuffs, hero, primaryIds))
                 .Concat(DomainAura.GetAttributes(world, hero, promotion.DomainAuraBonus))
                 .Concat(heartMethods?.SoulCore is { } core && !PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId)
-                    ? _soulCores.Value.CombatAttributes(core) : [])
+                    ? soulCoreAttributes ??= _soulCores.Value.CombatAttributes(core) : [])
                 .Where(attribute => attribute.Key is not ("initialrage" or "addanger"))
                 .GroupBy(attribute => attribute.Key).ToDictionary(group => group.Key, group => group.Sum(attribute => attribute.Value));
             if (primaryIds.Contains(hero.HeroInstanceId))

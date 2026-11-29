@@ -18,9 +18,9 @@ public sealed partial class SoulBoneRobService
         if (targetPlayerId != 0)
             return RobPlayer(accountId, request, targetPlayerId, fragment);
         var maximum = Maximum(request);
-        return _store.Commit(data =>
+        return _store.CommitWithBattleEquipmentOwners((data, equipmentKeys) =>
         {
-            var (account, world, _, partners, _) = Read(data, accountId);
+            var (account, world, _, partners, _) = Read(data, accountId, equipmentKeys);
             var key = Key(accountId, 48, request.ActionId);
             if (Replay(data, key, request, request.ActionId, 48, out var receipt))
             {

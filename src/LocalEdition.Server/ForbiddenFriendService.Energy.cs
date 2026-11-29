@@ -190,6 +190,9 @@ public sealed partial class ForbiddenFriendService
         var other = state.Blocks.Any(row => row.AccountId == peer && row.TargetId == account);
         return self ? other ? SocialRelationKind.BlockedBoth : SocialRelationKind.BlockedBySelf : other ? SocialRelationKind.BlockedByPeer : Relation(graph, account, peer);
     }
+    internal static SocialRelationKind CurrentMailRelation(SaveData data, ulong account, ulong peer) =>
+        EnergyRelation(data.Forbidden?.Friends ?? throw new InvalidDataException("Social mail requires the canonical friendship graph."),
+            data.FriendEnergy ?? throw new InvalidDataException("Social mail requires the canonical blacklist."), account, peer);
     private static (bool Sent, bool Claimable) GiftFlags(FriendEnergyState state, ulong account, ulong peer, uint day) =>
         (state.Gifts.Any(row => row.SenderId == account && row.RecipientId == peer && row.BusinessDay == day),
          state.Gifts.Any(row => row.SenderId == peer && row.RecipientId == account && row.BusinessDay == day && row.ClaimedAtMs is null && row.CancelledAtMs is null));

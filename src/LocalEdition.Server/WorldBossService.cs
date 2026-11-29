@@ -46,7 +46,7 @@ public sealed partial class WorldBossService
         var payload = Parse(request);
         var key = $"{accountId}/259/{Convert.ToHexString(request.OperationId.Span)}";
         var hash = FormationReceiptPolicy.Hash(request.ToByteArray());
-        return store.Commit(data =>
+        return store.CommitWithBattleEquipmentKeys(accountId,(data,equipmentKeys) =>
         {
             var state = RequireState(data);
             var now = clock.GetUtcNow();
@@ -121,7 +121,7 @@ public sealed partial class WorldBossService
                         if (period.CurrentHp[0] == 0 || at < period.RespawnsAtMs) throw Reject(ResultCode.ActivityUnavailable, "World Boss is waiting to respawn.");
                         if (participant.Attacks >= MaximumAttempts(period, participant, now)) throw Reject(ResultCode.ItemNotEnough, "World-Boss attack attempts exhausted.");
                         core = DungeonService.CoreContext(account); title = TitleEffects.Capture(account, world, now);
-                        var players = dungeon.PrepareCurrentBattlePlayers(data, account, world, now);
+                        var players = dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world, now, equipmentKeys);
                         battle = WorldBossBattleSimulation.Run(checked((ulong)data.Operations.Count + 1), Catalog,
                             period.Level, period.CurrentHp, players, participant.Faction, draw);
                         period.CurrentHp = battle.RemainingHp.ToArray();
@@ -276,12 +276,12 @@ public sealed partial class WorldBossService
     private static CommandRejectedException Reject(ResultCode code, string message) => new(code, message);
 }
 
-public sealed class WorldBossSettlementWorker(DungeonService dungeon) : BackgroundService
+public sealed class WorldBossSettlementWorker(DungeonService dungeon, ILogger<WorldBossSettlementWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        dungeon.WorldBosses.SettleNow();
+        ZoneSettlement.TickDungeons(logger, nameof(WorldBossSettlementWorker), dungeon, zone => zone.WorldBosses.SettleNow());
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-        while (await timer.WaitForNextTickAsync(stoppingToken)) dungeon.WorldBosses.SettleNow();
+        while (await timer.WaitForNextTickAsync(stoppingToken)) ZoneSettlement.TickDungeons(logger, nameof(WorldBossSettlementWorker), dungeon, zone => zone.WorldBosses.SettleNow());
     }
 }

@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <EmbeddedResource Include="Admin/OperatorMail.html" LogicalName="OperatorMail.admin.html" />
+  </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="../../vendor/dragon-treasure-v1/SourceRules.json" LogicalName="DragonTreasure.source.json" />
@@ -150,6 +153,8 @@
 
     <EmbeddedResource Include="../../vendor/remaining-inventory-identity-boxes/InventoryBoxRules.json" LogicalName="RemainingInventory.identity.json" />
 
+    <EmbeddedResource Include="../../vendor/remaining-inventory-b03-boxes/InventoryBoxRules.json" LogicalName="RemainingInventory.b03.json" />
+
     <EmbeddedResource Include="../../vendor/six-box-dependencies-v1/InventoryBoxRules.json" LogicalName="RemainingInventory.six.json" />
 
     <EmbeddedResource Include="../../vendor/six-box-dependencies-v1/DependencyEconomy.json" LogicalName="SixBox.economy.json" />
@@ -186,5 +191,6 @@
     <EmbeddedResource Include="../../vendor/wonderland-regions-v1/RegionsSource.json" LogicalName="Wonderland.regions.json" />
     <EmbeddedResource Include="../../vendor/wonderland-protection-items-v1/ProtectionItemDefinitions.json" LogicalName="Wonderland.protection-items.json" />
   </ItemGroup>
+  <ItemGroup><EmbeddedResource Include="../../vendor/f25-reward-source.json" LogicalName="VoucherVip.half-source.json" /></ItemGroup>
 </Project>
 

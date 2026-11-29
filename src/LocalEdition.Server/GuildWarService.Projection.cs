@@ -38,7 +38,12 @@ public sealed partial class GuildWarService
     {
         var s=Require(data);var ev=s.Events.GetValueOrDefault(eventId);var currentPeriod=GuildWarCatalog.Period(now);var period=eventId==currentPeriod.EventId?currentPeriod:GuildWarCatalog.Period(new DateTimeOffset(DateOnly.ParseExact(eventId[4..],"yyyyMMdd").ToDateTime(new TimeOnly(9,1)),TimeSpan.FromHours(8)));var entry=new GuildService(store,clock,catalogRoot).Entry(data,id);var w=WorldService.ReadSavedWorld(WorldService.RequireAccount(data,id));
         var day=GuildDungeonService.Day(now);var player=s.Accounts.GetValueOrDefault(id)?.GetValueOrDefault(day);var used=player?.Used??0;var bought=player?.Purchased??0;var limit=catalog.MaximumPurchases(w.Profile.Baseline.VipLevel);var remainingPurchases=bought<limit?limit-bought:0u;
-        var finalGuild=FinalGuildRanks(data,eventId);var finalMember=FinalMemberRanks(data,eventId);var ownGuild=finalGuild.SingleOrDefault(x=>x.GuildId==e.GuildId);var ownMember=finalMember.SingleOrDefault(x=>x.AccountId==id);
+        var history=new AttackHistory(data);
+        var attacks=history.ForEvent(eventId);
+        var scores=new AttackScores(attacks,day);
+        var finalGuild=ev is null?[]:scores.GuildRanks(ev);
+        var finalMember=(ev is null?[]:scores.MemberRanks(ev)).ToDictionary(row=>row.AccountId);
+        var ownGuild=finalGuild.SingleOrDefault(x=>x.GuildId==e.GuildId);var ownMember=finalMember.GetValueOrDefault(id);
         var result=new GuildWarState{Window=new(){EventId=eventId,OpensAtMs=(ulong)period.RegistrationOpensAt.ToUnixTimeMilliseconds(),ClosesAtMs=(ulong)period.SettlesAt.ToUnixTimeMilliseconds(),SettlesAtMs=(ulong)(ev?.SettlesAtMs??period.SettlesAt.ToUnixTimeMilliseconds())},Settled=ev is not null&&now.ToUnixTimeMilliseconds()>=ev.SettlesAtMs,SettledAtMs=ev is not null&&now.ToUnixTimeMilliseconds()>=ev.SettlesAtMs?(ulong)ev.SettlesAtMs:0,ServerTimeMs=(ulong)now.ToUnixTimeMilliseconds(),Guild=entry.Guild.Clone(),Membership=entry.Membership.Clone(),Registered=ev?.Signups.ContainsKey(e.GuildId)??false,GuildRank=ownGuild?.Rank??0,GuildScore=ownGuild?.Score??0,MemberRank=ownMember?.Rank??0,MemberTotalScore=ownMember?.Score??0,AttacksUsed=used,RemainingAttacks=checked(5+bought-used),PurchasedAttacks=bought,PurchaseLimit=limit,RemainingPurchases=remainingPurchases,TopCommentId=ev?.TopComments.GetValueOrDefault(e.GuildId)??0,OpponentAlgorithmId="GW-match-v1",OpponentBoundary=ev is not null&&ev.Matched&&ev.Signups.Count<2?"insufficient-real-guilds":"",Phase=eventId==currentPeriod.EventId?period.Phase:"settled",NextPhaseAtMs=(ulong)(eventId==currentPeriod.EventId?period.NextPhaseAt.ToUnixTimeMilliseconds():ev!.SettlesAtMs)};
         result.PurchaseCosts.Add(Enumerable.Range((int)bought,(int)remainingPurchases).Select(i=>(ulong)catalog.PurchasePrice((uint)i)));
         if(ev is not null)
@@ -50,14 +55,14 @@ public sealed partial class GuildWarService
             foreach(var row in finalGuild){var g=ev.Signups[row.GuildId];result.GuildRanks.Add(new GuildWarRankEntry{Rank=row.Rank,GuildId=row.GuildId,GuildName=g.Name,Score=row.Score,ZoneId=1,Icon=g.Icon,Level=g.Level});}
             foreach(var g in ev.Signups.Values)foreach(var m in g.Eligible)
             {
-                var row=finalMember.SingleOrDefault(x=>x.AccountId==m.AccountId);var daily=Attacks(data,eventId).Where(x=>x.BusinessDay==day).Aggregate(0UL,(sum,a)=>checked(sum+(a.AccountId==m.AccountId?a.Battle!.AttackerScore:0)+(a.Battle!.DefenderId==m.AccountId?a.Battle.DefenderScore:0)));
+                var row=finalMember.GetValueOrDefault(m.AccountId);var daily=scores.Today(m.AccountId);
                 var rank=new GuildWarMemberRankEntry{Rank=row?.Rank??0,PlayerId=m.AccountId,PlayerName=m.Name,PlayerLevel=m.Level,AvatarId=m.AvatarId,CombatPower=m.Power,Role=(GuildRole)m.Role,TotalScore=row?.Score??0,DailyScore=daily,ZoneId=1,VipLevel=m.VipLevel};
                 result.MemberRanks.Add(rank);if(g.GuildId==e.GuildId)result.GuildMemberScores.Add(rank.Clone());if(m.AccountId==id)result.MemberDailyScore=daily;
             }
             var group=ev.Groups.SingleOrDefault(x=>x.Contains(e.GuildId));
             foreach(var other in group??[]){result.Cities.Add(City(data,id,e,eventId,other,now));if(other==e.GuildId)continue;var g=ev.Signups[other];result.Opponents.Add(new GuildWarOpponentEntry{GuildId=other,ZoneId=1,GuildName=g.Name,Icon=g.Icon,Level=g.Level,MemberCount=(uint)g.FullRoster.Length,MemberLimit=(uint)g.FullRoster.Length});}
             foreach(var comment in ev.Comments.Where(x=>x.GuildId==e.GuildId).OrderByDescending(x=>x.Id==result.TopCommentId).ThenBy(x=>x.Id))result.Comments.Add(new GuildWarComment{CommentId=comment.Id,PlayerId=comment.AccountId,PlayerName=comment.Name,Message=comment.Message,CreatedAtMs=(ulong)comment.AtMs});
-            foreach(var a in Attacks(data,eventId).Where(x=>x.Expected.GuildId==e.GuildId||x.Battle!.DefenderGuildId==e.GuildId).OrderBy(x=>x.Sequence))
+            foreach(var a in attacks.Where(x=>x.Expected.GuildId==e.GuildId||x.Battle!.DefenderGuildId==e.GuildId).OrderBy(x=>x.Sequence))
             {
                 var b=a.Battle!;var attacker=ev.Signups[a.Expected.GuildId];var target=ev.Signups[b.DefenderGuildId];var m=attacker.Eligible.Single(x=>x.AccountId==a.AccountId);var record=new GuildWarBattleRecord{RecordId=a.Sequence,AttackerGuildId=attacker.GuildId,AttackerGuildName=attacker.Name,AttackerGuildIcon=attacker.Icon,AttackerPlayerId=a.AccountId,AttackerName=m.Name,TargetGuildId=target.GuildId,TargetGuildName=target.Name,TargetGuildIcon=target.Icon,CityId=1,TowerId=b.TowerId,Damage=b.HpBefore-b.HpAfter,RemainingHp=b.HpAfter,MaximumHp=catalog.Tower(b.TowerId).MaximumHp,Won=b.Won,CreatedAtMs=(ulong)a.AtMs};
                 if(a.Expected.GuildId==e.GuildId)result.AttackRecords.Add(record);else result.DefenseRecords.Add(record);
@@ -66,7 +71,7 @@ public sealed partial class GuildWarService
         }
         foreach(var rule in catalog.AttackRewards)
         {
-            var claimed=s.Claims.Contains($"{id}/{day}/{rule.Id}");var progress=Destructions(data,e.GuildId,day,rule.TowerId);var eligible=ev?.Days.GetValueOrDefault(day)?.GetValueOrDefault(e.GuildId)?.EligibleIds.Contains(id)??false;
+            var claimed=s.Claims.Contains($"{id}/{day}/{rule.Id}");var progress=history.Destructions(e.GuildId,day,rule.TowerId);var eligible=ev?.Days.GetValueOrDefault(day)?.GetValueOrDefault(e.GuildId)?.EligibleIds.Contains(id)??false;
             result.AttackRewards.Add(new GuildWarAttackRewardState{RewardId=rule.Id,TowerId=rule.TowerId,RequiredDestructions=rule.RequiredDestructions,Rewards={rule.Rewards.Select(x=>x.Clone())},Progress=progress,Claimed=claimed,Claimable=eligible&&progress>=rule.RequiredDestructions&&!claimed&&period.Phase=="active"});
         }
         var members=result.MemberRanks.OrderByDescending(x=>x.TotalScore).ThenBy(x=>ev!.Signups.Values.SelectMany(g=>g.Eligible).Single(m=>m.AccountId==x.PlayerId).JoinedAtMs).ThenBy(x=>x.PlayerId).ToArray();result.MemberRanks.Clear();result.GuildMemberScores.Clear();

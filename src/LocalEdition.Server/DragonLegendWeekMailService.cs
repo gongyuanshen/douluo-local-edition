@@ -94,13 +94,28 @@ public sealed class DragonLegendWeekMailService(LocalStore store, TimeProvider c
     }
 
     public static bool IsWeekMail(SaveData data, ulong account, MailEntry mail) =>
+        !CrossDragonLegendService.IsCrossWeekMail(data, account, mail) && IsLocalWeekMailCandidate(data, account, mail);
+
+    internal static bool IsLocalWeekMailCandidate(SaveData data, ulong account, MailEntry mail) =>
         Candidate(mail) || data.DragonLegendWeekMail is { } state && AwardMail(state, account, mail.MailId) is not null;
 
     public static void RequireMail(SaveData data, ulong account, MailEntry mail)
     {
         var state = data.DragonLegendWeekMail ?? throw new InvalidDataException("DragonLegend week mail has no signed activation.");
         RequireSignature(data, state);
-        var source = AwardMail(state, account, mail.MailId);
+        VerifyMail(account, mail, AwardMail(state, account, mail.MailId));
+    }
+
+    internal static Action<ulong, MailEntry> CreateMailVerifier(SaveData data) =>
+        MailService.IndexedVerifier<(ulong, ulong), byte[]>(
+            () => data.DragonLegendWeekMail?.Settlements.SelectMany(row => row.Awards)
+                .ToLookup(row => (row.Rank.AccountId, MailEntry.Parser.ParseFrom(row.Mail).MailId), row => row.Mail),
+            (owner, mail) => (owner, mail.MailId), Candidate,
+            () => RequireSignature(data, data.DragonLegendWeekMail ?? throw new InvalidDataException("DragonLegend week mail has no signed activation.")),
+            VerifyMail);
+
+    private static void VerifyMail(ulong account, MailEntry mail, byte[]? source)
+    {
         if (source is null || !Immutable(mail).AsSpan().SequenceEqual(source))
             throw new InvalidDataException("DragonLegend week mail differs from its exact signed owner or attachments.");
     }
@@ -144,6 +159,7 @@ public sealed class DragonLegendWeekMailService(LocalStore store, TimeProvider c
         if (state.NextWeek != week || state.ObservedAtMs != observed)
             throw new InvalidDataException("DragonLegend week mail cursor disagrees with its complete protected period history.");
 
+        ILookup<(ulong Owner, ulong MailId), CrossDragonLegendMirrorReceipt>? crossMails = null;
         foreach (var account in data.Accounts.Where(row => row.World is not null))
         foreach (var mail in WorldService.ReadSavedWorld(account).Mailbox.Baseline.Mails)
         {
@@ -152,17 +168,19 @@ public sealed class DragonLegendWeekMailService(LocalStore store, TimeProvider c
                 if (!Immutable(mail).AsSpan().SequenceEqual(source))
                     throw new InvalidDataException("DragonLegend week mail actual mailbox bytes differ from signed attachments.");
             }
-            else if (Candidate(mail))
+            else if (Candidate(mail) && !(crossMails ??= CrossDragonLegendService.IndexWeekMailSources(data)).Contains((account.AccountId, mail.MailId)))
                 throw new InvalidDataException("DragonLegend week mail has an unexpected mailbox entry or recipient.");
         }
         if (expected.Count != 0) throw new InvalidDataException("DragonLegend week mail is missing an actual settled mailbox entry.");
     }
 
-    public static void ValidateSourceReceipts(SaveData data)
+    public static void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal static void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         ValidateState(data);
         if (data.DragonLegendWeekMail is not { } state || state.Settlements.Count == 0) return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         var sources = ReadProtectedBattles(data);
         foreach (var settled in state.Settlements)
         {
@@ -179,6 +197,7 @@ public sealed class DragonLegendWeekMailService(LocalStore store, TimeProvider c
         var cutoff = WeekStart(week.AddDays(7));
         var matches = sources.Where(row => row.Battle.AtMs >= from && row.Battle.AtMs < cutoff).ToArray();
         var tallies = matches.SelectMany(row => row.Battle.First.Concat(row.Battle.Second))
+            .Where(row => row.Bot is null)
             .GroupBy(row => row.Fighter.AccountId)
             .Select(group => (group.Key, group.Aggregate(0u, (sum, row) => checked(sum + row.Award))));
         var (ranked, _) = DragonLegendRankRules.Rank(tallies, 0);

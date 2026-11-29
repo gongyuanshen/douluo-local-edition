@@ -19,6 +19,13 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
     public static bool IsActionRequest(GuildFeatureActionRequest request) => request.Kind is GuildFeatureActionKind.UpgradeResearch or GuildFeatureActionKind.LearnResearch;
     public static ulong Funds(SaveData data, ulong guildId) => data.GuildResearch is not { } state ? 0
         : Available(data,guildId,data.GuildEconomy!.NextSequence,state.Guilds.GetValueOrDefault(guildId)?.SpentFunds ?? 0,state.NextSequence,data.GuildDungeon?.NextSequence ?? 0,GuildWarIncome.Current(data),includePendingPublication:true);
+    internal static ulong FundsAtCurrentExperience(SaveData data,ulong guildId,ulong experience)
+    {
+        if(data.GuildResearch is not {} state)return 0;
+        var spent=state.Guilds.GetValueOrDefault(guildId)?.SpentFunds??0;
+        var income=Income(data,guildId,data.GuildEconomy!.NextSequence,state.NextSequence,data.GuildDungeon?.NextSequence??0,GuildWarIncome.Current(data),null);
+        return Math.Min(checked(income-spent),experience);
+    }
     public static object[] ResearchLevels(SaveData data, ulong guildId) => (data.GuildResearch?.Guilds.GetValueOrDefault(guildId)?.Levels ?? [])
         .OrderBy(row => row.Key).Select(row => (object)new { research_id = row.Key, level = row.Value }).ToArray();
     public static object[] LearnedLevels(SaveData data, ulong id) => (data.GuildResearch?.Accounts.GetValueOrDefault(id)?.LearnedLevels ?? [])
@@ -36,6 +43,7 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
             var at = clock.GetUtcNow().ToUnixTimeMilliseconds();
             if (at < state.ObservedAtMs || at < data.Guilds!.ObservedAtMs || checked((ulong)at) < world.Ready.ServerTimeMs)
                 throw new InvalidDataException("Guild research clock precedes a durable actual observation.");
+            var guilds=new GuildService(store,clock,catalogRoot);
             if (data.Operations.TryGetValue(key, out var old))
             {
                 if (!IsReceipt(old)) throw Reject(ResultCode.RequestConflict,"The234 op_id is already committed by another actual guild feature.");
@@ -44,10 +52,11 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
                     throw Reject(ResultCode.RequestConflict,"The research op_id is already committed with different exact parameters.");
                 GuildProtocol.Require(data,id,expected);
                 var replay = GuildFeatureActionResponse.Parser.ParseFrom(old.Response); replay.Replayed = true;
-                replay.JsonPayload = new GuildService(store,clock,catalogRoot).EconomyFeatureView(data,id,expected).JsonPayload;
+                var latestEntry=guilds.Entry(data,id);
+                replay.JsonPayload=guilds.EconomyFeatureViewCore(data,id,expected,world,latestEntry).JsonPayload;
                 replay.Grant.HeroUpserts.Clear(); replay.Grant.HeroUpserts.Add(world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).Select(hero => hero.Clone()));
                 rewards.Value.Reconcile(replay.Grant,world);
-                replay.Grant = GuildResearchPublication.Stamp(replay.Grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);
+                replay.Grant=GuildResearchPublication.Stamp(replay.Grant,latestEntry,id,world.Formation.Baseline.CombatPower);
                 return replay;
             }
             GuildProtocol.Require(data,id,expected);
@@ -55,9 +64,12 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
             if (world.Profile.Baseline.Role.Level < 38) throw Reject((ResultCode)29,"Original guild research requires actual player level38.");
             if (expected.GuildId == 0 || !data.Guilds.Guilds.TryGetValue(expected.GuildId,out var guild) || guild.DisbandedAtMs is not null || !guild.Members.TryGetValue(id,out var member))
                 throw Reject((ResultCode)34,"Research requires actual current guild membership.");
-            var sequence = state.NextSequence; var before = StateHash(state); var contribution = Balance(world); var funds = Funds(data,expected.GuildId);
-            var bound = data.GuildEconomy!.NextSequence; var dungeonBound = data.GuildDungeon?.NextSequence;var warBound=GuildWarIncome.Current(data);
-            Apply(data,state,id,request,expected,(uint)member.Role,bound,contribution,dungeonBound ?? 0,warBound,out var afterContribution);
+            var sequence=state.NextSequence;var before=StateHash(state);var contribution=Balance(world);
+            var bound=data.GuildEconomy!.NextSequence;var dungeonBound=data.GuildDungeon?.NextSequence;var warBound=GuildWarIncome.Current(data);
+            var beforeProgress=GuildService.EconomyProgress(data,expected.GuildId);
+            var funds=FundsAtCurrentExperience(data,expected.GuildId,beforeProgress.Experience);
+            ApplyCore(data,state,id,request,expected,(uint)member.Role,bound,contribution,dungeonBound??0,warBound,null,
+                out var afterContribution,(beforeProgress.Rule.Level,funds));
             world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 57).Balance = afterContribution;
             world = GuildResearchEffects.Bind(world,GuildResearchEffects.Capture(data,id));
             var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState);
@@ -65,14 +77,16 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
             state.ObservedAtMs = at; state.NextSequence = checked(sequence + 1); account.ObservedWorldInteractionAtMs = checked((ulong)at); account.World = world.ToByteArray();
             var grant = new ResourceGrantCommit(); rewards.Value.Reconcile(grant,world);
             grant.HeroUpserts.Add(world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).Select(hero => hero.Clone()));
-            grant = GuildResearchPublication.Stamp(grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);
-            var response = GuildProtocol.Bind(new GuildFeatureActionResponse { Grant = grant,
-                JsonPayload = new GuildService(store,clock,catalogRoot).EconomyFeatureView(data,id,expected).JsonPayload },expected);
+            var finalEntry=guilds.Entry(data,id);
+            var finalFunds=FundsAtCurrentExperience(data,expected.GuildId,finalEntry.Guild.Experience);
+            grant=GuildResearchPublication.Stamp(grant,finalEntry,id,world.Formation.Baseline.CombatPower);
+            var response=GuildProtocol.Bind(new GuildFeatureActionResponse {Grant=grant,
+                JsonPayload=guilds.EconomyFeatureViewCore(data,id,expected,world,finalEntry,finalFunds).JsonPayload},expected);
             var bytes = response.ToByteArray();
             var receipt = new GuildResearchReceipt(Version,GuildResearchCatalog.SourceSha256,id,234,sequence,at,expected,bound,(uint)member.Role,
-                before,StateHash(state),raw,bytes,funds,Funds(data,expected.GuildId),contribution,afterContribution,dungeonBound);
+                before,StateHash(state),raw,bytes,funds,finalFunds,contribution,afterContribution,dungeonBound);
             var record = new OperationRecord { ReceiptFormat = Version, GuildResearchReceipt = receipt, RequestSha256 = requestHash, Response = bytes, CommittedAtMs = at };
-            data.Operations.Add(key,record); FormationReceiptPolicy.AddCurrent(data,key,record); return response;
+            data.Operations.Add(key,record); store.RegisterFinalReceipt(data,key,record); return response;
         });
     }
 
@@ -85,7 +99,12 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
     }
 
     private static void Apply(SaveData data, GuildResearchWorldState state, ulong id, GuildFeatureActionRequest request,
-        GuildExpectation expected, uint role, ulong bound, ulong contribution, ulong dungeonBound,ulong warBound, out ulong afterContribution)
+        GuildExpectation expected, uint role, ulong bound, ulong contribution, ulong dungeonBound,ulong warBound, out ulong afterContribution) =>
+        ApplyCore(data,state,id,request,expected,role,bound,contribution,dungeonBound,warBound,null,out afterContribution);
+
+    private static void ApplyCore(SaveData data,GuildResearchWorldState state,ulong id,GuildFeatureActionRequest request,
+        GuildExpectation expected,uint role,ulong bound,ulong contribution,ulong dungeonBound,ulong warBound,
+        GuildService.ResearchHistory? history,out ulong afterContribution,(uint Level,ulong Funds)? knownBudget=null)
     {
         var source = GuildResearchCatalog.Shared; var currentGuild = state.Guilds.GetValueOrDefault(expected.GuildId);
         afterContribution = contribution;
@@ -96,10 +115,22 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
             if (!source.Has(request.TargetId,next)) throw Reject(ResultCode.RequestConflict,"The selected original research is already at its source maximum.");
             var row = source.Row(request.TargetId,next);
             var spent = currentGuild?.SpentFunds ?? 0;
-            if (GuildService.ResearchProgressAt(data,expected.GuildId,bound,spent,state.NextSequence,dungeonBound,warBound).Rule.Level < row.MinimumGuildLevel) throw Reject((ResultCode)29,"The actual guild level does not meet this original research row.");
-            if (Available(data,expected.GuildId,bound,spent,state.NextSequence,dungeonBound,warBound) < row.ResearchCost) throw Reject((ResultCode)32,"Actual post-activation/current-level guild experience is insufficient for source research without losing a level.");
+            var budget=knownBudget??BudgetForUpgrade();
+            if(budget.Level<row.MinimumGuildLevel)
+                throw Reject((ResultCode)29,"The actual guild level does not meet this original research row.");
+            if(budget.Funds<row.ResearchCost)
+                throw Reject((ResultCode)32,"Actual post-activation/current-level guild experience is insufficient for source research without losing a level.");
             if (currentGuild is null) { currentGuild = new(); state.Guilds.Add(expected.GuildId,currentGuild); }
             currentGuild.SpentFunds = checked(spent + row.ResearchCost); currentGuild.Levels[request.TargetId] = next;
+
+            (uint Level,ulong Funds) BudgetForUpgrade()
+            {
+                var progress=GuildService.ResearchProgress(data,expected.GuildId,bound,spent,state.NextSequence,dungeonBound,warBound,history);
+                if(progress.Rule.Level<row.MinimumGuildLevel)
+                    throw Reject((ResultCode)29,"The actual guild level does not meet this original research row.");
+                var income=Income(data,expected.GuildId,bound,state.NextSequence,dungeonBound,warBound,history);
+                return(progress.Rule.Level,Math.Min(checked(income-spent),progress.Experience));
+            }
         }
         else
         {
@@ -115,20 +146,22 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
         }
     }
 
-    private static ulong Income(SaveData data, ulong guildId, ulong bound, ulong researchBound, ulong dungeonBound,ulong warBound)
+    private static ulong Income(SaveData data,ulong guildId,ulong bound,ulong researchBound,ulong dungeonBound,ulong warBound,
+        GuildService.ResearchHistory? history)
     {
         var state = Require(data); var economy = data.GuildEconomy!;
         if (bound < state.EconomySequenceFloor || bound > economy.NextSequence) throw new InvalidDataException("Research funding prefix differs from actual protected economy history.");
-        var deals = economy.Accounts.Values.SelectMany(account => account.Hands.Values)
-            .Where(hand => hand.Membership.GuildId == guildId && hand.Id >= state.EconomySequenceFloor && hand.Id < bound)
-            .Aggregate(0uL,(sum,hand) => checked(sum + hand.Experience));
-        return checked(deals + GuildService.DungeonIncomeAt(data,guildId,bound,researchBound,dungeonBound)
-            .Aggregate(0uL,(sum,receipt) => checked(sum + receipt.Experience)) + GuildWarService.IncomeAt(data,guildId,warBound)
-            .Where(receipt=>receipt.EconomyNextSequence<=bound && receipt.ResearchNextSequence<=researchBound && receipt.DungeonNextSequence<=dungeonBound)
-            .Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.Experience)));
+        var deals=GuildService.ResearchHands(data,guildId,history).Where(hand=>hand.Id>=state.EconomySequenceFloor && hand.Id<bound)
+            .Aggregate(0UL,(sum,hand)=>checked(sum+hand.Experience));
+        return checked(deals + GuildService.DungeonIncomeAt(data,guildId,bound,researchBound,dungeonBound,history)
+            .Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.Experience)) +
+            GuildService.WarIncomeAt(data,guildId,bound,researchBound,dungeonBound,warBound,history)
+                .Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.Experience)));
     }
-    private static ulong Available(SaveData data, ulong id, ulong bound, ulong spent, ulong researchBound, ulong dungeonBound,ulong warBound,bool includePendingPublication=false) =>
-        Math.Min(checked(Income(data,id,bound,researchBound,dungeonBound,warBound)-spent),GuildService.ResearchProgressAt(data,id,bound,spent,researchBound,dungeonBound,warBound,includePendingPublication).Experience);
+    private static ulong Available(SaveData data,ulong id,ulong bound,ulong spent,ulong researchBound,ulong dungeonBound,ulong warBound,
+        bool includePendingPublication=false,GuildService.ResearchHistory? history=null) =>
+        Math.Min(checked(Income(data,id,bound,researchBound,dungeonBound,warBound,history)-spent),
+            GuildService.ResearchProgress(data,id,bound,spent,researchBound,dungeonBound,warBound,history,includePendingPublication).Experience);
     public static void ValidateOperationSource(OperationRecord operation, ushort command)
     {
         if (IsReceipt(operation) && (command != 234 || operation.ReceiptFormat != Version || operation.GuildResearchReceipt?.Command != 234))
@@ -176,19 +209,22 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
             throw new InvalidDataException("Research activation, economy floor, participants or independent sequence is invalid.");
         var replay = NewState(state.ActivatedAtMs,state.ActivationBeforeSha256,state.EconomySequenceFloor);
         foreach (var (key,operation) in operations) ValidateCommitted(data,key,operation);
+        GuildWarIncome.History? warPrefixes=null;
+        GuildService.ResearchHistory? history=null;
         foreach (var (key,operation) in operations.OrderBy(pair => pair.Value.GuildResearchReceipt!.Sequence))
         {
             var r = operation.GuildResearchReceipt!;
             if (r.Sequence != replay.NextSequence || r.AtMs < replay.ObservedAtMs || r.BeforeStateSha256 != StateHash(replay))
                 throw new InvalidDataException("Research lost its contiguous independent protected state transition chain.");
             var old = replay.Guilds.GetValueOrDefault(r.Expected.GuildId)?.SpentFunds ?? 0;
-            var warBound=GuildWarIncome.Before(data,r.AccountId,r.Command,r.Request);
-            if (r.FundsBefore != Available(data,r.Expected.GuildId,r.EconomyNextSequence,old,replay.NextSequence,r.DungeonSequenceBound ?? 0,warBound))
+            var warBound=(warPrefixes??=new(data)).Before(r.AccountId,r.Command,r.Request);
+            history??=new(data);
+            if (r.FundsBefore != Available(data,r.Expected.GuildId,r.EconomyNextSequence,old,replay.NextSequence,r.DungeonSequenceBound ?? 0,warBound,history:history))
                 throw new InvalidDataException("Research funds exceed the exact post-activation Deal prefix or current-level experience after actual source spend.");
-            try { Apply(data,replay,r.AccountId,GuildFeatureActionRequest.Parser.ParseFrom(r.Request),r.Expected,r.ActorRole,r.EconomyNextSequence,r.ContributionBefore,r.DungeonSequenceBound ?? 0,warBound,out var balance);
+            try { ApplyCore(data,replay,r.AccountId,GuildFeatureActionRequest.Parser.ParseFrom(r.Request),r.Expected,r.ActorRole,r.EconomyNextSequence,r.ContributionBefore,r.DungeonSequenceBound ?? 0,warBound,history,out var balance);
                 if (balance != r.ContributionAfter) throw new InvalidDataException("Research learning changed its original contribution debit."); }
             catch (CommandRejectedException error) { throw new InvalidDataException("Committed research violates original source eligibility or costs.",error); }
-            if (r.FundsAfter != Available(data,r.Expected.GuildId,r.EconomyNextSequence,replay.Guilds.GetValueOrDefault(r.Expected.GuildId)?.SpentFunds ?? 0,replay.NextSequence,r.DungeonSequenceBound ?? 0,warBound))
+            if (r.FundsAfter != Available(data,r.Expected.GuildId,r.EconomyNextSequence,replay.Guilds.GetValueOrDefault(r.Expected.GuildId)?.SpentFunds ?? 0,replay.NextSequence,r.DungeonSequenceBound ?? 0,warBound,history:history))
                 throw new InvalidDataException("Research funds changed their exact source-cost arithmetic.");
             replay.ObservedAtMs = r.AtMs; replay.NextSequence = checked(r.Sequence + 1);
             if (r.AfterStateSha256 != StateHash(replay)) throw new InvalidDataException("Research protected after-state differs from actual original level/spend/learning transition.");

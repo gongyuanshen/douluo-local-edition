@@ -39,11 +39,11 @@ public sealed partial class MineService
  }
 }
 
-public sealed class MineSettlementWorker(WorldService worlds):BackgroundService
+public sealed class MineSettlementWorker(WorldService worlds,ILogger<MineSettlementWorker> logger):BackgroundService
 {
  protected override async Task ExecuteAsync(CancellationToken token)
  {
-  worlds.Mine.SettleNow();using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));
-  while(await timer.WaitForNextTickAsync(token))worlds.Mine.SettleNow();
+  ZoneSettlement.TickWorlds(logger,nameof(MineSettlementWorker),worlds,zone=>zone.Mine.SettleNow());using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));
+  while(await timer.WaitForNextTickAsync(token))ZoneSettlement.TickWorlds(logger,nameof(MineSettlementWorker),worlds,zone=>zone.Mine.SettleNow());
  }
 }

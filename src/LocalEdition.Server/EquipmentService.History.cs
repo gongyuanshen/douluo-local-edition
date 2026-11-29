@@ -16,6 +16,7 @@ public sealed partial class EquipmentService
 {
     public const string PaidHistoryFormat="equipment-actual-paid-history-v3";
     public const string PaidHistoryPolicySha256="0D7AE51473079E8F40BC2D37C38630B54483310245060C9F981E654B2E37385D";
+    internal static bool IsPaidHistoryCommand(ushort command)=>command is 37 or 39 or 119 or 120;
     private sealed record PaidCapture(byte[] World,byte[] Investments,byte[] Cursors);
     internal sealed class PaidState(ulong id,bool origin)
     {public ulong Id=id;public bool Origin=origin;public int Produced;public int Consumed;public int Current;}
@@ -36,15 +37,50 @@ public sealed partial class EquipmentService
 
     public static void ValidatePaidHistory(SaveData data)
     {
+        var operationsByOwner=data.Operations.Where(row=>row.Value.ReceiptFormat==PaidHistoryFormat)
+            .Select(row=>(Row:row,OwnerEnd:row.Key.IndexOf('/'))).Where(row=>row.OwnerEnd>=0)
+            .ToLookup(row=>row.Row.Key[..row.OwnerEnd],row=>row.Row,StringComparer.Ordinal);
         foreach(var account in data.Accounts.Where(row=>row.World is not null))
-            ValidatePaidHistory(data,account,EnterWorldResponse.Parser.ParseFrom(account.World),EquipmentCatalog.HistorySource.Value);
+            ValidatePaidHistory(data,account,EnterWorldResponse.Parser.ParseFrom(account.World),EquipmentCatalog.HistorySource.Value,
+                operationsByOwner[account.AccountId.ToString()],null);
     }
     internal static void ValidatePaidHistory(SaveData data,AccountRecord account,EnterWorldResponse world,EquipmentCatalog catalog,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null)
     {
+        var prefix=account.AccountId+"/";
+        ValidatePaidHistory(data,account,world,catalog,historyKeys is null
+            ?data.Operations.Where(row=>row.Key.StartsWith(prefix,StringComparison.Ordinal)&&row.Value.ReceiptFormat==PaidHistoryFormat)
+            :PaidOperationsForSelection(data,prefix,historyKeys),historyKeys);
+        if (historyKeys is null) BattleInputAudit.Log.EquipmentSelection(data.Operations.Count, false);
+    }
+    internal static void ValidatePaidHistoryWithCommittedKeys(SaveData data,AccountRecord account,EnterWorldResponse world,EquipmentCatalog catalog,IReadOnlyList<string> committedKeys,
+        BattlePaidHistory? battleHistory = null)
+    {
+        var prefix=account.AccountId+"/";
+        ValidatePaidHistory(data,account,world,catalog,committedKeys.Select(key=>RequireSelectedPaidOperation(data,prefix,key)),null,battleHistory);
+        BattleInputAudit.Log.EquipmentSelection(committedKeys.Count, true);
+    }
+    private static KeyValuePair<string,OperationRecord>[] PaidOperationsForSelection(SaveData data,string prefix,SoulCoreBattleRoleInputs.HistorySelection history)
+    {
+        var keys=history.OrderedEquipmentKeys;
+        var operations=new KeyValuePair<string,OperationRecord>[keys.Length];
+        for(var index=0;index<keys.Length;index++)operations[index]=RequireSelectedPaidOperation(data,prefix,keys[index]);
+        return operations;
+    }
+    private static KeyValuePair<string,OperationRecord> RequireSelectedPaidOperation(SaveData data,string prefix,string key)
+    {
+        if(!key.StartsWith(prefix,StringComparison.Ordinal)||!data.Operations.TryGetValue(key,out var operation)||operation.ReceiptFormat!=PaidHistoryFormat)
+            throw new InvalidDataException("Equipment selection no longer refers to its authenticated original owner and operation keys.");
+        return new(key,operation);
+    }
+    private static void ValidatePaidHistory(SaveData data,AccountRecord account,EnterWorldResponse world,EquipmentCatalog catalog,
+        IEnumerable<KeyValuePair<string,OperationRecord>> matchingOperations,SoulCoreBattleRoleInputs.HistorySelection? historyKeys,
+        BattlePaidHistory? battleHistory = null)
+    {
         ValidateInvestmentShape(account,world);ValidateInvestments(account,world,catalog);
-        var operations=data.Operations.Where(row=>row.Key.StartsWith(account.AccountId+"/",StringComparison.Ordinal)&&row.Value.ReceiptFormat==PaidHistoryFormat&&(historyKeys is null||historyKeys.Contains(row.Key))).ToArray();
+        var operations=matchingOperations.ToArray();
         var ledger=historyKeys?.EquipmentHistoryScope is { } scope
-            ?scope.Read(data,catalog,account.AccountId,operations):ReadPaidLedger(data,operations,catalog);
+            ?scope.Read(data,catalog,account.AccountId,operations):battleHistory is not null && operations.Length != 0 ? battleHistory.Read(data,catalog,account.AccountId,operations)
+            :ReadPaidLedger(data,operations,catalog);
         // Each frozen world closes against its own copy. Current counts must never enter the reusable paid prefix.
         var states=ledger.States.ToDictionary(row=>row.Key,row=>new PaidState(row.Value.Id,row.Value.Origin){Produced=row.Value.Produced,Consumed=row.Value.Consumed},StringComparer.Ordinal);
         var origins=new Dictionary<ulong,string>(ledger.Origins);
@@ -60,19 +96,20 @@ public sealed partial class EquipmentService
     private static PaidLedger ReadPaidLedger(SaveData data,KeyValuePair<string,OperationRecord>[] operations,EquipmentCatalog catalog)
     {
         var states=new Dictionary<string,PaidState>(StringComparer.Ordinal);var finalCursors=new Dictionary<ulong,ulong>();var origins=new Dictionary<ulong,string>();
+        AccountRecord? owner=null;
         foreach(var (key,operation) in operations)
         {
-            ValidatePaidOperation(data,key,operation,catalog);
-            var receipt=ReadPaid(operation);var before=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);var after=EnterWorldResponse.Parser.ParseFrom(receipt.WorldAfter);
-            var prior=PaidInvestments(receipt.InvestmentBefore);var next=PaidInvestments(receipt.InvestmentAfter);
-            var priorCursors=PaidCursors(receipt.CursorsBefore);var nextCursors=PaidCursors(receipt.CursorsAfter);
-            foreach(var item in AllEquipment(before))ObservePaidOrigin(origins,item,prior.GetValueOrDefault(item.EquipmentInstanceId),priorCursors.GetValueOrDefault(item.EquipmentInstanceId));
-            foreach(var item in AllEquipment(after))ObservePaidOrigin(origins,item,next.GetValueOrDefault(item.EquipmentInstanceId),nextCursors.GetValueOrDefault(item.EquipmentInstanceId));
-            foreach(var id in PaidTargets(receipt,data))
+            var (before,after,beforeAccount,afterAccount,targets)=ReplayPaidOperation(data,key,operation,catalog,ref owner);
+            var prior=beforeAccount.EquipmentInvestments!;var next=afterAccount.EquipmentInvestments!;
+            var priorCursors=beforeAccount.EquipmentPaidCursors!;var nextCursors=afterAccount.EquipmentPaidCursors!;
+            var oldItems=AllEquipment(before).ToDictionary(row=>row.EquipmentInstanceId);
+            var newItems=AllEquipment(after).ToDictionary(row=>row.EquipmentInstanceId);
+            foreach(var item in oldItems.Values)ObservePaidOrigin(origins,item,prior.GetValueOrDefault(item.EquipmentInstanceId),priorCursors.GetValueOrDefault(item.EquipmentInstanceId));
+            foreach(var item in newItems.Values)ObservePaidOrigin(origins,item,next.GetValueOrDefault(item.EquipmentInstanceId),nextCursors.GetValueOrDefault(item.EquipmentInstanceId));
+            foreach(var id in targets)
             {
-                var old=AllEquipment(before).Single(row=>row.EquipmentInstanceId==id);states[PaidStateKey(states,origins,old,prior.GetValueOrDefault(id),priorCursors.GetValueOrDefault(id))].Consumed++;
-                var current=AllEquipment(after).SingleOrDefault(row=>row.EquipmentInstanceId==id);
-                if(current is not null)states[PaidStateKey(states,origins,current,next.GetValueOrDefault(id),nextCursors[id])].Produced++;
+                states[PaidStateKey(states,origins,oldItems[id],prior.GetValueOrDefault(id),priorCursors.GetValueOrDefault(id))].Consumed++;
+                if(newItems.TryGetValue(id,out var current))states[PaidStateKey(states,origins,current,next.GetValueOrDefault(id),nextCursors[id])].Produced++;
                 finalCursors[id]=Math.Max(finalCursors.GetValueOrDefault(id),nextCursors[id]);
             }
         }
@@ -106,8 +143,15 @@ public sealed partial class EquipmentService
 
     internal static void ValidatePaidOperation(SaveData data,string key,OperationRecord operation,EquipmentCatalog catalog)
     {
+        AccountRecord? owner=null;
+        _=ReplayPaidOperation(data,key,operation,catalog,ref owner);
+    }
+
+    private static (EnterWorldResponse Before,EnterWorldResponse After,AccountRecord Prior,AccountRecord Next,ulong[] Targets)
+        ReplayPaidOperation(SaveData data,string key,OperationRecord operation,EquipmentCatalog catalog,ref AccountRecord? owner)
+    {
         var parts=key.Split('/');var receipt=ReadPaid(operation);
-        if(parts.Length!=3 || !ulong.TryParse(parts[0],out var accountId) || !ushort.TryParse(parts[1],out var command) || command is not(37 or 39 or 119 or 120) ||
+        if(parts.Length!=3 || !ulong.TryParse(parts[0],out var accountId) || !ushort.TryParse(parts[1],out var command) || !IsPaidHistoryCommand(command) ||
             receipt.Format!=PaidHistoryFormat || receipt.PolicySha256!=PaidHistoryPolicySha256 || receipt.AccountId!=accountId || receipt.Command!=command ||
             receipt.RuleVersion!=operation.EquipmentRuleVersion || receipt.SourceSha256!=operation.EquipmentSourceSha256 ||
             operation.ReceiptFormat!=PaidHistoryFormat || receipt.Request is not{Length:>0} || receipt.Response is not{Length:>0} ||
@@ -117,35 +161,48 @@ public sealed partial class EquipmentService
         var before=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);var after=EnterWorldResponse.Parser.ParseFrom(receipt.WorldAfter);
         if(before.Profile.Baseline.Role.PlayerId!=accountId || after.Profile.Baseline.Role.PlayerId!=accountId)
             throw new InvalidDataException("Equipment payment snapshots belong to another account.");
-        var prior=PaidAccount(data,accountId,receipt.InvestmentBefore,receipt.CursorsBefore);
-        var next=PaidAccount(data,accountId,receipt.InvestmentAfter,receipt.CursorsAfter);
+        // The actor can be a historical snapshot; use the actual source owner once for its entire prefix.
+        owner??=data.Accounts.Single(row=>row.AccountId==accountId);
+        if(owner.AccountId!=accountId)throw new InvalidDataException("Equipment paid history mixed authenticated owners.");
+        var prior=PaidAccount(owner,receipt.InvestmentBefore,receipt.CursorsBefore);
+        var next=PaidAccount(owner,receipt.InvestmentAfter,receipt.CursorsAfter);
         ValidateInvestmentShape(prior,before);ValidateInvestments(prior,before,catalog);ValidateInvestmentShape(next,after);ValidateInvestments(next,after,catalog);
-        var expected=before.Clone();var expectedAccount=PaidAccount(data,accountId,receipt.InvestmentBefore,receipt.CursorsBefore);
-        ByteString operationId;
-        if(command is 39 or 120)operationId=ValidatePaidGrowth(receipt,expectedAccount,expected,after,catalog);
-        else operationId=ValidatePaidRecovery(data,operation,receipt,expectedAccount,expected,after,catalog);
+        var expected=before.Clone();var expectedAccount=PaymentAccount(owner,new(prior.EquipmentInvestments!),new(prior.EquipmentPaidCursors!));
+        var (operationId,targets)=command is 39 or 120
+            ?ValidatePaidGrowth(receipt,expectedAccount,expected,after,next.EquipmentInvestments!,catalog)
+            :ValidatePaidRecovery(data,operation,receipt,expectedAccount,expected,after,catalog);
         if(operationId.Length!=16 || parts[2]!=Convert.ToHexString(operationId.Span))throw new InvalidDataException("Equipment payment request operation differs from its real ledger key.");
         if(!expected.Wallet.Equals(after.Wallet)||!expected.Inventory.Equals(after.Inventory)||!AllEquipment(expected).SequenceEqual(AllEquipment(after)) ||
             !InvestmentMapsEqual(expectedAccount.EquipmentInvestments!,next.EquipmentInvestments!) || !expectedAccount.EquipmentPaidCursors!.OrderBy(row=>row.Key).SequenceEqual(next.EquipmentPaidCursors!.OrderBy(row=>row.Key)))
             throw new InvalidDataException("Equipment payment receipt does not close its exact full before/after costs, instances and investments.");
+        return (before,after,prior,next,targets);
     }
     private static bool InvestmentMapsEqual(Dictionary<ulong,EquipmentInvestment> left,Dictionary<ulong,EquipmentInvestment> right)=>
         left.Keys.ToHashSet().SetEquals(right.Keys)&&left.All(row=>InvestmentKey(row.Value).AsSpan().SequenceEqual(InvestmentKey(right[row.Key])));
-    private static AccountRecord PaidAccount(SaveData data,ulong accountId,byte[] investments,byte[] cursors)
+    private static AccountRecord PaidAccount(AccountRecord owner,byte[] investments,byte[] cursors)
     {
-        var owner=data.Accounts.Single(row=>row.AccountId==accountId);
-        var copy=new AccountRecord{AccountId=owner.AccountId,Username=owner.Username,PasswordSalt=owner.PasswordSalt,PasswordHash=owner.PasswordHash,
-            ResumeCredential=owner.ResumeCredential,RegistrationId=owner.RegistrationId,RegistrationRequestHash=owner.RegistrationRequestHash};
-        copy.EquipmentInvestments=PaidInvestments(investments);copy.EquipmentPaidCursors=PaidCursors(cursors);
-        if(copy.EquipmentPaidCursors.Any(row=>row.Key==0||row.Value==0))throw new InvalidDataException("Equipment paid cursors require real nonzero instance and commit ordinals.");return copy;
+        var map=PaidInvestments(investments);var ordinals=PaidCursors(cursors);
+        if(ordinals.Any(row=>row.Key==0||row.Value==0))throw new InvalidDataException("Equipment paid cursors require real nonzero instance and commit ordinals.");
+        return PaymentAccount(owner,map,ordinals);
     }
-    private static ByteString ValidatePaidGrowth(EquipmentPaidReceipt receipt,AccountRecord account,EnterWorldResponse expected,EnterWorldResponse after,EquipmentCatalog catalog)
+    private static AccountRecord PaymentAccount(AccountRecord owner,Dictionary<ulong,EquipmentInvestment> investments,Dictionary<ulong,ulong> cursors)=>
+        new(){AccountId=owner.AccountId,Username=owner.Username,PasswordSalt=owner.PasswordSalt,PasswordHash=owner.PasswordHash,
+            ResumeCredential=owner.ResumeCredential,RegistrationId=owner.RegistrationId,RegistrationRequestHash=owner.RegistrationRequestHash,
+            EquipmentInvestments=investments,EquipmentPaidCursors=cursors};
+
+    private static (ByteString OperationId,ulong[] Targets) ValidatePaidGrowth(EquipmentPaidReceipt receipt,AccountRecord account,
+        EnterWorldResponse expected,EnterWorldResponse after,Dictionary<ulong,EquipmentInvestment> investmentsAfter,EquipmentCatalog catalog)
     {
-        var response=AdvanceEquipmentGrowthResponse.Parser.ParseFrom(receipt.Response);var before=expected.Clone();
+        var response=AdvanceEquipmentGrowthResponse.Parser.ParseFrom(receipt.Response);var playerLevel=expected.Profile.Baseline.Role.Level;
         AdvanceEquipmentGrowthRequest? request=null;RefineEquipmentBatchRequest? refine=null;ulong id;ByteString operationId;
         if(receipt.Command==39){request=AdvanceEquipmentGrowthRequest.Parser.ParseFrom(receipt.Request);id=request.EquipmentInstanceId;operationId=request.ActionId;}
         else{refine=RefineEquipmentBatchRequest.Parser.ParseFrom(receipt.Request);id=refine.EquipmentInstanceId;operationId=refine.OperationId;}
-        var item=RequireEquipment(AllEquipment(expected),id);var original=item.Clone();var investment=BeginInvestment(account,item);uint applied=0,critical=0,gain;
+        var item=RequireEquipment(AllEquipment(expected),id);var original=item.Clone();
+        // Growth edits only this investment. Removal/rebirth edits its own map or appends to a new trail.
+        if(account.EquipmentInvestments!.TryGetValue(id,out var prior))account.EquipmentInvestments[id]=new(){
+            SoulCoins=prior.SoulCoins,RefineMaterials=new(prior.RefineMaterials),LateSteps=[..prior.LateSteps],
+            LateRuleVersion=prior.LateRuleVersion,LateSourceSha256=prior.LateSourceSha256};
+        var investment=BeginInvestment(account,item);uint applied=0,critical=0,gain;
         var costCoins=new Dictionary<uint,ulong>();var costItems=new Dictionary<uint,ulong>();
         void Add(Dictionary<uint,ulong> target,uint identity,ulong quantity){target[identity]=checked(target.GetValueOrDefault(identity)+quantity);}
         if(request?.GrowthType is EquipmentGrowthType.Star or EquipmentGrowthType.Quench or EquipmentGrowthType.Advance or EquipmentGrowthType.GodQuench)
@@ -153,9 +210,9 @@ public sealed partial class EquipmentService
             if(receipt.RuleVersion!=EquipmentCatalog.LateVersion || receipt.SourceSha256!=EquipmentCatalog.LateManifestSha256 ||
                 request.GrowthType==EquipmentGrowthType.Star&&request.DesiredTotal is not(1 or 10) || request.GrowthType==EquipmentGrowthType.Quench&&request.DesiredTotal is not(1 or 5) ||
                 request.GrowthType is EquipmentGrowthType.Advance or EquipmentGrowthType.GodQuench&&request.DesiredTotal!=1 ||
-                request.GrowthType==EquipmentGrowthType.Quench&&before.Profile.Baseline.Role.Level<60 || request.GrowthType==EquipmentGrowthType.GodQuench&&before.Profile.Baseline.Role.Level<120)
+                request.GrowthType==EquipmentGrowthType.Quench&&playerLevel<60 || request.GrowthType==EquipmentGrowthType.GodQuench&&playerLevel<120)
                 throw new InvalidDataException("Equipment payment request violates its exact late source gate or batch contract.");
-            var actual=PaidInvestments(receipt.InvestmentAfter)[id];var steps=actual.LateSteps.Skip(investment.LateSteps.Count).ToArray();
+            var steps=investmentsAfter[id].LateSteps.Skip(investment.LateSteps.Count).ToArray();
             if(steps.Length==0 || steps.Length>request.DesiredTotal)throw new InvalidDataException("Equipment paid steps do not match actual requested attempts.");
             foreach(var step in steps)
             {
@@ -180,7 +237,7 @@ public sealed partial class EquipmentService
         {
             if(response.PreviousEquipmentDefinitionId!=0||response.QualityUpgraded||response.StageComplete)throw new InvalidDataException("Basic strengthening response invents a late definition evolution.");
             if(request.GrowthType!=EquipmentGrowthType.Strengthen || request.Option!=0 || request.DesiredTotal==0 || receipt.RuleVersion!=EquipmentCatalog.Version || receipt.SourceSha256!=EquipmentCatalog.CatalogSha256)throw new InvalidDataException("Equipment basic paid request has incompatible source selectors.");
-            var maximum=Math.Min(before.Profile.Baseline.Role.Level*2,catalog.MaximumStrengthenLevel);
+            var maximum=Math.Min(playerLevel*2,catalog.MaximumStrengthenLevel);
             while(applied<request.DesiredTotal&&item.Level<maximum)
             {
                 var cost=catalog.StrengthenCost(item.Level+1,item.Quality);var coins=expected.Wallet.Baseline.Currencies.Single(row=>row.CurrencyId==2);if(coins.Balance<cost)break;
@@ -192,7 +249,7 @@ public sealed partial class EquipmentService
         {
             if(response.PreviousEquipmentDefinitionId!=0||response.QualityUpgraded||response.StageComplete)throw new InvalidDataException("Basic refinement response invents a late definition evolution.");
             var counts=refine!.MaterialCounts;var total=counts.Aggregate(0uL,(sum,value)=>checked(sum+value));
-            if(counts.Count is not(4 or 5)||total is 0 or >uint.MaxValue||before.Profile.Baseline.Role.Level<30||item.RefineLevel>=80 ||
+            if(counts.Count is not(4 or 5)||total is 0 or >uint.MaxValue||playerLevel<30||item.RefineLevel>=80 ||
                 receipt.RuleVersion!=(counts.Count==5?EquipmentRefinementSource.Version:EquipmentCatalog.Version) || receipt.SourceSha256!=(counts.Count==5?EquipmentRefinementSource.ManifestSha256:EquipmentCatalog.CatalogSha256))throw new InvalidDataException("Equipment refinement payment violates its fixed source slots or source gate.");
             for(var index=0;index<counts.Count;index++)if(counts[index]>0)
             {var material=catalog.RefineMaterials[index];Add(costItems,material.ItemId,counts[index]);investment.RefineMaterials[material.ItemId]=checked(investment.RefineMaterials.GetValueOrDefault(material.ItemId)+counts[index]);item.RefineExperience=checked(item.RefineExperience+material.Experience*counts[index]);}
@@ -204,7 +261,7 @@ public sealed partial class EquipmentService
         if(applied==0 || response.ActionId!=operationId || response.Replayed || response.ProcessedTotal!=applied||response.AppliedTotal!=applied||response.CumulativeCriticalHits!=critical||response.CumulativeLevelGain!=gain||!response.Equipment.Equals(item)||
             !response.CurrencyBalances.SequenceEqual(after.Wallet.Baseline.Currencies) || !response.ItemStacks.Select(row=>row.ItemId).ToHashSet().SetEquals(catalog.GrowthMaterialIds) || response.ItemStacks.Count!=catalog.GrowthMaterialIds.Count ||
             response.ItemStacks.Any(row=>row.Quantity!=(after.Inventory.Baseline.Items.SingleOrDefault(value=>value.ItemId==row.ItemId)?.Quantity??0)))throw new InvalidDataException("Equipment paid growth response differs from actual steps, materials or final source state.");
-        return operationId;
+        return (operationId,[id]);
     }
     private static bool CanPayHistory(EnterWorldResponse world,Dictionary<uint,ulong> currencies,Dictionary<uint,ulong> items)=>
         currencies.All(row=>world.Wallet.Baseline.Currencies.SingleOrDefault(value=>value.CurrencyId==row.Key)?.Balance>=row.Value)&&items.All(row=>(world.Inventory.Baseline.Items.SingleOrDefault(value=>value.ItemId==row.Key)?.Quantity??0)>=row.Value);
@@ -214,9 +271,6 @@ public sealed partial class EquipmentService
         foreach(var row in currencies)world.Wallet.Baseline.Currencies.Single(value=>value.CurrencyId==row.Key).Balance-=row.Value;
         foreach(var row in items){var stack=world.Inventory.Baseline.Items.Single(value=>value.ItemId==row.Key);stack.Quantity-=row.Value;if(stack.Quantity==0)world.Inventory.Baseline.Items.Remove(stack);}
     }
-    private static ulong[] PaidTargets(EquipmentPaidReceipt receipt,SaveData data)=>receipt.Command switch{
-        39=>[AdvanceEquipmentGrowthRequest.Parser.ParseFrom(receipt.Request).EquipmentInstanceId],120=>[RefineEquipmentBatchRequest.Parser.ParseFrom(receipt.Request).EquipmentInstanceId],
-        37=>SellEquipmentRequest.Parser.ParseFrom(receipt.Request).EquipmentInstanceIds.ToArray(),119=>PaidPreview(data,receipt,ConfirmEquipmentRecoveryRequest.Parser.ParseFrom(receipt.Request)).Items.Select(row=>row.InstanceId).ToArray(),_=>throw new InvalidDataException("Unsupported equipment payment command.")};
     private static RecoveryPreview PaidPreview(SaveData data,EquipmentPaidReceipt receipt,ConfirmEquipmentRecoveryRequest request)
     {
         if(request.PreviewToken.Length<=32)throw new InvalidDataException("Equipment paid recovery preview is incomplete.");var payload=request.PreviewToken.Span[..^32];
@@ -224,7 +278,8 @@ public sealed partial class EquipmentService
         var preview=JsonSerializer.Deserialize<RecoveryPreview>(payload)??throw new InvalidDataException("Equipment recovery preview is null.");
         if(preview.AccountId!=receipt.AccountId || preview.RuleVersion!=receipt.RuleVersion || preview.SourceSha256!=receipt.SourceSha256)throw new InvalidDataException("Equipment paid recovery preview belongs to another account or source.");return preview;
     }
-    private static ByteString ValidatePaidRecovery(SaveData data,OperationRecord operation,EquipmentPaidReceipt receipt,AccountRecord account,EnterWorldResponse expected,EnterWorldResponse after,EquipmentCatalog catalog)
+    private static (ByteString OperationId,ulong[] Targets) ValidatePaidRecovery(SaveData data,OperationRecord operation,EquipmentPaidReceipt receipt,
+        AccountRecord account,EnterWorldResponse expected,EnterWorldResponse after,EquipmentCatalog catalog)
     {
         if(receipt.Command==37)
         {
@@ -236,7 +291,7 @@ public sealed partial class EquipmentService
             RemoveRecovered(account,expected,selected);
             foreach(var item in selected)MarkPaid(account,item.EquipmentInstanceId);
             if(response.Replayed || !response.RemovedEquipmentInstanceIds.SequenceEqual(selected.Select(row=>row.EquipmentInstanceId)) || !response.CurrencyBalances.SequenceEqual(after.Wallet.Baseline.Currencies))throw new InvalidDataException("Equipment sale payment response differs from its exact owned bodies and refund.");
-            return request.OperationId;
+            return (request.OperationId,request.EquipmentInstanceIds.ToArray());
         }
         var confirm=ConfirmEquipmentRecoveryRequest.Parser.ParseFrom(receipt.Request);var preview=PaidPreview(data,receipt,confirm);RequireRecoverySelection(preview.Mode,preview.Items.Select(row=>row.InstanceId));
         if(operation.CommittedAtMs<0 || (ulong)operation.CommittedAtMs>=preview.ExpiresAtMs)throw new InvalidDataException("Equipment actual recovery committed after its authenticated preview expired.");
@@ -259,7 +314,7 @@ public sealed partial class EquipmentService
         if(result.Replayed || !result.RemovedEquipmentInstanceIds.SequenceEqual(items.Select(row=>row.EquipmentInstanceId)) || !result.CreatedEquipment.SequenceEqual(created) || !result.Refunds.SequenceEqual(refunds) ||
             !result.CurrencyBalances.SequenceEqual(after.Wallet.Baseline.Currencies) || !result.ItemStacks.Select(row=>row.ItemId).SequenceEqual(refunds.Where(row=>row.Kind==EquipmentRecoveryResourceKind.Item).Select(row=>row.DefinitionId)) ||
             result.ItemStacks.Any(row=>row.Quantity!=after.Inventory.Baseline.Items.Single(value=>value.ItemId==row.ItemId).Quantity))throw new InvalidDataException("Equipment actual recovery result differs from its paid single-consumption source contract.");
-        return confirm.OperationId;
+        return (confirm.OperationId,preview.Items.Select(row=>row.InstanceId).ToArray());
     }
     private static void RequireRecoveryReceiptSource(EquipmentPaidReceipt receipt,AccountRecord account,EquipmentInstance[] items)
     {

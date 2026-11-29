@@ -38,16 +38,18 @@ public sealed partial class FieldFightService
                 if (command != 0 || record.FieldFightTransaction is not null || fact.SourceSha256 != FieldFightCatalog.SourceSha256 ||
                     fact.BeforeAccount is not { Length: > 0 } || fact.BeforeState is null || fact.EndedSlot is null ||
                     fact.BeforeReceiptCount < 0 || !Hex(fact.BeforeReceiptSha256) || !Hex(fact.AfterAccountSha256) ||
-                    fact.Kind is not ("expired" or "rest-day" or "displaced") || fact.EndedSlot.OwnerId == 0 ||
+                    fact.Kind is not ("expired" or "rest-day" or "displaced" or "mode-switch") || fact.EndedSlot.OwnerId == 0 ||
                     fact.TerminalAtMs < fact.EndedSlot.StartedAtMs || fact.TerminalAtMs > record.CommittedAtMs ||
                     record.CommittedAtMs < fact.BeforeState.LastAtMs || Before(fact.BeforeAccount).AccountId != fact.EndedSlot.OwnerId ||
                     record.RequestSha256 != FormationReceiptPolicy.Hash(EventCause(fact)) ||
                     key != EventKey(fact.EndedSlot, fact.Kind, fact.TerminalAtMs, fact.CauseOperationKey) ||
                     !record.Response.AsSpan().SequenceEqual(EventResponse(fact, key)))
                     throw new InvalidDataException("Field settlement owner/source/time/request/reward differs.");
-                if (fact.Kind != "displaced" && (fact.TerminalAtMs != Terminal(fact.EndedSlot) || fact.CauseOperationKey != fact.EndedSlot.OccupationKey ||
+                if (fact.Kind is "expired" or "rest-day" && (fact.TerminalAtMs != Terminal(fact.EndedSlot) || fact.CauseOperationKey != fact.EndedSlot.OccupationKey ||
                     fact.Kind != (fact.TerminalAtMs < fact.EndedSlot.EndsAtMs ? "rest-day" : "expired")))
                     throw new InvalidDataException("Field terminal settlement cutoff/reason differs.");
+                if (fact.Kind == "mode-switch" && (fact.TerminalAtMs > Terminal(fact.EndedSlot) || fact.CauseOperationKey != fact.EndedSlot.OccupationKey))
+                    throw new InvalidDataException("Field mode-switch settlement cutoff/reason differs.");
                 if (fact.Kind == "displaced" && (fact.TerminalAtMs != record.CommittedAtMs || fact.TerminalAtMs >= Terminal(fact.EndedSlot) ||
                     fact.TerminalAtMs < fact.EndedSlot.ProtectUntilMs))
                     throw new InvalidDataException("Field displacement happened outside the real challenge interval.");

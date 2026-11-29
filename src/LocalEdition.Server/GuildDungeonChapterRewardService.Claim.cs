@@ -28,10 +28,30 @@ public sealed partial class GuildDungeonChapterRewardService(LocalStore store,Ti
         JsonSerializer.SerializeToUtf8Bytes(new { state.Version,state.SourceSha256,state.ActivatedAtMs,state.ActivationBeforeSha256 })));
     internal static void SealActivation(SaveData data)=>Require(data).ActivationSignature=ActivationSignature(data,Require(data));
     public static bool Claimed(SaveData data,ulong id,uint chapter)=>data.GuildDungeonChapterRewards?.Claims.ContainsKey(ClaimKey(id,chapter))==true;
-    public static ulong Earned(SaveData data,ulong id,GuildExpectation expected,string? day=null)=>
-        data.Operations.Values.Where(IsReceipt).Select(row=>row.GuildDungeonChapterRewardReceipt!)
-            .Where(row=>row.AccountId==id && row.Expected==expected && (day is null || GuildDungeonService.Day(DateTimeOffset.FromUnixTimeMilliseconds(row.AtMs))==day))
-            .Aggregate(0uL,(sum,row)=>checked(sum+GuildFeatureActionResponse.Parser.ParseFrom(row.Response).Grant.Rewards.Where(reward=>reward.RewardType==57).Aggregate(0uL,(income,reward)=>checked(income+reward.Quantity))));
+    private static IEnumerable<GuildDungeonChapterRewardReceipt> EarnedReceipts(SaveData data) =>
+        data.Operations.Values.Where(IsReceipt).Select(row=>row.GuildDungeonChapterRewardReceipt!);
+    private static ulong RewardContribution(GuildDungeonChapterRewardReceipt row) =>
+        GuildFeatureActionResponse.Parser.ParseFrom(row.Response).Grant.Rewards.Where(reward=>reward.RewardType==57)
+            .Aggregate(0UL,(income,reward)=>checked(income+reward.Quantity));
+    public static ulong Earned(SaveData data,ulong id,GuildExpectation expected,string? day=null) =>
+        EarnedReceipts(data).Where(row=>row.AccountId==id && row.Expected==expected &&
+            (day is null || GuildDungeonService.Day(DateTimeOffset.FromUnixTimeMilliseconds(row.AtMs))==day))
+            .Aggregate(0UL,(sum,row)=>checked(sum+RewardContribution(row)));
+    internal static ILookup<(ulong AccountId,GuildExpectation Expected),GuildDungeonChapterRewardReceipt> EarnedIndex(SaveData data) =>
+        EarnedReceipts(data).ToLookup(row=>(row.AccountId,row.Expected));
+    internal static (ulong Total,ulong Daily) EarnedTotals(SaveData data,ulong id,GuildExpectation expected,string day) =>
+        EarnedTotals(EarnedReceipts(data).Where(row=>row.AccountId==id && row.Expected==expected),day);
+    internal static (ulong Total,ulong Daily) EarnedTotals(IEnumerable<GuildDungeonChapterRewardReceipt> rows,string day)
+    {
+        ulong total=0,daily=0;
+        foreach(var row in rows)
+        {
+            var earned=RewardContribution(row);
+            total=checked(total+earned);
+            if(GuildDungeonService.Day(DateTimeOffset.FromUnixTimeMilliseconds(row.AtMs))==day)daily=checked(daily+earned);
+        }
+        return(total,daily);
+    }
     private static void Request(GuildFeatureActionRequest request,GuildExpectation expected)
     {
         if(request.OpId.Length!=16 || request.Kind!=GuildFeatureActionKind.ClaimDungeonReward || request.Quantity!=1 || request.TargetId is <1 or >90 ||
@@ -86,7 +106,7 @@ public sealed partial class GuildDungeonChapterRewardService(LocalStore store,Ti
             data.Operations.Add(key,record);
             grant=GuildResearchPublication.Stamp(grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);
             response.Grant=grant;response.JsonPayload=Mutation(data,id,expected,false,request.TargetId,rows);var bytes=response.ToByteArray();record.Response=bytes;record.GuildDungeonChapterRewardReceipt=receipt with { Response=bytes };
-            FormationReceiptPolicy.AddCurrent(data,key,record);return response;
+            store.RegisterFinalReceipt(data,key,record);return response;
         });
     }
 }

@@ -194,10 +194,10 @@ public sealed partial class DragonLegendService
         var byMember = new Dictionary<ulong, DragonLegendSeatBonus>(roles.Length);
         uint activeCount = 0, friendCount = 0, guildCount = 0;
 
-        foreach (var role in roles)
+        foreach (var role in roles.Where(row => row.Bot is null))
         {
             var memberId = role.Fighter.AccountId;
-            var score = DailyScoreForAccount(role.Before, day);
+            var score = DailyScoreForAccount(role.RealBefore(), day);
             var hasActive = score >= ActiveScoreThreshold;
             var hasFriend = memberId != leaderId && wasFriend(leaderId, memberId);
             var memberGuildId = ActiveGuildIdHistorical(data, guildNextSequence, memberId, at);
@@ -220,34 +220,9 @@ public sealed partial class DragonLegendService
     private static (HashSet<ulong> MvpAccountIds, string[] MvpNames) ComputeMatchMvps(
         DragonLegendBattleRole[] first,
         DragonLegendBattleRole[] second,
-        DragonLegendFight fight)
-    {
-        var winningTeam = fight.FirstWon ? first : second;
-        var winningIsFirst = fight.FirstWon;
-        var scored = winningTeam
-            .Select(role =>
-            {
-                var pos = role.Fighter.Position;
-                var wins = fight.Rounds.Count(round =>
-                    round.FirstWon == winningIsFirst &&
-                    (winningIsFirst ? round.FirstPosition : round.SecondPosition) == pos);
-                var name = WorldService.ReadSavedWorld(role.Before).Profile.Baseline.Role.Name;
-                return (AccountId: role.Fighter.AccountId, Position: pos, Wins: wins, Name: name);
-            })
-            .ToArray();
-
-        var maxWins = scored.Length == 0 ? 0 : scored.Max(x => x.Wins);
-        if (maxWins <= 0)
-            return ([], []);
-
-        var selected = scored
-            .Where(x => x.Wins == maxWins)
-            .OrderBy(x => x.Position)
-            .Take(2)
-            .ToArray();
-
-        return (selected.Select(x => x.AccountId).ToHashSet(), selected.Select(x => x.Name).ToArray());
-    }
+        DragonLegendFight fight) =>
+        // All-real matches keep the original scoring; F29 robot seats never compete for MVP.
+        DragonLegendBotFill.Mvps(first, second, fight, role => WorldService.ReadSavedWorld(role.RealBefore()).Profile.Baseline.Role.Name);
 
     private void ValidateBattleTeamBonuses(
         SaveData data,
@@ -267,8 +242,11 @@ public sealed partial class DragonLegendService
         if (battle.BonusRuleVersion != BonusRuleVersion || battle.MvpNames is null)
             throw new InvalidDataException($"Post-Phase2B DragonLegend match {battle.Id} lacks required bonus version or MVP list.");
 
+        var robots = battle.BotFillRuleVersion is not null;
         var firstSummary = ComputeTeamBonusReplay(data, battle.FirstLeader, battle.First, battle.AtMs, wasFriend, guildNextSequence);
-        var secondSummary = ComputeTeamBonusReplay(data, battle.SecondLeader, battle.Second, battle.AtMs, wasFriend, guildNextSequence);
+        var secondSummary = robots
+            ? new DragonLegendTeamBonusSummary(0, 0, 0, 0, battle.SecondLeader, 0, new Dictionary<ulong, DragonLegendSeatBonus>())
+            : ComputeTeamBonusReplay(data, battle.SecondLeader, battle.Second, battle.AtMs, wasFriend, guildNextSequence);
         var (expectedMvpIds, expectedMvpNames) = ComputeMatchMvps(battle.First, battle.Second, battle.Fight);
 
         if (battle.FirstBonusPercent != firstSummary.TotalBonusPercent ||
@@ -282,7 +260,7 @@ public sealed partial class DragonLegendService
 
         void CheckSide(DragonLegendBattleRole[] roles, DragonLegendTeamBonusSummary summary, bool won)
         {
-            foreach (var role in roles)
+            foreach (var role in roles.Where(row => row.Bot is null))
             {
                 var bonus = role.Bonus ?? throw new InvalidDataException($"DragonLegend participant {role.Fighter.AccountId} lacks frozen Bonus fact.");
                 var seat = summary.ByMember[role.Fighter.AccountId];

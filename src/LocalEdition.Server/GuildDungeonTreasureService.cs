@@ -121,7 +121,7 @@ public sealed partial class GuildDungeonTreasureService(LocalStore store,TimePro
             data.Operations.Add(key,record);
             response.Grant=GuildResearchPublication.Stamp(grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);
             response.JsonPayload=Mutation(data,id,expected,false,receipt,[row]);var bytes=response.ToByteArray();record.Response=bytes;record.GuildDungeonTreasureReceipt=receipt with { Response=bytes };
-            FormationReceiptPolicy.AddCurrent(data,key,record);return response;
+            store.RegisterFinalReceipt(data,key,record);return response;
         });
     }
 }

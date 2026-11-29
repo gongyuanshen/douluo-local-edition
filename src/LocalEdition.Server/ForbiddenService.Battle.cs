@@ -27,7 +27,7 @@ public sealed partial class ForbiddenService
             expected.JobId != 0 || expected.TreasureId != 0 || expected.TargetAccountId != 0 || expected.LandId != 0 || expected.QuotedDiamondCost != 0 || expected.Phase != 0)
             throw new CommandRejectedException(ResultCode.BadPayload, "Forbidden battle requires only the actual account/source/run or conquest-land identity for its explicit mode.");
         var key = $"{accountId}/139/{Convert.ToHexString(request.OpId.Span)}"; var hash = Hash(request.ToByteArray());
-        return store.Commit(data =>
+        return store.CommitWithBattleEquipmentKeys(accountId,(data,equipmentKeys) =>
         {
             var (account, world, progress) = Read(data, accountId);
             if (data.Operations.TryGetValue(key, out var old))
@@ -41,7 +41,7 @@ public sealed partial class ForbiddenService
             }
             var accepted = clock.GetUtcNow(); ResourceRecovery.Settle(world, accepted);
             var reducer = new ForbiddenService(this, new ReceiptTime(accepted.ToUnixTimeMilliseconds()), draw);
-            var (response, receipt) = reducer.ReduceForbiddenBattle(data, account, world, request, expected, data);
+            var (response, receipt) = reducer.ReduceForbiddenBattle(data, account, world, request, expected, data, committedEquipmentKeys:equipmentKeys);
             data.Operations.Add(key, new OperationRecord { RequestSha256 = hash, Response = receipt.Response, CommittedAtMs = receipt.AtMs,
                 ReceiptFormat = ForbiddenCatalog.Version, ForbiddenRuleVersion = ForbiddenCatalog.Version, ForbiddenSourceSha256 = ForbiddenCatalog.ManifestSha256,
                 ForbiddenReceipt = receipt, ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256 });
@@ -53,7 +53,8 @@ public sealed partial class ForbiddenService
     // The same source reducer serves actual transactions and detached verification.
     // It never calls Commit, authenticates a header or signs reconstructed history.
     private (BattleResult Response, ForbiddenReceipt Receipt) ReduceForbiddenBattle(SaveData data, AccountRecord account, EnterWorldResponse world,
-        StartForbiddenLandBattleRequest request, ForbiddenBusinessBinding expected, SaveData history, SoulCoreBattleRoleInputs.HistorySelection? historyKeys = null)
+        StartForbiddenLandBattleRequest request, ForbiddenBusinessBinding expected, SaveData history, SoulCoreBattleRoleInputs.HistorySelection? historyKeys = null,
+        IReadOnlyList<string>? committedEquipmentKeys = null, FormationReceiptPolicy.StartupAudit? startupAudit = null)
     {
         var accountId = account.AccountId; var progress = account.Forbidden!; var patrol = request.PatrolLandId != 0; var extreme = request.Extreme;
         if (!progress.Opened) throw new CommandRejectedException(ResultCode.ActivityUnavailable, "Forbidden battle requires its explicitly opened actual domain state.");
@@ -78,7 +79,10 @@ public sealed partial class ForbiddenService
         var stage = catalog.Table(extreme ? "sjzdjxtz" : patrol ? "jdxl" : "sjzdmonster")[patrol ? request.PatrolLandId : request.FloorId];
         if (!patrol && !extreme && ForbiddenCatalog.U(stage, "layerid") != progress.ActiveRun!.LayerId)
             throw new InvalidDataException("Active forbidden run/room source layer mismatch.");
-        var currentPlayers = dungeon.Value.PrepareCurrentBattlePlayers(history, account, world, clock.GetUtcNow(), historyKeys);
+        var now = clock.GetUtcNow();
+        var currentPlayers = committedEquipmentKeys is null
+            ? dungeon.Value.PrepareCurrentBattlePlayers(history, account, world, now, historyKeys, startupAudit: startupAudit)
+            : dungeon.Value.PrepareCurrentBattlePlayersWithEquipmentKeys(history, account, world, now, committedEquipmentKeys);
         var players = patrol || extreme ? currentPlayers : WithRunAttributes(currentPlayers, state);
         Bind(account, world); state = world.ForbiddenLand.Baseline;
         var before = Copy(account); before.World = world.ToByteArray();

@@ -62,7 +62,7 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
                 ResourceRuleVersion=BanxiaResourceCatalog.Version,ResourceSourceSha256=BanxiaResourceCatalog.ManifestSha256,
                 Response=result.ToByteArray(),PrivilegeInvestmentTransaction=fact};
             ValidateOperation(record,key,179);
-            RefreshHome(data,world,now);account.World=world.ToByteArray();data.Operations.Add(key,record);FormationReceiptPolicy.AddCurrent(data,key,record);
+            RefreshHome(data,world,now);account.World=world.ToByteArray();data.Operations.Add(key,record);store.RegisterFinalReceipt(data,key,record);
             return result;
         });
     }

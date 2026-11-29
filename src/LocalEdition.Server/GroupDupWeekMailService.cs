@@ -101,7 +101,19 @@ public sealed class GroupDupWeekMailService(LocalStore store, TimeProvider clock
     {
         var state = data.GroupDupWeekMail ?? throw new InvalidDataException("GroupDup week mail has no signed activation.");
         RequireSignature(data, state);
-        var source = AwardMail(state, mail.MailId);
+        VerifyMail(account, mail, AwardMail(state, mail.MailId));
+    }
+
+    internal static Action<ulong, MailEntry> CreateMailVerifier(SaveData data) =>
+        MailService.IndexedVerifier<ulong, GroupDupWeekMailAward>(
+            () => data.GroupDupWeekMail?.Settlements.SelectMany(row => row.Awards)
+                .ToLookup(row => MailEntry.Parser.ParseFrom(row.Mail).MailId),
+            (_, mail) => mail.MailId, mail => mail.Title == MailTitle,
+            () => RequireSignature(data, data.GroupDupWeekMail ?? throw new InvalidDataException("GroupDup week mail has no signed activation.")),
+            VerifyMail);
+
+    private static void VerifyMail(ulong account, MailEntry mail, GroupDupWeekMailAward? source)
+    {
         if (source is null || source.AccountId != account || !Immutable(mail).AsSpan().SequenceEqual(source.Mail))
             throw new InvalidDataException("GroupDup week mail differs from its exact signed owner or attachment.");
     }
@@ -160,11 +172,13 @@ public sealed class GroupDupWeekMailService(LocalStore store, TimeProvider clock
         if (expected.Count != 0) throw new InvalidDataException("GroupDup week mail is missing an actual settled mailbox entry.");
     }
 
-    public static void ValidateSourceReceipts(SaveData data)
+    public static void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal static void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         ValidateState(data);
         if (data.GroupDupWeekMail is not { } state || state.Settlements.Count == 0) return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         var sources = ReadProtectedBattles(data);
         foreach (var settled in state.Settlements)
         {
@@ -201,6 +215,12 @@ public sealed class GroupDupWeekMailService(LocalStore store, TimeProvider clock
             if (operation.GroupDupReceipt is { Battle: { } bytes } receipt)
                 result.Add((new(entry.OperationKey, entry.RecordSha256, receipt.Sequence, receipt.AtMs),
                     ProtectedBattleScores(entry, operation, receipt, bytes)));
+            else if (operation.GroupDupCrossSettlement is { } cs)
+            {
+                var personal = GroupDupSettlement.Parser.ParseFrom(cs.Personal.Settlement);
+                result.Add((new(entry.OperationKey, entry.RecordSha256, cs.HomeSequence, cs.AtMs),
+                    [new GroupDupRankEntry(entry.AccountId, personal.Score)]));
+            }
         }
         return result.ToArray();
     }

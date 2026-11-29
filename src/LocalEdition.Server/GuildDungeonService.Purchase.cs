@@ -16,13 +16,14 @@ public sealed partial class GuildDungeonService
         return store.Commit(data=>
         {
             var state=Require(data);var account=WorldService.RequireAccount(data,id);var world=WorldService.ReadSavedWorld(account);var now=clock.GetUtcNow();var at=now.ToUnixTimeMilliseconds();
-            Gate(data,account,world,expected,at);
+            var progress=Gate(data,account,world,expected,at);
+            var guilds=new GuildService(store,clock,catalogRoot);
             if(data.Operations.TryGetValue(key,out var old))
             {
                 if(!IsReceipt(old)) throw Reject(ResultCode.RequestConflict,"This234 op_id belongs to another actual guild feature.");
                 ValidateCommitted(data,key,old);
                 if(old.RequestSha256!=hash || old.GuildDungeonReceipt!.Expected!=expected) throw Reject(ResultCode.RequestConflict,"Guild dungeon purchase op_id has different actual parameters.");
-                var replay=GuildFeatureActionResponse.Parser.ParseFrom(old.Response);replay.Replayed=true;replay.JsonPayload=Mutation(data,id,expected,true);
+                var replay=GuildFeatureActionResponse.Parser.ParseFrom(old.Response);replay.Replayed=true;replay.JsonPayload=Mutation(data,id,expected,true,world,guilds.Entry(data,id,progress));
                 rewards.Value.Reconcile(replay.Grant,world);return replay;
             }
             if(now.ToOffset(TimeSpan.FromHours(8)).Hour is <10 or >=22) throw Reject(ResultCode.ActivityUnavailable,"Guild dungeon purchases require the10:00–21:59 attack window.");
@@ -34,12 +35,12 @@ public sealed partial class GuildDungeonService
             world.Wallet.Baseline.Currencies.Single(row=>row.CurrencyId==3).Balance=diamonds-cost;
             player.Purchased=checked(player.Purchased+request.Quantity);state.NextSequence=checked(sequence+1);state.ObservedAtMs=at;
             var grant=new ResourceGrantCommit();rewards.Value.Reconcile(grant,world);account.ObservedWorldInteractionAtMs=(ulong)at;account.World=world.ToByteArray();
-            var response=GuildProtocol.Bind(new GuildFeatureActionResponse { JsonPayload=Mutation(data,id,expected,false),Grant=grant },expected);var bytes=response.ToByteArray();
+            var response=GuildProtocol.Bind(new GuildFeatureActionResponse { JsonPayload=Mutation(data,id,expected,false,world,guilds.Entry(data,id,progress)),Grant=grant },expected);var bytes=response.ToByteArray();
             var receipt=new GuildDungeonReceipt(Version,GuildDungeonCatalog.SourceSha256,id,234,sequence,at,expected,data.GuildEconomy!.NextSequence,data.GuildResearch!.NextSequence,
                 0,before,Hash(state),raw,bytes,dayKey,0,0,world.Profile.Baseline.Role.Level,world.Profile.Baseline.VipLevel,[],[],0,0,0,attempts,purchased,
                 diamonds,Balance(world,3),contribution,Balance(world,57),null,null,null,null,null);
             var record=new OperationRecord { ReceiptFormat=Version,GuildDungeonReceipt=receipt,RequestSha256=hash,Response=bytes,CommittedAtMs=at };
-            data.Operations.Add(key,record);FormationReceiptPolicy.AddCurrent(data,key,record);return response;
+            data.Operations.Add(key,record);store.RegisterFinalReceipt(data,key,record);return response;
         });
     }
 }

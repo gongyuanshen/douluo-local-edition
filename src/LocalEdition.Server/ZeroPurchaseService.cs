@@ -84,7 +84,7 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
                 Response = result.ToByteArray(), ZeroPurchaseTransaction = fact, ResourceRuleVersion = BanxiaResourceCatalog.Version,
                 ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256 };
             data.Operations.Add(key, record);
-            FormationReceiptPolicy.AddCurrent(data, key, record);
+            store.RegisterFinalReceipt(data, key, record);
             return result;
         });
     }
@@ -122,11 +122,18 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
         }, data => { SettleDue(data, observedAt); return new object(); });
     }
 
+    internal static bool HasDue(SaveData data, DateTimeOffset now)
+    {
+        if (data.FormationReceiptAudit?.ZeroPurchase is null) return false;
+        RequireClock(data, now);
+        return Due(data, now).Any();
+    }
+
     internal static void SettleDue(SaveData data, DateTimeOffset now)
     {
         if (data.FormationReceiptAudit?.ZeroPurchase is null) return;
         RequireClock(data, now);
-        foreach (var (owner, debt) in Due(data, now).ToArray())
+        foreach (var (owner, debt) in Due(data, now).OrderBy(row => row.Debt.DueAtMs).ThenBy(row => row.Owner).ThenBy(row => row.Debt.TierId).ToArray())
         {
             var account = WorldService.RequireAccount(data, owner);
             var world = WorldService.ReadSavedWorld(account);
@@ -169,10 +176,19 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
 
     private static IEnumerable<(ulong Owner, ZeroPurchaseDebt Debt)> Due(SaveData data, DateTimeOffset now)
     {
-        var mailed = data.Operations.Values.Where(row => row.ZeroPurchaseEvent?.Kind == "mature").Select(row => row.ZeroPurchaseEvent!.PurchaseKey).ToHashSet();
+        var at = now.ToUnixTimeMilliseconds();
         return data.Accounts.Where(row => row.ZeroPurchase is not null).SelectMany(account => account.ZeroPurchase!.Purchases
-            .Where(debt => debt.DueAtMs <= now.ToUnixTimeMilliseconds() && !mailed.Contains(debt.PurchaseKey)).Select(debt => (account.AccountId, debt)))
-            .OrderBy(row => row.debt.DueAtMs).ThenBy(row => row.AccountId).ThenBy(row => row.debt.TierId);
+            .Where(debt => debt.DueAtMs <= at && !HasMatured(data, account.AccountId, debt)).Select(debt => (account.AccountId, debt)));
+    }
+
+    private static bool HasMatured(SaveData data, ulong owner, ZeroPurchaseDebt debt)
+    {
+        var cause = Encoding.UTF8.GetBytes(debt.PurchaseKey);
+        if (!data.Operations.TryGetValue(EventKey(owner, "mature", cause), out var record)) return false;
+        if (record.ReceiptFormat != EventFormat || record.ZeroPurchaseEvent is not { Kind: "mature" } fact ||
+            fact.PurchaseKey != debt.PurchaseKey || !fact.Cause.AsSpan().SequenceEqual(cause))
+            throw new InvalidDataException("Zero-purchase maturity key does not identify the exact paid debt.");
+        return true;
     }
 
     internal static void RefreshHome(SaveData data, EnterWorldResponse world, DateTimeOffset now)
@@ -259,10 +275,19 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
     private static string EventKey(ulong owner, string kind, byte[] cause) => FormattableString.Invariant($"{owner}/{EventNamespace}/{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{Version}/{owner}/{kind}/")).Concat(cause).ToArray()).AsSpan(0, 16))}");
     private static void RequireClock(SaveData data, DateTimeOffset now)
     {
-        var activation = ZeroPurchaseMigration.RequireCurrent(data);
         var at = now.ToUnixTimeMilliseconds();
-        if (at < activation.AtMs || data.Accounts.Any(row => row.ZeroPurchase?.WindowOpenedAtMs > at) || data.Operations.Values.Any(row => IsReceipt(row) && row.CommittedAtMs > at))
-            throw new InvalidDataException("Zero-purchase clock moved behind signed real opening/purchase/mail history.");
+        if (ActivityReceiptReadIndex.ZeroPurchase(data) is { } verified)
+        {
+            // Replay proved every current role opening and all purchase/maturity/claim clocks against this exact audit.
+            if (at >= verified.LastAt) return;
+        }
+        else
+        {
+            var activation = ZeroPurchaseMigration.RequireCurrent(data);
+            if (at >= activation.AtMs && !data.Accounts.Any(row => row.ZeroPurchase?.WindowOpenedAtMs > at) &&
+                !data.Operations.Values.Any(row => IsReceipt(row) && row.CommittedAtMs > at)) return;
+        }
+        throw new InvalidDataException("Zero-purchase clock moved behind signed real opening/purchase/mail history.");
     }
     private static MailEntry BuildMail(ulong owner, ZeroPurchaseDebt debt)
     {
@@ -397,14 +422,18 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
                 if (source.Owner != account.AccountId || !Immutable(mail).AsSpan().SequenceEqual(source.Mail.ToByteArray()) || mail.Claimed != claimed.Contains(mail.MailId))
                     throw new InvalidDataException("Zero-purchase actual mailbox owner/source/claimed flag differs from signed debt and claim.");
             }
-            else if (mail.Title == MailTitle || mailed.ContainsKey(mail.MailId)) throw new InvalidDataException("Zero-purchase mailbox has an unbacked or cross-owner principal.");
+            else if (mailed.ContainsKey(mail.MailId)) throw new InvalidDataException("Zero-purchase signed principal mail appears more than once.");
         }
         if (outstanding.Count != 0) throw new InvalidDataException("Zero-purchase signed principal mail was removed.");
+        ActivityReceiptReadIndex.RecordZeroPurchase(data, last,
+            mailed.ToDictionary(row => row.Key, row => audit.CurrentReceipts[row.Value.Index].OperationKey));
     }
 
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.Validate(data);
+        FormationReceiptPolicy.Validate(data, startupAudit);
         if (data.FormationReceiptAudit?.ZeroPurchase is null) return;
         ValidateState(data);
         foreach (var entry in data.FormationReceiptAudit.CurrentReceipts)
@@ -421,11 +450,18 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
         new MailService(store, clock, catalogRoot).ValidateZeroPurchaseSourceReceipts(data);
     }
 
-    internal static bool IsPrincipalMail(SaveData data, MailEntry mail) => mail.Title == MailTitle || data.Operations.Values.Any(row => row.ZeroPurchaseEvent?.Kind == "mature" && MailEntry.Parser.ParseFrom(row.Response).MailId == mail.MailId);
-    internal static void RequirePrincipalMail(SaveData data, ulong owner, MailEntry mail)
+    internal static ILookup<ulong, KeyValuePair<string, OperationRecord>> IndexPrincipalMailSources(SaveData data)
     {
-        var sources = data.Operations.Where(row => row.Value.ZeroPurchaseEvent?.Kind == "mature" && MailEntry.Parser.ParseFrom(row.Value.Response).MailId == mail.MailId).ToArray();
-        if (sources.Length != 1 || sources[0].Key.Split('/')[0] != owner.ToString(CultureInfo.InvariantCulture) || !Immutable(mail).AsSpan().SequenceEqual(sources[0].Value.Response))
+        if (ActivityReceiptReadIndex.ZeroPurchase(data) is { } verified)
+            return verified.PrincipalKeys.ToLookup(row => row.Key, row => KeyValuePair.Create(row.Value, data.Operations[row.Value]));
+        return data.Operations.Where(row => row.Value.ZeroPurchaseEvent?.Kind == "mature")
+            .ToLookup(row => MailEntry.Parser.ParseFrom(row.Value.Response).MailId);
+    }
+
+    internal static void VerifyPrincipalMail(ulong owner, MailEntry mail, IEnumerable<KeyValuePair<string, OperationRecord>> sources)
+    {
+        var matches = sources.Take(2).ToArray();
+        if (matches.Length != 1 || matches[0].Key.Split('/')[0] != owner.ToString(CultureInfo.InvariantCulture) || !Immutable(mail).AsSpan().SequenceEqual(matches[0].Value.Response))
             throw new InvalidDataException("Zero-purchase principal mail has no unique signed owner and immutable maturity source.");
     }
     private static byte[] Immutable(MailEntry mail) { var copy = mail.Clone(); copy.Read = false; copy.Claimed = false; return copy.ToByteArray(); }

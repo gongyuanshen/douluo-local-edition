@@ -120,11 +120,13 @@ public sealed partial class FunAnswerService
             throw new InvalidDataException($"Quiz receipt {key} has another round, question or request identity.");
     }
 
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         FunAnswerMigration.Validate(data);
         if (data.FunAnswer is not { } state) return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         _rewards.Value.Validate(FunAnswerRules.Awards.Concat(FunAnswerRules.Bands.SelectMany(row => row.Rewards)));
         var entries = Answers(data, state).ToArray();
         if (entries.Length != data.Operations.Values.Count(IsReceipt) ||
@@ -185,7 +187,17 @@ public sealed partial class FunAnswerService
     internal static void RequireQuizMail(SaveData data, ulong accountId, MailEntry mail)
     {
         FunAnswerMigration.Validate(data);
-        var row = data.FunAnswer?.Settlements.SelectMany(settlement => settlement.Placements).SingleOrDefault(source => source.MailId == mail.MailId);
+        VerifyQuizMail(accountId, mail, data.FunAnswer?.Settlements.SelectMany(settlement => settlement.Placements).SingleOrDefault(source => source.MailId == mail.MailId));
+    }
+
+    internal static Action<ulong, MailEntry> CreateMailVerifier(SaveData data) =>
+        MailService.IndexedVerifier<ulong, FunAnswerPlacement>(
+            () => data.FunAnswer?.Settlements.SelectMany(row => row.Placements).ToLookup(row => row.MailId),
+            (_, mail) => mail.MailId, mail => mail.Title == MailTitle,
+            () => FunAnswerMigration.Validate(data), VerifyQuizMail);
+
+    private static void VerifyQuizMail(ulong accountId, MailEntry mail, FunAnswerPlacement? row)
+    {
         if (row is null || row.AccountId != accountId || !ImmutableMail(mail).AsSpan().SequenceEqual(row.Mail))
             throw new InvalidDataException($"Quiz rank mail {mail.MailId} differs from the signed recipient or attachments.");
     }
@@ -217,12 +229,12 @@ public sealed partial class FunAnswerService
     private sealed record AnswerSource(ulong AccountId, string Key, FunAnswerReceipt Fact);
 }
 
-public sealed class FunAnswerWorker(WorldService worlds) : BackgroundService
+public sealed class FunAnswerWorker(WorldService worlds, ILogger<FunAnswerWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        worlds.FunAnswer.SettleNow();
+        ZoneSettlement.TickWorlds(logger, nameof(FunAnswerWorker), worlds, zone => zone.FunAnswer.SettleNow());
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
-        while (await timer.WaitForNextTickAsync(stoppingToken)) worlds.FunAnswer.SettleNow();
+        while (await timer.WaitForNextTickAsync(stoppingToken)) ZoneSettlement.TickWorlds(logger, nameof(FunAnswerWorker), worlds, zone => zone.FunAnswer.SettleNow());
     }
 }

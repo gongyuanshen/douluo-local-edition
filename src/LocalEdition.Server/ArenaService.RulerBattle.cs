@@ -16,7 +16,7 @@ public sealed partial class ArenaService
         Operation(request.OperationId);
         if (!request.Equals(new StartArenaRulerBattleRequest { OperationId = request.OperationId })) throw Reject(ResultCode.BadPayload, "霸主挑战不能携带额外字段。");
         var key = Key(id, 64, request.OperationId); var hash = Hash(request.ToByteArray());
-        return _store.Commit(data =>
+        return _store.CommitWithBattleEquipmentOwners((data, equipmentForOwner) =>
         {
             var now = _clock.GetUtcNow(); RequireRulerCurrent(data); SettleDue(data, now);
             var (account, world) = ReadRuler(data, id, now);
@@ -38,8 +38,9 @@ public sealed partial class ArenaService
                 throw Reject(ResultCode.ShopPurchaseLimit, "本期霸主挑战次数已用完。");
             account.World = world.ToByteArray(); var beforeAccount = Copy(account); var before = RulerCopy(period);
             var inputs = SoulCoreBattleRoleInputs.Capture(data, account); var sequence = data.Ruler!.NextSequence++;
-            var run = PlayRuler(data, account, world, period, request, now, null, null);
-            ApplyRulerBattle(data, period, account, world, run, sequence, at);
+            var equipment = equipmentForOwner(id);
+            var run = PlayRuler(data, account, world, period, request, now, null, null, equipment);
+            ApplyRulerBattle(data, period, account, world, run, sequence, at, equipmentKeys: equipment);
             account.World = world.ToByteArray();
             var commitResult = new ArenaCommit { RankBefore = account.Arena?.Rank ?? 0, Ruler = RulerProjection(data, account, world, now), RulerDamage = RulerContribution(run), BattleCompletion = run.Script.Completion };
             ReconcileRuler(commitResult, account, world);
@@ -51,9 +52,10 @@ public sealed partial class ArenaService
         });
     }
     private DungeonBattleRun PlayRuler(SaveData data, AccountRecord account, EnterWorldResponse world, ArenaRulerPeriod period,
-        StartArenaRulerBattleRequest request, DateTimeOffset now, SeaTrialBattleEvidence? frozen, SoulCoreBattleRoleInputs.HistorySelection? history)
+        StartArenaRulerBattleRequest request, DateTimeOffset now, SeaTrialBattleEvidence? frozen, SoulCoreBattleRoleInputs.HistorySelection? history,
+        IReadOnlyList<string>? equipmentKeys = null)
     {
-        var players = Prepare(data, account, world, now, history);
+        var players = Prepare(data, account, world, now, history, equipmentKeys: equipmentKeys);
         var source = Copy(period.SourceAccount!); var sourceWorld = World(source);
         var sourceHistory = period.SourceInputs!.Restore(source, data, period.FreezeKey);
         var baseAt = DateTimeOffset.FromUnixTimeMilliseconds(period.FrozenAtMs);
@@ -100,11 +102,13 @@ public sealed partial class ArenaService
     }
     private static ulong RulerContribution(DungeonBattleRun run) => run.Impacts.Where(x => (x.SourceActorId is >= 1 and <= 6 or 13) && x.TargetActorId is >= 7 and <= 12)
         .Aggregate(0UL, (sum, impact) => checked(sum + impact.HpLoss));
-    private void ApplyRulerBattle(SaveData data, ArenaRulerPeriod period, AccountRecord account, EnterWorldResponse world, DungeonBattleRun run, ulong sequence, long at, SoulCoreBattleRoleInputs.HistorySelection? history = null)
+    private void ApplyRulerBattle(SaveData data, ArenaRulerPeriod period, AccountRecord account, EnterWorldResponse world, DungeonBattleRun run, ulong sequence, long at,
+        SoulCoreBattleRoleInputs.HistorySelection? history = null, IReadOnlyList<string>? equipmentKeys = null)
     {
         if (!period.Participants.TryGetValue(account.AccountId, out var participant))
         {
-            participant = new() { AccountId = account.AccountId, Player = PlayerForWorld(data, account, world, account.Arena?.Rank ?? 0, false, DateTimeOffset.FromUnixTimeMilliseconds(at), history).ToByteArray() };
+            participant = new() { AccountId = account.AccountId, Player = PlayerForWorld(data, account, world, account.Arena?.Rank ?? 0, false,
+                DateTimeOffset.FromUnixTimeMilliseconds(at), history, equipmentKeys).ToByteArray() };
             period.Participants.Add(account.AccountId, participant);
         }
         participant.Attempts = checked(participant.Attempts + 1);

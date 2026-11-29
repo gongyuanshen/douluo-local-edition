@@ -70,7 +70,7 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
             var fact = new SourceMineTransaction(SourceMineCatalog.SourceSha256, before, wire, opening, samples.ToArray(), audit.CurrentReceipts.Length, FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts));
             var record = new OperationRecord { ReceiptFormat = Version, RequestSha256 = hash, CommittedAtMs = now.ToUnixTimeMilliseconds(),
                 SourceMineTransaction = fact, Response = result.ToByteArray(), ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256 };
-            data.Operations.Add(key, record); FormationReceiptPolicy.AddCurrent(data, key, record); return result;
+            data.Operations.Add(key, record); store.RegisterFinalReceipt(data, key, record); return result;
         });
     }
 

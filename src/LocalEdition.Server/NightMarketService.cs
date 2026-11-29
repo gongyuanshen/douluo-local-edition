@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text.Json;
 using DLHH.Protocol.Activity.V1;
@@ -16,6 +17,8 @@ public sealed class NightMarketService(LocalStore store, TimeProvider clock, str
     public const string SourceSha256 = "4D25905DC28B70489E2F3B5388B1C239D5C8187814A7BB2AF7FD916C6173D818";
     public const ulong ActivityId = 8000000000000022;
     private static readonly Lazy<Source> Catalog = new(Load);
+    private static readonly Lazy<FrozenDictionary<(uint, uint), Good>> GoodsByPosition =
+        new(() => Catalog.Value.Goods.ToFrozenDictionary(row => (row.FairType, row.Position)));
     private readonly Lazy<AcquisitionRewards> _rewards = new(() => new(catalogRoot));
 
     public GetHomeActivityDetailResponse GetDetail(ulong owner, GetHomeActivityDetailRequest request)
@@ -26,11 +29,11 @@ public sealed class NightMarketService(LocalStore store, TimeProvider clock, str
         return store.ReadActivityProjection(data =>
         {
             var now = clock.GetUtcNow();
-            RequireDay(data, owner, now, request.WindowId);
+            var counts = ReadActiveCounts(data, owner, now, request.WindowId);
             var world = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, owner));
             ResourceRecovery.Settle(world, now);
             return new GetHomeActivityDetailResponse { NightMarket = new NightMarketDetail
-                { State = Project(data, world, now) } };
+                { State = Project(data, world, now, counts) } };
         });
     }
 
@@ -47,22 +50,21 @@ public sealed class NightMarketService(LocalStore store, TimeProvider clock, str
             if (saved.RequestSha256 != hash) throw Reject(ResultCode.RequestConflict, "操作编号已用于其他参数。");
             if (!IsReceipt(saved)) throw new InvalidDataException("Night market replay requires the original signed receipt.");
             var now = clock.GetUtcNow();
-            RequireDay(data, owner, now, Day(now).Id);
+            var counts = ReadActiveCounts(data, owner, now, Day(now).Id);
             var world = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, owner));
             ResourceRecovery.Settle(world, now);
             var replay = ExecuteActivityActionResponse.Parser.ParseFrom(saved.Response);
             _rewards.Value.Reconcile(replay.Grant, world);
-            replay.NightMarket = Project(data, world, now);
+            replay.NightMarket = Project(data, world, now, counts);
             replay.Replayed = true;
             return replay;
         }, data =>
         {
             var now = clock.GetUtcNow();
-            RequireDay(data, owner, now, request.WindowId);
+            var counts = ReadActiveCounts(data, owner, now, request.WindowId);
             var account = WorldService.RequireAccount(data, owner);
             var world = WorldService.ReadSavedWorld(account);
             ResourceRecovery.Settle(world, now);
-            var counts = Counts(data, owner, request.WindowId);
             var bought = request.ActionKind == ActivityActionKind.NightMarketBuy
                 ? counts.GetValueOrDefault((request.TargetType, request.ActionId)) : 0;
             var fact = new NightMarketTransaction(request.WindowId, request.Quantity, bought, world.ToByteArray());
@@ -77,10 +79,8 @@ public sealed class NightMarketService(LocalStore store, TimeProvider clock, str
                 OpId = request.OpId, ActivityId = ActivityId, WindowId = request.WindowId, ActionKind = request.ActionKind,
                 ActionId = request.ActionId, TargetType = request.TargetType,
                 ActionCount = request.ActionKind == ActivityActionKind.NightMarketBuy ? checked(bought + request.Quantity) : request.Quantity,
-                Grant = grant, DisplayReward = Configured(reward.DefinitionId, reward.Quantity), NightMarket = Project(data, world, now)
+                Grant = grant, DisplayReward = Configured(reward.DefinitionId, reward.Quantity), NightMarket = Project(data, world, now, counts)
             };
-            if (request.ActionKind == ActivityActionKind.NightMarketBuy)
-                response.NightMarket.Goods.Single(row => row.FairType == request.TargetType && row.Position == request.ActionId).Bought = checked(bought + request.Quantity);
             var operation = new OperationRecord
             {
                 RequestSha256 = hash, Response = response.ToByteArray(), CommittedAtMs = now.ToUnixTimeMilliseconds(),
@@ -90,7 +90,7 @@ public sealed class NightMarketService(LocalStore store, TimeProvider clock, str
             ValidateOperation(operation, key, 179);
             data.Operations.Add(key, operation);
             FormationReceiptPolicy.AddCurrent(data, key, operation);
-            RefreshHome(data, world, now);
+            PublishHome(world, now);
             account.World = world.ToByteArray();
             return response;
         });
@@ -163,15 +163,23 @@ public sealed class NightMarketService(LocalStore store, TimeProvider clock, str
     internal static void RefreshHome(SaveData data, EnterWorldResponse world, DateTimeOffset now)
     {
         if (data.FormationReceiptAudit?.NightMarket is null) return;
-        var owner = world.Profile.Baseline.Role.PlayerId;
-        RequireDay(data, owner, now, Day(now).Id);
+        _ = RequireActivation(data, now);
+        var at = now.ToUnixTimeMilliseconds();
+        if (History(data, world.Profile.Baseline.Role.PlayerId).Any(row => row.Operation.CommittedAtMs > at))
+            throw new InvalidDataException("Night market clock predates its signed history.");
+        PublishHome(world, now);
+    }
+
+    private static void PublishHome(EnterWorldResponse world, DateTimeOffset now)
+    {
+        var day = Day(now);
         var home = world.Home.Baseline;
         var entry = home.Activities.SingleOrDefault(row => row.DefinitionId == 22);
         if (entry is not null && entry.ActivityId != ActivityId) throw new InvalidDataException("Definition22 is owned by another activity.");
         if (entry is null) { entry = new ActivityEntry { DefinitionId = 22, ActivityId = ActivityId }; home.Activities.Add(entry); }
-        entry.WindowId = Day(now).Id;
+        entry.WindowId = day.Id;
         entry.RedDot = false;
-        var next = Stamp(Day(now).Start.AddDays(1));
+        var next = Stamp(day.Start.AddDays(1));
         if (home.NextBoundaryMs <= Stamp(now) || home.NextBoundaryMs > next) home.NextBoundaryMs = next;
     }
 
@@ -181,12 +189,11 @@ public sealed class NightMarketService(LocalStore store, TimeProvider clock, str
         var local = at.ToOffset(TimeSpan.FromHours(8));
         return (checked((uint)(local.Year * 10000 + local.Month * 100 + local.Day)), new DateTimeOffset(local.Date, local.Offset));
     }
-    private static void RequireDay(SaveData data, ulong owner, DateTimeOffset now, uint window)
+    private static Dictionary<(uint, uint), uint> ReadActiveCounts(SaveData data, ulong owner, DateTimeOffset now, uint window)
     {
         _ = RequireActivation(data, now);
         if (Day(now).Id != window) throw Reject(ResultCode.RequestConflict, "夜市业务日已变化，请重新打开。");
-        if (History(data, owner).Any(row => row.Operation.CommittedAtMs > now.ToUnixTimeMilliseconds()))
-            throw new InvalidDataException("Night market clock predates its signed history.");
+        return Counts(data, owner, window, now.ToUnixTimeMilliseconds());
     }
     private static NightMarketActivation RequireActivation(SaveData data, DateTimeOffset now)
     {
@@ -198,21 +205,27 @@ public sealed class NightMarketService(LocalStore store, TimeProvider clock, str
         data.FormationReceiptAudit!.CurrentReceipts.Where(row => row.AccountId == owner && row.Command == 179)
             .Select(row => data.Operations[row.OperationKey]).Where(IsReceipt).Select(row => (row, row.NightMarketTransaction!));
 
-    private static Dictionary<(uint, uint), uint> Counts(SaveData data, ulong owner, uint day)
+    private static Dictionary<(uint, uint), uint> Counts(SaveData data, ulong owner, uint day, long? activeClock = null)
     {
-        // O(signed history + 9 goods); daily counters derive from real receipts, never a second mutable ledger.
         var counts = new Dictionary<(uint, uint), uint>();
-        foreach (var (operation, fact) in History(data, owner).Where(row => row.Fact.WindowId == day))
+        foreach (var (operation, fact) in History(data, owner))
         {
+            if (activeClock is { } at && operation.CommittedAtMs > at)
+                throw new InvalidDataException("Night market clock predates its signed history.");
+            if (fact.WindowId != day) continue;
             var response = ExecuteActivityActionResponse.Parser.ParseFrom(operation.Response);
             if (response.ActionKind == ActivityActionKind.NightMarketBuy)
                 counts[(response.TargetType, response.ActionId)] = checked(counts.GetValueOrDefault((response.TargetType, response.ActionId)) + fact.Quantity);
         }
         return counts;
     }
-    internal static NightMarketState Project(SaveData data, EnterWorldResponse world, DateTimeOffset now)
+    internal static NightMarketState Project(SaveData data, EnterWorldResponse world, DateTimeOffset now) =>
+        Project(data, world, now, Counts(data, world.Profile.Baseline.Role.PlayerId, Day(now).Id));
+
+    private static NightMarketState Project(SaveData data, EnterWorldResponse world, DateTimeOffset now,
+        Dictionary<(uint, uint), uint> counts)
     {
-        var state=State(world,now,Counts(data,world.Profile.Baseline.Role.PlayerId,Day(now).Id));
+        var state=State(world,now,counts);
         NightMarketBuffService.ExtendState(data,world,now,state);
         NightMarketVoucherService.ExtendState(data,world,now,state);
         return state;
@@ -263,7 +276,8 @@ public sealed class NightMarketService(LocalStore store, TimeProvider clock, str
     private static ExecuteActivityActionRequest Request(ExecuteActivityActionResponse response, uint quantity) => new()
     { OpId = response.OpId, ActivityId = response.ActivityId, WindowId = response.WindowId, ActionKind = response.ActionKind,
         ActionId = response.ActionId, TargetType = response.TargetType, Quantity = quantity };
-    private static Good RequireGood(ExecuteActivityActionRequest request) => Catalog.Value.Goods.Single(row => row.FairType == request.TargetType && row.Position == request.ActionId);
+    private static Good RequireGood(ExecuteActivityActionRequest request) => GoodsByPosition.Value[(request.TargetType, request.ActionId)];
+    internal static ulong PurchaseDiamondCost(uint fairType, uint position) => GoodsByPosition.Value[(fairType, position)].DiamondCost;
     private static Recipe RequireRecipe(ExecuteActivityActionRequest request) => Catalog.Value.Recipes.Single(row => row.DefinitionId == request.ActionId);
     private static ResourceRewardSummary Award(ExecuteActivityActionRequest request) => request.ActionKind == ActivityActionKind.NightMarketBuy
         ? new() { RewardType = 4, DefinitionId = RequireGood(request).ItemId, Quantity = checked(RequireGood(request).Quantity * request.Quantity) }

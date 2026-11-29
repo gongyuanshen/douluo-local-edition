@@ -15,7 +15,7 @@ public static class MineTitleTiming
   FormationReceiptPolicy.RequireCurrent(data);
   return CaptureInTransaction(data,account,fromMs,toMs,beforeOperationKey);
  }
- // Only owning LocalStore pending callbacks may use this core; source replay keeps the public full-check boundary.
+ // Only owning store callbacks or source replay that has already validated this same root may use the core.
  internal static MineTitleTimingCapture CaptureInTransaction(SaveData data,AccountRecord account,long fromMs,long toMs,string? beforeOperationKey=null)
  {
   TitleService.ValidateState(data);

@@ -80,6 +80,10 @@ public sealed class NormalShopCatalog
             if (cold.Offers.Any(x => x.OfferId == row.Runtime.OfferId) || !offers.TryAdd(row.Runtime.OfferId, row)) throw new InvalidDataException("LuckyDraw supply offer collision.");
         foreach (var row in FestivalSendSupplyCatalog.Offers)
             if (cold.Offers.Any(x => x.OfferId == row.Runtime.OfferId) || !offers.TryAdd(row.Runtime.OfferId, row)) throw new InvalidDataException("Festival-send supply offer collision.");
+        foreach (var row in new PeakArenaCatalog(catalogRoot).ShopOffers)
+            if (!offers.TryAdd(row.Runtime.OfferId, row)) throw new InvalidDataException("PeakArena honor-shop offer collision.");
+        foreach (var row in new CrossServerHegemonyCatalog(catalogRoot).ShopOffers)
+            if (!offers.TryAdd(row.Runtime.OfferId, row)) throw new InvalidDataException("CrossServerHegemony domination-shop offer collision.");
         Offers=offers;
     }
 
@@ -90,6 +94,9 @@ public sealed class NormalShopCatalog
         if (!((version == HeartMethodShopCatalog.Version && sourceSha256 == HeartMethodShopCatalog.SourceSha256) ||
             (version == Version && sourceSha256 == ManifestSha256) ||
             (version == FestivalSendSupplyCatalog.Version && sourceSha256 == FestivalSendSupplyCatalog.SourceSha256) ||
+            (version == PeakArenaCatalog.ShopVersion && sourceSha256 == PeakArenaCatalog.SourceSha256) ||
+            (version == CrossServerHegemonyCatalog.ShopVersion && sourceSha256 == CrossServerHegemonyCatalog.SourceSha256) ||
+            (version == AncientDragonShopCatalog.Version && sourceSha256 == AncientDragonShopCatalog.SourceSha256) ||
             (version == LuckyDrawSupplyCatalog.Version && sourceSha256 == LuckyDrawSupplyCatalog.SourceSha256) ||
             (version == TimedDressSupplyCatalog.Version && sourceSha256 == TimedDressSupplyCatalog.SourceSha256) ||
             (version == PermanentDressSupplyCatalog.Version && sourceSha256 == PermanentDressSupplyCatalog.SourceSha256) ||

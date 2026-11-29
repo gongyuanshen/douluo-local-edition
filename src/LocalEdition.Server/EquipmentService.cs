@@ -77,9 +77,10 @@ public sealed partial class EquipmentService(LocalStore store, TimeProvider cloc
             throw Reject(ResultCode.BadPayload, "Equipment loadout requires an operation, owned instance, hero and source slot.");
         var key = Key(accountId, CommandId.ChangeEquipmentLoadout, request.OperationId);
         var hash = Hash(request);
-        return store.Commit(data =>
+        return store.CommitWithBattleEquipmentKeys(accountId, (data, equipmentKeys) =>
         {
-            var (account, world, hero, partners, _) = heroes.ReadRole(data, accountId, request.HeroInstanceId);
+            var (account, world, hero, partners, _) = heroes.ReadRole(data, accountId, request.HeroInstanceId,
+                committedEquipmentKeys: equipmentKeys);
             if (PartnerCatalog.IsWhiteMaterialDefinition(hero.HeroDefinitionId))
                 throw Reject(ResultCode.UnsupportedCommand, "Experience-material partners cannot wear equipment; they remain available as upgrade material.");
             var equipment = AllEquipment(world);

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>运营邮件</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101a27;color:#ebeff6;font:16px/1.6 system-ui,sans-serif}main{max-width:800px;margin:32px auto;padding:0 18px}h1{margin:.4em 0}h2{font-size:20px;margin:0 0 14px}a{color:#bad9f8}p,small{color:#bdcadb}.card{background:#1a293b;border:1px solid #344358;border-radius:14px;padding:22px;margin:20px 0}form,label{display:grid;gap:8px}form{gap:16px}.row{display:flex;flex-wrap:wrap;gap:12px}.row label{flex:1;min-width:180px}input,select,textarea,button{font:inherit;color:inherit;background:#101a27;border:1px solid #53657b;border-radius:7px;padding:9px 11px;min-width:0}textarea{width:100%;resize:vertical}button{cursor:pointer;color:#13283c;background:#b9d8f6;font-weight:600}button:disabled{opacity:.55;cursor:wait}[hidden]{display:none!important}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}#status{white-space:pre-wrap}.error{color:#ffc1b9}li{margin-bottom:8px}summary{cursor:pointer;color:#b9d8f6}
+</style>
+<main>
+<a href="/admin">返回本地管理</a>
+<h1>运营邮件</h1>
+<p>一次性运营邮件按冻结名单投递；每周邮件按各期应发时间核定收件人，已投递附件不会过期。</p>
+<form class="card" id="draft">
+<div class="row"><label>区服<select id="zone" required></select></label><label>收件范围<select id="scope"><option value="roles">指定角色</option><option value="zone">全区已建角色</option></select></label></div>
+<label>投递方式<select id="cadence"><option value="once">一次性</option><option value="weekly">每周</option></select></label>
+<div id="cycleDates" hidden>
+<div class="row"><label>首发周一<input id="startsOn" type="date"></label><label>截止周一（不含当天）<input id="endsBefore" type="date"></label></div>
+<small>固定 UTC+8 周一 00:00。首发必须在未来。截止前补投漏期；截止后不再投递。</small>
+</div>
+<label id="roleField">收件角色（可多选）<select id="roles" multiple size="5" required></select></label>
+<label>邮件类型<select id="kind"><option value="notice">通知（无附件）</option><option value="compensation">补偿（明确指定道具）</option></select></label>
+<label>标题<input id="title" maxlength="40" required></label>
+<label>正文<textarea id="content" rows="4" maxlength="400" required></textarea><small>单行纯文本，最多 400 个字符。</small></label>
+<label id="itemField" hidden>补偿附件<textarea id="items" rows="3" placeholder="40003:2"></textarea><small>每行填写「道具编号:数量」，最多 8 种。确认后附件不会过期，只能领取一次。</small></label>
+<div class="row"><button id="freeze">冻结并预览</button><button id="refresh" type="button">查看本区记录</button></div>
+</form>
+<p id="status" role="status" aria-live="polite"></p>
+<section class="card" id="preview" hidden>
+<h2>冻结预览与投递回执</h2><pre id="details"></pre>
+<details><summary>完整收件名单</summary><ul id="recipients"></ul></details>
+<p id="state"></p>
+<button id="confirm" type="button">确认按冻结名单投递</button>
+</section>
+<section class="card" id="cyclePreview" hidden>
+<h2>排期预览</h2><pre id="cycleDetails"></pre>
+<button id="schedule" type="button">确认启用每周排期</button>
+</section>
+<section class="card"><h2>本区排期</h2><ul id="cycles"></ul></section>
+<section class="card"><h2>本区记录</h2><ul id="history"></ul></section>
+</main>
+<script>
+const $=id=>document.getElementById(id), api='/admin/api/operator-mail';
+let active=null, cyclePreview=null, zones=[], pendingFreeze=null, busy=false;
+function status(text,error=false){$('status').textContent=text;$('status').className=error?'error':'';}
+function mode(){const targets=$('scope').value==='roles', compensation=$('kind').value==='compensation', weekly=$('cadence').value==='weekly';$('roleField').hidden=!targets;$('roles').required=targets;$('itemField').hidden=!compensation;$('items').required=compensation;$('cycleDates').hidden=!weekly;$('startsOn').required=weekly;$('endsBefore').required=weekly;$('freeze').textContent=weekly?'预览排期':'冻结并预览';}
+async function request(path,body){const response=await fetch(api+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok){const error=await response.json();throw new Error(error.message||`HTTP ${response.status}`);}return response.json();}
+function phase(job){return job.deliveredAtMs!==null?'已投递':job.confirmedAtMs!==null?'已确认，待续投':'已冻结，未确认';}
+function show(job){active=job;$('preview').hidden=false;$('cyclePreview').hidden=true;const d=job.draft, zone=zones.find(z=>z.zoneId===d.zoneId);$('details').textContent=`${zone.name} · ${job.recipients.length} 个角色 · ${d.kind==='notice'?'通知':'补偿'}\n${d.title}\n${d.content}\n${d.items.map(x=>`道具 ${x.itemId} × ${x.quantity}`).join('\n')||'无附件'}\n操作编号：${d.id}`;
+ const delivered=new Map((job.deliveries||[]).map(x=>[x.roleId,x.mailId]));$('recipients').replaceChildren(...job.recipients.map(x=>{const li=document.createElement('li');li.textContent=`${x.name} · ${x.roleId}${delivered.has(x.roleId)?` · 邮件 ${delivered.get(x.roleId)}`:''}`;return li;}));$('state').textContent=phase(job);$('confirm').hidden=job.deliveredAtMs!==null;$('confirm').textContent=job.confirmedAtMs!==null?'续投同一批':'确认按冻结名单投递';}
+function option(value,text){const x=document.createElement('option');x.value=value;x.textContent=text;return x;}
+async function load(){const selected=new Set([...$('roles').selectedOptions].map(x=>x.value));const {roles,jobs,cycles,periods}=await request(`/${$('zone').value}`);$('roles').replaceChildren(...roles.map(x=>option(x.roleId,`${x.name} · ${x.roleId}`)));for(const x of $('roles').options)x.selected=selected.has(x.value);$('history').replaceChildren(...jobs.map(job=>{const li=document.createElement('li'), button=document.createElement('button');button.type='button';const period=periods[job.draft.id];button.textContent=`${period?period+' 周期 · ':''}${job.draft.title} · ${job.recipients.length} 人 · ${phase(job)}`;button.onclick=()=>show(job);li.append(button);return li;}));if(!jobs.length)$('history').textContent='本区没有冻结或投递记录。';$('cycles').replaceChildren(...cycles.map(cycle=>{const li=document.createElement('li'),d=cycle.schedule;li.textContent=`${d.draft.title} · ${d.startsOn} 首发 · ${d.endsBefore} 截止（不含） · ${cycle.completedThrough?'已处理至 '+cycle.completedThrough:'尚无投递期'} · 排期编号 ${d.draft.id}`;return li;}));if(!cycles.length)$('cycles').textContent='本区没有周期排期。';if(active&&!$('preview').hidden){const current=jobs.find(job=>job.draft.id===active.draft.id);if(current)show(current);}}
+async function run(fn){if(busy)return;busy=true;const controls=[...document.querySelectorAll('button,input,textarea,select')];for(const x of controls)x.disabled=true;try{await fn();}catch(error){status(error.message,true);}finally{busy=false;for(const x of controls)x.disabled=false;}}
+function draft(){const kind=$('kind').value,scope=$('scope').value;const items=kind==='notice'?[]:$('items').value.trim().split(/\r?\n/).map(line=>{const m=line.trim().match(/^([1-9]\d{0,9})\s*[:：]\s*([1-9]\d{0,9})$/);if(!m)throw new Error('补偿附件须逐行填写「道具编号:数量」。');return {itemId:Number(m[1]),quantity:Number(m[2])};});return {zoneId:Number($('zone').value),scope,roleIds:scope==='zone'?[]:[...$('roles').selectedOptions].map(x=>x.value),kind,title:$('title').value,content:$('content').value,items};}
+$('draft').onsubmit=event=>{event.preventDefault();run(async()=>{const body=draft(),weekly=$('cadence').value==='weekly', dates=weekly?{startsOn:$('startsOn').value,endsBefore:$('endsBefore').value}:null,key=JSON.stringify([body,dates]);if(!pendingFreeze||pendingFreeze.key!==key)pendingFreeze={key,id:crypto.randomUUID()};const d={id:pendingFreeze.id,...body};if(weekly){cyclePreview={draft:d,...dates};const zone=zones.find(z=>z.zoneId===d.zoneId);const recipients=d.scope==='zone'?'各期应发时已建的全区角色':[...$('roles').selectedOptions].map(x=>x.textContent).join('、');$('cycleDetails').textContent=`${zone.name} · ${recipients}\nUTC+8 每周一 00:00 · 首发 ${dates.startsOn} · 截止 ${dates.endsBefore}（不含）\n${d.title}\n${d.content}\n${d.items.map(x=>`道具 ${x.itemId} × ${x.quantity}`).join('\n')||'无附件'}`;$('preview').hidden=true;$('cyclePreview').hidden=false;status('请核对原文、附件及排期日期。确认前不会创建排期。');return;}show(await request('/freeze',d));status('已冻结，请核对原文、收件名单和附件。未确认就不会投递。');await load();});};
+$('schedule').onclick=()=>run(async()=>{await request('/schedule',cyclePreview);$('cyclePreview').hidden=true;status('排期已确认；本次未立即投递。');await load();});
+$('confirm').onclick=()=>run(async()=>{const {zoneId,id}=active.draft;status(`正在投递 ${id}。连接中断时请从本区记录续投同一编号。`);show(await request('/confirm',{zoneId,id}));status('投递完成。重复确认同一编号只返回同一回执。');pendingFreeze=null;await load();});
+$('refresh').onclick=()=>run(load);$('zone').onchange=()=>run(async()=>{active=null;$('preview').hidden=true;$('cyclePreview').hidden=true;$('roles').replaceChildren();await load();});for(const id of ['scope','kind','cadence'])$(id).onchange=mode;mode();
+run(async()=>{zones=await request('/zones');$('zone').replaceChildren(...zones.map(z=>option(z.zoneId,`${z.name} · ${z.zoneId} 区`)));await load();});
+</script>

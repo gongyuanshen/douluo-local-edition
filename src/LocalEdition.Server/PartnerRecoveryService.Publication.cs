@@ -19,12 +19,12 @@ public sealed partial class PartnerRecoveryService
         var capture=store.ReadPublished(accountId,(data,stamp)=>
         {
             PartnerRecoveryMigration.RequireActive(data);
-            var(account,world,_,partners,_)=heroes.ReadRole(data,accountId);
+            var(account,world,_,_,_)=heroes.ReadRole(data,accountId);
             PreviewHeroRecoveryResponse body;string view;
             try
             {
-                body=PreviewCore(data,accountId,request);
-                var plan=Plan(PartnerInvestmentLedger.CurrentHistory(data),account,world,partners,request.Mode,request.HeroInstanceIds.ToArray());
+                var preview=PreviewCore(data,accountId,request);
+                body=preview.Response;var plan=preview.Plan;
                 view=JsonSerializer.Serialize(new{CanConfirm=true,Reason="",Code=0,Mode=(int)request.Mode,Selected=request.HeroInstanceIds.ToArray(),Fee=plan.Cost,
                     CapacityBefore=All(world).Length,CapacityAfter=All(world).Length-plan.RemovedIds.Length+plan.CreatedHeroes.Length,Capacity=PartnerCatalog.MaximumOwnedCount,
                     Returns=plan.CreatedHeroes.Select(DLHH.Protocol.Formation.V1.HeroSummary.Parser.ParseFrom).Select(x=>new{Id=x.HeroInstanceId,Definition=x.HeroDefinitionId,x.Level,x.Experience,Body=plan.RemovedIds.Contains(x.HeroInstanceId)}),

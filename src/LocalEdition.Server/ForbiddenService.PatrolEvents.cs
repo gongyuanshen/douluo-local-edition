@@ -225,11 +225,14 @@ public sealed class ForbiddenPatrolWorker(WorldService worlds, ILogger<Forbidden
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var count = worlds.Forbidden.SettlePatrolEvents(); logger.LogDebug("Patrol startup materialized {Count} actual due events.", count);
+        var count = 0;
+        ZoneSettlement.TickWorlds(logger, nameof(ForbiddenPatrolWorker), worlds, zone => count += zone.Forbidden.SettlePatrolEvents());
+        logger.LogDebug("Patrol startup materialized {Count} actual due events.", count);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            count = worlds.Forbidden.SettlePatrolEvents();
+            count = 0;
+            ZoneSettlement.TickWorlds(logger, nameof(ForbiddenPatrolWorker), worlds, zone => count += zone.Forbidden.SettlePatrolEvents());
             if (count != 0) logger.LogDebug("Patrol materialized {Count} actual due events.", count);
         }
     }

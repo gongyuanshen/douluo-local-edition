@@ -8,7 +8,8 @@ public sealed partial class DragonLegendService
 {
     private void ApplyRoomAction(DragonLegendWorldState state, ulong id, ExecuteDragonLegendRequest request,
         DragonLegendExpectation expected, ulong sequence, long at, ulong chatWatermark,
-        IReadOnlyList<ulong>? quickOnlineEligible = null, IReadOnlyList<FriendEnergyBlock>? blocks = null, bool teamP2bActive = false)
+        IReadOnlyList<ulong>? quickOnlineEligible = null, IReadOnlyList<FriendEnergyBlock>? blocks = null, bool teamP2bActive = false,
+        bool botFillActive = false)
     {
         switch (request.Action)
         {
@@ -28,7 +29,7 @@ public sealed partial class DragonLegendService
             case "auto-match":
             {
                 RequireUnassigned(state, id);
-                var (teamId, team) = state.Teams.Where(pair => pair.Value.Open && pair.Value.Members.Count < TeamSize)
+                var (teamId, team) = state.Teams.Where(pair => pair.Value.Open && pair.Value.Members.Count < TeamSize && pair.Value.Queue is null)
                     .OrderBy(pair => pair.Value.CreatedAtMs).ThenBy(pair => pair.Key).FirstOrDefault();
                 if (team is null) throw Reject(RoomUnavailable, "没有开放且有空席的龙神传说队伍。");
                 Join(state, teamId, team, id, sequence, at, chatWatermark);
@@ -146,9 +147,20 @@ public sealed partial class DragonLegendService
                 break;
             }
             case "start-battle":
-                if (!AllReady(current)) throw Reject(RoomUnavailable, "需要五名队员，且四名非队长队员均已准备。");
-                if (current.Queue is not null || current.FightDeadlineAtMs <= at)
-                    throw Reject(Changed, "当前龙神传说队伍不再处于可开战状态。");
+                if (AllReady(current))
+                {
+                    if (current.Queue is not null || current.FightDeadlineAtMs <= at)
+                        throw Reject(Changed, "当前龙神传说队伍不再处于可开战状态。");
+                }
+                else if (botFillActive && DragonLegendBotFill.PartialReady(current))
+                {
+                    // F29: one to four real roles queue without the full-team countdown; empty seats are filled after the wait.
+                    if (current.Queue is not null) throw Reject(Changed, "当前龙神传说队伍不再处于可开战状态。");
+                    RequirePartialStart(state, current, at);
+                }
+                else throw Reject(RoomUnavailable, botFillActive
+                    ? "其余真人队员均已准备后才能开战，空席由机器人补齐。"
+                    : "需要五名队员，且四名非队长队员均已准备。");
                 current.Queue = new("dl-queue-" + Number(sequence), at, checked(at + QueueLifetimeMs));
                 current.FightDeadlineAtMs = 0;
                 break;
@@ -174,8 +186,8 @@ public sealed partial class DragonLegendService
     }
 
     private IEnumerable<KeyValuePair<uint, DragonLegendTeamRecord>> EligibleQueues(DragonLegendWorldState state, HashSet<ulong> connected) =>
-        state.Teams.Where(pair => pair.Value.Queue is not null && pair.Value.Members.Keys.All(connected.Contains) &&
-                CanMatch(state, pair.Value))
+        state.Teams.Where(pair => pair.Value.Queue is not null && pair.Value.Members.Count == TeamSize &&
+                pair.Value.Members.Keys.All(connected.Contains) && CanMatch(state, pair.Value))
             .OrderBy(pair => pair.Value.Queue!.EnqueuedAtMs).ThenBy(pair => pair.Key);
 
     private static void Join(DragonLegendWorldState state, uint teamId, DragonLegendTeamRecord team, ulong id,

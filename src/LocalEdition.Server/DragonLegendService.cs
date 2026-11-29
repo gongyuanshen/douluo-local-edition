@@ -57,8 +57,14 @@ public sealed partial class DragonLegendService
 
     private HashSet<ulong> Online() => online.Keys.ToHashSet();
 
+    internal ulong[] SnapshotLocallyOnline()
+    {
+        lock (mutations) return online.Keys.ToArray();
+    }
+
     public GetDragonLegendViewResponse GetView(ulong id, GetDragonLegendViewRequest request)
     {
+        if (TryCrossService() is { } cross) return cross.GetView(_zoneId, id, request);
         if (request.View is not ("state" or "team" or "friends" or "invitations" or "records" or "result" or "store" or "ranking") ||
             !request.Equals(new GetDragonLegendViewRequest { View = request.View }))
             throw Reject(ResultCode.BadPayload, "无效的龙神传说页面。");
@@ -80,6 +86,7 @@ public sealed partial class DragonLegendService
 
     public ExecuteDragonLegendResponse Execute(ulong id, ExecuteDragonLegendRequest request)
     {
+        if (TryCrossService() is { } cross) return cross.Execute(_zoneId, id, request);
         var expected = ValidateRequest(request);
         var key = Key(id, request.OperationId);
         var raw = request.ToByteArray();
@@ -125,6 +132,7 @@ public sealed partial class DragonLegendService
 
     public void Advance()
     {
+        if (TryCrossService() is { } cross) { cross.Advance(); return; }
         lock (mutations) Advance(clock.GetUtcNow().ToUnixTimeMilliseconds(), Online(), match: true);
     }
 
@@ -139,7 +147,9 @@ public sealed partial class DragonLegendService
                 if (Expired(invite, at)) return invite.Inviter;
             if (!match) return 0UL;
             var queues = EligibleQueues(state, connected).Take(2).ToArray();
-            return queues.Length == 2 ? queues[0].Value.Leader : 0;
+            if (queues.Length == 2) return queues[0].Value.Leader;
+            return BotFillCandidate(data.DragonLegendBotFillActivation, checked(state.Sequence + 1), state, connected, at) is { } due
+                ? due.Value.Leader : 0;
         });
         if (owner == 0) return;
         var request = new ExecuteDragonLegendRequest { Action = match ? "advance" : "advance-timeouts", OperationId = ByteString.CopyFrom(Guid.NewGuid().ToByteArray()) };
@@ -151,7 +161,10 @@ public sealed partial class DragonLegendService
         });
     }
 
-    internal string? Revision(ulong id) => store.ReadActivityProjection(data =>
+    internal string? Revision(ulong id)
+    {
+        if (TryCrossService() is { } cross) return cross.Revision(_zoneId, id);
+        return store.ReadActivityProjection(data =>
     {
         if (data.DragonLegend is not { } state) return null;
         var nowMs = clock.GetUtcNow().ToUnixTimeMilliseconds();
@@ -167,7 +180,8 @@ public sealed partial class DragonLegendService
         });
         return data.DragonLegendTitleActivation is null ? revision :
             $"{revision}/{DayText(BusinessWeek(clock.GetUtcNow()))}/{Number((ulong)state.Battles.Count)}";
-    });
+        });
+    }
 
     private DragonLegendReceipt Mutate(SaveData data, ulong id, ExecuteDragonLegendRequest request, DragonLegendExpectation expected,
         string key, byte[] raw, long at, HashSet<ulong> connected, bool match)
@@ -178,6 +192,7 @@ public sealed partial class DragonLegendService
             data.DragonLegendShopActivation is { } shopActivation && at < shopActivation.AtMs ||
             data.DragonLegendTitleActivation is { } titleActivation && at < titleActivation.AtMs ||
             data.DragonLegendTeamP2bActivation is { } teamP2bActivation && at < teamP2bActivation.AtMs ||
+            data.DragonLegendBotFillActivation is { } botFillActivation && at < botFillActivation.AtMs ||
             (ulong)at < actor.ObservedWorldInteractionAtMs ||
             (ulong)at < WorldService.ReadSavedWorld(actor).Ready.ServerTimeMs)
             throw new InvalidDataException("DragonLegend mutation predates the durable observation.");
@@ -194,8 +209,9 @@ public sealed partial class DragonLegendService
         DragonLegendShopPurchaseFact? shopPurchase = null;
         if (request.Action == "buy-attempt") purchase = PurchaseAttempts(data, actor, request, sequence, at);
         else if (request.Action == "buy-store-item") shopPurchase = BuyStoreItem(data, actor, request, sequence, at);
-        else ApplyRoomAction(state, id, request, expected, sequence, at, watermark, recordedOnline, data.FriendEnergy?.Blocks, IsTeamP2bActiveAt(data, sequence));
-        var battle = match ? Match(data, state, sequence, at, connected, before) : null;
+        else ApplyRoomAction(state, id, request, expected, sequence, at, watermark, recordedOnline, data.FriendEnergy?.Blocks,
+            IsTeamP2bActiveAt(data, sequence), IsBotFillActiveAt(data, sequence));
+        var battle = match ? Match(data, state, sequence, at, connected, before, allowBotFill: request.Action == "advance") : null;
         state.Sequence = sequence;
         state.ObservedAtMs = at;
         Seal(data);
@@ -258,9 +274,13 @@ public sealed partial class DragonLegendService
             case "start-battle":
             {
                 var room = ScopedTeam(state, id, expected, leader: true);
-                if (!AllReady(room)) throw Reject(RoomUnavailable, "需要五名队员，且四名非队长队员均已准备。");
+                var botFill = IsBotFillActiveAt(data, checked(state.Sequence + 1));
+                if (!DragonLegendBotFill.QueueReady(room, botFill))
+                    throw Reject(RoomUnavailable, botFill
+                        ? "其余真人队员均已准备后才能开战，空席由机器人补齐。"
+                        : "需要五名队员，且四名非队长队员均已准备。");
                 if (!room.Members.Keys.All(connected.Contains) || !CanMatch(state, room))
-                    throw Reject(Changed, "五位队员必须在线并确认旧战果后才能匹配。");
+                    throw Reject(Changed, botFill ? "全部真人队员必须在线并确认旧战果后才能匹配。" : "五位队员必须在线并确认旧战果后才能匹配。");
                 break;
             }
         }

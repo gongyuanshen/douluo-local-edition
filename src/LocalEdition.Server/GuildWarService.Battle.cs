@@ -7,9 +7,9 @@ using System.Text.Json;
 namespace LocalEdition.Server;
 public sealed partial class GuildWarService
 {
-    private GuildWarBattleFact Run(SaveData data,AccountRecord account,EnterWorldResponse world,DateTimeOffset now,ulong sequence,GuildWarTargetRequest q,GuildWarMemberSnapshot defender,ulong hp)
+    private GuildWarBattleFact Run(SaveData data,AccountRecord account,EnterWorldResponse world,DateTimeOffset now,ulong sequence,GuildWarTargetRequest q,GuildWarMemberSnapshot defender,ulong hp,IReadOnlyList<string> equipmentKeys)
     {
-        var players=(dungeon??throw new InvalidOperationException("War attack requires the actual battle engine.")).PrepareCurrentBattlePlayers(data,account,world,now,dressPvp:true);
+        var players=(dungeon??throw new InvalidOperationException("War attack requires the actual battle engine.")).PrepareCurrentBattlePlayersWithEquipmentKeys(data,account,world,now,equipmentKeys,dressPvp:true);
         var defenderBuffs=NightMarketBuffEffects.AtSignedPrefix(data,defender.AccountId,null,now);
         var enemies=DefenseActors(data,defender,now,defenderBuffs);
         var run=DungeonBattleSimulation.Simulate(sequence,new BattleScenario(GuildWarCatalog.StageId,GuildWarCatalog.Version){BattleType=19},players.Concat(enemies).ToArray(),draw??RandomNumberGenerator.GetInt32);

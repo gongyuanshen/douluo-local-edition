@@ -13,11 +13,19 @@ public sealed partial class ClaimCenterService(LocalStore store, TimeProvider cl
 {
     public const string Version = "SM-claim-v1";
     private readonly Lazy<AcquisitionRewards> rewards = new(() => new(catalogRoot));
+    private ZoneRegistry? _zoneRegistry;
+
+    internal void BindZoneRegistry(ZoneRegistry registry) => _zoneRegistry = registry;
 
     public GetRedPacketsResponse Get(ulong owner, GetRedPacketsRequest request)
     {
-        if (!request.ToByteArray().AsSpan().SequenceEqual(new GetRedPacketsRequest { IncludeRankings = request.IncludeRankings }.ToByteArray()))
+        var canonical = new GetRedPacketsRequest { IncludeRankings = request.IncludeRankings };
+        var wire = request.ToByteArray().AsSpan();
+        var vouchers = wire.SequenceEqual(VoucherClaimWire.Enable(canonical).ToByteArray());
+        if (!vouchers && !wire.SequenceEqual(canonical.ToByteArray()))
             throw Reject(ResultCode.BadPayload, "领奖中心256包含未知字段。");
+        // The shared settlement acquires CrossWorldStore before taking any home lock.
+        _zoneRegistry?.CrossFieldFight.SettleDueAndRollovers();
         DateTimeOffset observed = default;
         return store.ResolveOrCommit<GetRedPacketsResponse>(data =>
         {
@@ -25,12 +33,12 @@ public sealed partial class ClaimCenterService(LocalStore store, TimeProvider cl
             _ = WorldService.ReadSavedWorld(account);
             observed = clock.GetUtcNow();
             RequireClock(data, observed);
-            return SourceMineService.HasDue(data, observed) || FieldFightService.HasDue(data, observed) ? null : Projection(account);
+            return SourceMineService.HasDue(data, observed) || FieldFightService.HasDue(data, observed) ? null : Projection(account, vouchers);
         }, data =>
         {
             SourceMineService.SettleDue(data, observed);
             FieldFightService.SettleDue(data, observed);
-            return Projection(WorldService.RequireAccount(data, owner));
+            return Projection(WorldService.RequireAccount(data, owner), vouchers);
         });
     }
 
@@ -40,17 +48,21 @@ public sealed partial class ClaimCenterService(LocalStore store, TimeProvider cl
         ValidateWire(request, wire);
         var key = Key(owner, request.OperationId);
         var hash = FormationReceiptPolicy.Hash(wire);
+        _zoneRegistry?.CrossFieldFight.SettleDueAndRollovers();
         return store.ResolveOrCommit(data =>
         {
             RequireClock(data, clock.GetUtcNow());
             if (!data.Operations.TryGetValue(key, out var prior)) return null;
-            if (prior.ReceiptFormat is not (Version or FieldFightVersion) || prior.RequestSha256 != hash)
+            if (!IsReceipt(prior) || prior.RequestSha256 != hash)
                 throw Reject(ResultCode.RequestConflict, "领奖操作号已绑定其他请求。");
             ValidateOperation(prior, key, 257);
             var result = Reconstruct(data, prior, key);
-            rewards.Value.Reconcile(result.Grant, WorldService.ReadSavedWorld(WorldService.RequireAccount(data, owner)));
+            var account = WorldService.RequireAccount(data, owner);
+            if (result.Grant is not null)
+                rewards.Value.Reconcile(result.Grant, WorldService.ReadSavedWorld(account));
             result.Replayed = true;
-            return result;
+            return prior.ReceiptFormat == VoucherClaimVersion
+                ? VoucherClaimWire.WithState(result, MonthCardService.ProjectState(data, account, clock.GetUtcNow())) : result;
         }, data =>
         {
             var now = clock.GetUtcNow();
@@ -66,17 +78,18 @@ public sealed partial class ClaimCenterService(LocalStore store, TimeProvider cl
             var audit = data.FormationReceiptAudit ?? throw new InvalidDataException("领奖中心缺少真实来源签名注册表。");
             var ids = selected.Select(row => Reward(row).EntryId.ToByteArray()).ToArray();
             var format = ReceiptVersion(selected);
-            var result = format == Version ? Apply(account, world, selected, now) : ApplyFieldFight(data, account, world, selected, now);
+            var result = ApplyClaim(format, data, account, world, selected, now);
             account.World = world.ToByteArray();
-            var fact = new ClaimCenterTransaction(format == Version ? SourceMineCatalog.SourceSha256 : FieldFightCatalog.SourceSha256, before, wire, ids,
+            var fact = new ClaimCenterTransaction(ClaimRulesSha(format), before, wire, ids,
                 selected.Select(row => row.SourceOperationKey).ToArray(), sources.Select(FormationReceiptPolicy.RecordHash).ToArray(),
                 audit.CurrentReceipts.Length, FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts), AccountHash(account));
             var record = new OperationRecord { ReceiptFormat = format, RequestSha256 = hash, CommittedAtMs = now.ToUnixTimeMilliseconds(),
                 Response = result.ToByteArray(), ClaimCenterTransaction = fact, ResourceRuleVersion = BanxiaResourceCatalog.Version,
                 ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256 };
             data.Operations.Add(key, record);
-            FormationReceiptPolicy.AddCurrent(data, key, record);
-            return result;
+            store.RegisterFinalReceipt(data, key, record);
+            // The signed response is the original grant; each live reply carries the current wallet projection.
+            return format == VoucherClaimVersion ? VoucherClaimWire.WithState(result, MonthCardService.ProjectState(data, account, now)) : result;
         });
     }
 
@@ -98,27 +111,31 @@ public sealed partial class ClaimCenterService(LocalStore store, TimeProvider cl
         account.ClaimCenter.Entries.Add(new(sourceOperationKey, copy.ToByteArray(), false));
     }
 
-    private static GetRedPacketsResponse Projection(AccountRecord account)
+    private static GetRedPacketsResponse Projection(AccountRecord account, bool vouchers)
     {
         var result = new GetRedPacketsResponse();
-        if (account.ClaimCenter is { } state) result.ClaimRewards.Add(state.Entries.Where(row => !row.Claimed).Select(Reward));
+        if (account.ClaimCenter is { } state) result.ClaimRewards.Add(state.Entries.Where(row => Available(row, vouchers)).Select(Reward));
         return result;
     }
 
     private static ClaimCenterEntry[] Select(AccountRecord account, ExecuteRedPacketActionRequest request)
     {
         if (account.ClaimCenter is not { } state) throw Reject(ResultCode.ActivityUnavailable, "没有真实待领奖励。");
+        var vouchers = VoucherClaimWire.Amount(request) == 1;
         if (request.Action == RedPacketAction.ClaimCenterAll)
         {
-            var rows = state.Entries.Where(row => !row.Claimed).ToArray();
+            var rows = state.Entries.Where(row => Available(row, vouchers)).ToArray();
             if (rows.Length == 0) throw Reject(ResultCode.ActivityUnavailable, "全部奖励已领取。");
             return rows;
         }
         var row = state.Entries.SingleOrDefault(row => Reward(row).EntryId == request.PacketId)
             ?? throw Reject(ResultCode.ActivityUnavailable, "该角色没有此领奖条目。");
-        if (row.Claimed) throw Reject(ResultCode.ActivityUnavailable, "该奖励已领取。");
+        if (!Available(row, vouchers)) throw Reject(ResultCode.ActivityUnavailable, "该奖励已领取或当前客户端不支持。");
         return [row];
     }
+
+    private static bool Available(ClaimCenterEntry row, bool vouchers) => !row.Claimed &&
+        (vouchers || !VoucherIssueService.IsIssueKey(row.SourceOperationKey));
 
     private ExecuteRedPacketActionResponse Apply(AccountRecord account, EnterWorldResponse world, ClaimCenterEntry[] selected, DateTimeOffset now)
     {
@@ -142,11 +159,12 @@ public sealed partial class ClaimCenterService(LocalStore store, TimeProvider cl
 
     public static void ValidateWire(ExecuteRedPacketActionRequest request, ReadOnlySpan<byte> wire)
     {
+        var canonical = new ExecuteRedPacketActionRequest { OperationId = request.OperationId, Action = request.Action, PacketId = request.PacketId };
         if (request.OperationId.Length != 16 || request.Action is not (RedPacketAction.ClaimCenter or RedPacketAction.ClaimCenterAll) ||
             request.Action == RedPacketAction.ClaimCenter && request.PacketId.Length != 16 ||
             request.Action == RedPacketAction.ClaimCenterAll && request.PacketId.Length != 0 ||
             request.TriggerId.Length != 0 || request.DefinitionId != 0 || (int)request.Channel != 0 ||
-            !wire.SequenceEqual(new ExecuteRedPacketActionRequest { OperationId = request.OperationId, Action = request.Action, PacketId = request.PacketId }.ToByteArray()))
+            !wire.SequenceEqual(canonical.ToByteArray()) && !wire.SequenceEqual(VoucherClaimWire.Enable(canonical).ToByteArray()))
             throw Reject(ResultCode.BadPayload, "领奖257仅支持动作4/5、16字节操作号和规范单领PacketId/空全领参数。");
     }
 
@@ -190,6 +208,6 @@ public sealed partial class ClaimCenterService(LocalStore store, TimeProvider cl
         return JsonSerializer.SerializeToUtf8Bytes(copy);
     }
     private static string AccountHash(AccountRecord account) => FormationReceiptPolicy.Hash(JsonSerializer.SerializeToUtf8Bytes(account));
-    internal static bool IsReceipt(OperationRecord record) => record.ReceiptFormat is Version or FieldFightVersion || record.ClaimCenterTransaction is not null;
+    internal static bool IsReceipt(OperationRecord record) => record.ReceiptFormat is Version or FieldFightVersion or VoucherClaimVersion || record.ClaimCenterTransaction is not null;
     private static CommandRejectedException Reject(ResultCode code, string message) => new(code, message);
 }

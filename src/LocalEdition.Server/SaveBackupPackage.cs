@@ -19,7 +19,7 @@ internal static class SaveBackupPackage
     internal static byte[] Create(string path)
     {
         var store = LocalStore.Open(path);
-        var snapshot = File.ReadAllBytes(path);
+        var snapshot = store.ExportPersistedSnapshot();
         var data = store.ValidateOwnedSnapshot(snapshot);
         byte[]? authority = null;
         if (data.FormationReceiptRulesVersion is not null)

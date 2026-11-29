@@ -1,8 +1,10 @@
+using System.Diagnostics.Tracing;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Catalog.V1;
 using DLHH.Protocol.Chat.V1;
 using DLHH.Protocol.ShenYu.V1;
 using DLHH.Protocol.World.V1;
+using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
@@ -21,6 +23,7 @@ public sealed class SystemBarrageService
     private readonly LocalStore _store;
     private readonly HeroGrowth _growth;
     private readonly IReadOnlyDictionary<uint, string>? _itemNames;
+    private (object Version, ulong AfterSequence, Lazy<ByteString>? Payload)? _latestSuffix;
 
     public SystemBarrageService(LocalStore store, HeroGrowth growth, string? catalogRoot = null)
     {
@@ -55,20 +58,43 @@ public sealed class SystemBarrageService
         return data.FormationReceiptAudit is null ? 0UL : checked((ulong)data.FormationReceiptAudit.CurrentReceipts.Length);
     });
 
-    public SystemBarrageDelivery Poll(ulong accountId, ulong afterSequence) => _store.ReadActivityProjection(data =>
+    public SystemBarrageDelivery Poll(ulong accountId, ulong afterSequence)
     {
-        var account = WorldService.RequireAccount(data, accountId);
-        if (account.World is null) throw new CommandRejectedException(ResultCode.RoleRequired, "System barrage requires an actual created role.");
-        var batch = new SystemBarrageBatchPush();
-        if (data.FormationReceiptAudit is not { } audit)
+        var (payload, cursor) = PollWire(accountId, afterSequence);
+        return new SystemBarrageDelivery(payload is null ? new SystemBarrageBatchPush() : SystemBarrageBatchPush.Parser.ParseFrom(payload), cursor);
+    }
+
+    internal (ByteString? Payload, ulong Cursor) PollWire(ulong accountId, ulong afterSequence)
+    {
+        var (payload, cursor) = _store.ReadActivityProjectionWithVersion<(Lazy<ByteString>? Payload, ulong Cursor)>((data, version) =>
         {
-            if (afterSequence != 0) throw new InvalidDataException("System-barrage cursor exceeds an unactivated legacy receipt history.");
-            return new SystemBarrageDelivery(batch, 0);
-        }
-        var rows = audit.CurrentReceipts;
-        var cursor = checked((ulong)rows.Length);
-        if (afterSequence > cursor) throw new InvalidDataException("System-barrage cursor exceeds the durable signed receipt history.");
-        if (afterSequence == cursor) return new SystemBarrageDelivery(batch, cursor);
+            var account = WorldService.RequireAccount(data, accountId);
+            if (account.World is null) throw new CommandRejectedException(ResultCode.RoleRequired, "System barrage requires an actual created role.");
+            var rows = data.FormationReceiptAudit?.CurrentReceipts;
+            var cursor = checked((ulong)(rows?.Length ?? 0));
+            if (afterSequence > cursor)
+                throw new InvalidDataException(rows is null ? "System-barrage cursor exceeds an unactivated legacy receipt history."
+                    : "System-barrage cursor exceeds the durable signed receipt history.");
+            if (afterSequence == cursor) return (null, cursor);
+
+            // Cache only the latest exact committed root and receipt range, never viewer eligibility.
+            if (_latestSuffix is not { } suffix || !ReferenceEquals(suffix.Version, version) || suffix.AfterSequence != afterSequence)
+            {
+                var batch = ProjectSuffix(data, rows!, afterSequence);
+                var bytes = batch.Messages.Count == 0 ? null : new Lazy<ByteString>(() => batch.ToByteString());
+                _latestSuffix = suffix = (version, afterSequence, bytes);
+                SuffixEvents.Log.Projected(checked((int)(cursor - afterSequence)), batch.Messages.Count);
+            }
+            return (suffix.Payload is not null && WorldService.ReadSavedWorld(account).Profile.Baseline.Role.Level >= MinimumLevel
+                ? suffix.Payload : null, cursor);
+        });
+        // The temporary batch never escapes, and encoding stays outside the store lock.
+        return (payload?.Value, cursor);
+    }
+
+    private SystemBarrageBatchPush ProjectSuffix(SaveData data, LegacyFormationReceipt[] rows, ulong afterSequence)
+    {
+        var batch = new SystemBarrageBatchPush();
         // Open/Commit validate the signed append order and owning draw source. Poll inspects only the new suffix, O(new receipts).
         for (var index = checked((int)afterSequence); index < rows.Length; index++)
         {
@@ -211,9 +237,19 @@ public sealed class SystemBarrageService
                 Text = FormattableString.Invariant($"修罗【{name}】在豪华轮盘中好运爆发，抽到了{rewardName}x{prize.Reward.Quantity}")
             });
         }
-        // Avoid parsing the saved world on idle polls or unrelated new receipts; low-level viewers still consume the suffix cursor.
-        if (batch.Messages.Count != 0 && WorldService.ReadSavedWorld(account).Profile.Baseline.Role.Level < MinimumLevel)
-            batch.Messages.Clear();
-        return new SystemBarrageDelivery(batch, cursor);
-    });
+        return batch;
+    }
+
+    [EventSource(Name = "Douluo-SystemBarrageProjection")]
+    private sealed class SuffixEvents : EventSource
+    {
+        internal static readonly SuffixEvents Log = new();
+
+        [NonEvent]
+        internal void Projected(int receiptRows, int messages)
+        {
+            if (IsEnabled()) Write("ProjectedSuffix", new EventSourceOptions { Level = EventLevel.Verbose },
+                new { ReceiptRows = receiptRows, Messages = messages });
+        }
+    }
 }

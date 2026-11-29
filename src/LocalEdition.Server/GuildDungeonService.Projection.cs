@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DLHH.Protocol.Guild.V1;
 using DLHH.Protocol.Resource.V1;
+using DLHH.Protocol.World.V1;
 using Google.Protobuf;
 
 namespace LocalEdition.Server;
@@ -16,30 +17,35 @@ public sealed partial class GuildDungeonService
             request.Kind==GuildFeatureViewKind.DungeonCheckpoint && request.TargetId is <1 or >90 || GuildProtocol.Read(request)!=expected ||
             !request.Equals(GuildProtocol.Bind(new GuildFeatureViewRequest { Kind=request.Kind,TargetId=request.TargetId },expected)))
             throw Reject(DLHH.Protocol.Boot.V1.ResultCode.BadPayload,"Guild dungeon233 requires a canonical source view and captured membership.");
-        var account=WorldService.RequireAccount(data,id);var now=clock.GetUtcNow();Gate(data,account,WorldService.ReadSavedWorld(account),expected,now.ToUnixTimeMilliseconds());
+        var account=WorldService.RequireAccount(data,id);var now=clock.GetUtcNow();
+        var world=WorldService.ReadSavedWorld(account);
+        var guildProgress=Gate(data,account,world,expected,now.ToUnixTimeMilliseconds());
         var state=Require(data);var dayKey=Day(now);var guild=state.Guilds.GetValueOrDefault(expected.GuildId);
         var highest=guild?.HighestChapter ?? 1;var day=guild?.Days.GetValueOrDefault(dayKey);
-        var level=GuildService.EconomyLevel(data,expected.GuildId).Level;
-        var start=day?.StartingChapter??GuildDungeonResetService.DayStart(data,catalog.Value,expected.GuildId,highest,level,dayKey,state.NextSequence);
+        var level=guildProgress.Rule.Level;
+        var styles=GuildDungeonResetService.ViewStyles(data,expected.GuildId,dayKey);
+        var start=day?.StartingChapter??(GuildDungeonResetService.Applies(data,state.NextSequence)
+            ? GuildDungeonResetService.Target(GuildDungeonResetService.EligibleHighest(catalog.Value,highest,level),styles.Effective)
+            : highest);
         var active=day?.ActiveChapter ?? start;
         var finished=GuildDungeonChapterRewardService.CompletedChapters(data,expected.GuildId,state.NextSequence,data.GuildEconomy!.NextSequence,data.GuildResearch!.NextSequence).DefaultIfEmpty(0u).Max();
         var player=state.Accounts.GetValueOrDefault(id)?.GetValueOrDefault(dayKey);var purchased=player?.Purchased ?? 0;var attempts=player?.Attempts ?? 0;
-        var world=WorldService.ReadSavedWorld(account);var vip=world.Profile.Baseline.VipLevel;var limit=catalog.Value.MaximumPurchases(vip);var remainingPurchases=purchased<limit?limit-purchased:0u;
+        var vip=world.Profile.Baseline.VipLevel;var limit=catalog.Value.MaximumPurchases(vip);var remainingPurchases=purchased<limit?limit-purchased:0u;
         var local=now.ToOffset(TimeSpan.FromHours(8));var reset=new DateTimeOffset(local.Year,local.Month,local.Day,0,0,0,local.Offset).AddDays(1);
         var next=local.Hour<10 ? reset.AddDays(-1).AddHours(10) : local.Hour<20 ? reset.AddDays(-1).AddHours(12+(local.Hour-10)/2*2) : reset.AddHours(10);
         var rows=catalog.Value.Chapters.Values.OrderBy(rule=>rule.Id).Select(rule=>Checkpoint(data,id,expected.GuildId,dayKey,day,rule)).ToArray();
         object progress=data.GuildDungeonReset is null ? new { unlocked_order=highest,active_order=active,finished_order=finished,next_target_style=0u,daily_key=dayKey } : new
         {
-            unlocked_order=highest,active_order=active,finished_order=finished,next_target_style=GuildDungeonResetService.SelectedStyle(data,expected.GuildId),daily_key=dayKey,
+            unlocked_order=highest,active_order=active,finished_order=finished,next_target_style=styles.Selected,daily_key=dayKey,
             reset_rule_version=GuildDungeonResetService.Version,reset_highest_order=GuildDungeonResetService.EligibleHighest(catalog.Value,highest,level),
-            next_reset_order=GuildDungeonResetService.Target(GuildDungeonResetService.EligibleHighest(catalog.Value,highest,level),GuildDungeonResetService.SelectedStyle(data,expected.GuildId)),
+            next_reset_order=GuildDungeonResetService.Target(GuildDungeonResetService.EligibleHighest(catalog.Value,highest,level),styles.Selected),
             day_start_order=start,day_start_frozen=day is not null
         };
         object body=request.Kind==GuildFeatureViewKind.DungeonCheckpoint ? rows.Single(row=>row.Id==request.TargetId).Value : new
         {
             guild_id=expected.GuildId.ToString(CultureInfo.InvariantCulture),
             progress,
-            checkpoints=rows.Select(row=>row.Value).ToArray(),membership=Membership(data,id,expected,player),member_statistics=MemberStatistics(data,expected.GuildId,dayKey),
+            checkpoints=rows.Select(row=>row.Value).ToArray(),membership=ViewMembership(data,id,expected,world,guildProgress,player),member_statistics=MemberStatistics(data,expected.GuildId,dayKey),
             attempts_used=attempts,remaining_attempts=checked(BaseAttempts(now)+purchased-attempts),purchased_attempts=purchased,
             purchase_limit=limit,remaining_purchases=remainingPurchases,
             purchase_costs=Enumerable.Range(checked((int)purchased),checked((int)remainingPurchases)).Select(index=>catalog.Value.PurchasePrice((uint)index)).ToArray(),
@@ -88,20 +94,28 @@ public sealed partial class GuildDungeonService
         });
     }
 
-    private JsonObject Membership(SaveData data,ulong id,GuildExpectation expected,GuildDungeonAccountDay? day)
+    private JsonObject ViewMembership(SaveData data,ulong id,GuildExpectation expected,EnterWorldResponse world,
+        (GuildLevelRule Rule,ulong Experience) progress,GuildDungeonAccountDay? day)
     {
-        using var document=JsonDocument.Parse(new GuildService(store,clock,catalogRoot).EconomyFeatureView(data,id,expected).JsonPayload.Memory);
-        var membership=JsonNode.Parse(document.RootElement.GetProperty("membership").GetRawText())!.AsObject();
+        var guilds=new GuildService(store,clock,catalogRoot);
+        using var document=JsonDocument.Parse(guilds.EconomyFeatureViewCore(data,id,expected,world,guilds.Entry(data,id,progress)).JsonPayload.Memory);
+        return Membership(document.RootElement,day);
+    }
+
+    private static JsonObject Membership(JsonElement economy,GuildDungeonAccountDay? day)
+    {
+        var membership=JsonNode.Parse(economy.GetProperty("membership").GetRawText())!.AsObject();
         membership["dungeon_attempts"]=day?.Attempts ?? 0;membership["dungeon_purchase_count"]=day?.Purchased ?? 0;membership["dungeon_damage"]=day?.Damage ?? 0;
         return membership;
     }
 
-    private ByteString Mutation(SaveData data,ulong id,GuildExpectation expected,bool replayed,GuildDungeonReceipt? battleReceipt=null)
+    private ByteString Mutation(SaveData data,ulong id,GuildExpectation expected,bool replayed,
+        EnterWorldResponse world,GuildEntrySnapshot entry,GuildDungeonReceipt? battleReceipt=null)
     {
-        using var document=JsonDocument.Parse(new GuildService(store,clock,catalogRoot).EconomyFeatureView(data,id,expected).JsonPayload.Memory);
+        using var document=JsonDocument.Parse(new GuildService(store,clock,catalogRoot).EconomyFeatureViewCore(data,id,expected,world,entry).JsonPayload.Memory);
         var state=Require(data);var player=state.Accounts.GetValueOrDefault(id)?.GetValueOrDefault(Day(clock.GetUtcNow()));
         return ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(new { version=state.NextSequence-1,idempotency_replayed=replayed,
-            guild=document.RootElement.GetProperty("guild").Clone(),membership=Membership(data,id,expected,player),rewards=Array.Empty<object>(),
+            guild=document.RootElement.GetProperty("guild").Clone(),membership=Membership(document.RootElement,player),rewards=Array.Empty<object>(),
             battle=battleReceipt is null ? null : new
             {
                 session_id=battleReceipt.Sequence.ToString(CultureInfo.InvariantCulture),protocol="dlhh.battle.v1",settled_at_start=true,battle_type=10,

@@ -17,9 +17,12 @@ public sealed partial class ClaimCenterService
     internal static ByteString FieldFightEntryId(ulong owner, string sourceOperationKey) => ByteString.CopyFrom(
         SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{FieldFightVersion}/{owner}/{sourceOperationKey}"))).AsSpan(0, 16));
 
+    internal static bool IsFieldFightNamespace(string ns) =>
+        ns is FieldFightService.EventNamespace or FieldFightService.CrossEventNamespace;
+
     internal static void AppendFieldFight(AccountRecord account, CommunityClaimReward reward, string sourceOperationKey)
     {
-        if (sourceOperationKey.Split('/') is not [var owner, FieldFightService.EventNamespace, var op] ||
+        if (sourceOperationKey.Split('/') is not [var owner, var ns, var op] || !IsFieldFightNamespace(ns) ||
             owner != account.AccountId.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
             op.Length != 32 || !op.All(char.IsAsciiHexDigit))
             throw new InvalidDataException("Field claim source has no exact owner/event identity.");
@@ -32,15 +35,62 @@ public sealed partial class ClaimCenterService
         account.ClaimCenter.Entries.Add(new(sourceOperationKey, reward.ToByteArray(), false));
     }
 
-    private static bool IsFieldFightKey(string key) => key.Split('/') is [_, FieldFightService.EventNamespace, _];
-    private static string ReceiptVersion(ClaimCenterEntry[] selected) => selected.Any(row => IsFieldFightKey(row.SourceOperationKey)) ? FieldFightVersion : Version;
-    private static bool IsClaimSource(OperationRecord record) => record.SourceMineEvent?.Kind == "expire" || FieldFightService.IsClaimSource(record);
+    private static bool IsFieldFightKey(string key) => key.Split('/') is [_, var ns, _] && IsFieldFightNamespace(ns);
+    private static string ReceiptVersion(ClaimCenterEntry[] selected) => selected.Any(row => VoucherIssueService.IsIssueKey(row.SourceOperationKey))
+        ? VoucherClaimVersion : selected.Any(row => IsFieldFightKey(row.SourceOperationKey)) ? FieldFightVersion : Version;
+
+    private static Func<OperationRecord, bool>? _extraCrossFieldClaimPredicate;
+    private static Func<string, OperationRecord, FieldFightClaimSource>? _extraCrossFieldClaimResolver;
+
+    public static void RegisterCrossFieldFightClaimSource(
+        Func<OperationRecord, bool> predicate,
+        Func<string, OperationRecord, FieldFightClaimSource> resolver)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentNullException.ThrowIfNull(resolver);
+        _extraCrossFieldClaimPredicate = predicate;
+        _extraCrossFieldClaimResolver = resolver;
+    }
+
+    private static bool IsClaimSource(OperationRecord record) =>
+        VoucherIssueService.IsIssue(record) || record.SourceMineEvent?.Kind == "expire" ||
+        FieldFightService.IsClaimSource(record) ||
+        CrossFoundationService.IsFieldFightClaimMirror(record) ||
+        CrossFieldFightService.IsCrossClaimSource(record) ||
+        (_extraCrossFieldClaimPredicate?.Invoke(record) ?? false);
 
     private static ClaimSource ResolveClaimSource(string key, OperationRecord record)
     {
+        if (VoucherIssueService.IsIssue(record))
+        {
+            var (issue, reward) = VoucherIssueService.ReadIssue(key, record);
+            return new(issue.RoleAccountId, reward, [], issue.BeforeAccount, issue.BeforeReceiptCount, issue.BeforeReceiptSha256, false);
+        }
         if (IsFieldFightKey(key))
         {
-            var field = FieldFightService.ClaimRewardSource(key, record);
+            if (CrossFoundationService.IsFieldFightClaimMirror(record))
+            {
+                CrossFoundationService.ValidateCrossMirrorOperation(record, key, 0);
+                var m = record.CrossMirrorReceipt!;
+                var ff = m.FieldFightClaim!;
+                var reward = CommunityClaimReward.Parser.ParseFrom(ff.RewardWire);
+                if (reward.EntryId != FieldFightEntryId(m.RoleAccountId, key) || reward.Diamonds != ff.Diamonds)
+                    throw new InvalidDataException("Cross field-fight mirror claim reward disagrees with source key or diamonds.");
+                ResourceRewardSummary[] rewards =
+                [
+                    new() { RewardType = 52, DefinitionId = 0, Quantity = ff.SoulCoins },
+                    new() { RewardType = 95, DefinitionId = 0, Quantity = ff.Diamonds }
+                ];
+                return new(m.RoleAccountId, reward, rewards, m.BeforeAccount, m.BeforeReceiptCount, m.BeforeReceiptSha256, true);
+            }
+            if (_extraCrossFieldClaimPredicate?.Invoke(record) == true && _extraCrossFieldClaimResolver is { } custom)
+            {
+                var crossField = custom(key, record);
+                return new(crossField.Owner, crossField.Reward, crossField.Rewards, crossField.BeforeAccount, crossField.BeforeReceiptCount, crossField.BeforeReceiptSha256, true);
+            }
+            var field = CrossFieldFightService.IsCrossClaimSource(record)
+                ? CrossFieldFightService.ClaimRewardSource(key, record)
+                : FieldFightService.ClaimRewardSource(key, record);
             return new(field.Owner, field.Reward, field.Rewards, field.BeforeAccount, field.BeforeReceiptCount, field.BeforeReceiptSha256, true);
         }
         var mine = SourceMineService.ClaimRewardSource(key, record);
@@ -96,8 +146,9 @@ public sealed partial class ClaimCenterService
     private static void ValidateClaimResourceSources(SaveData data, ClaimCenterEntry[] selected, ExecuteRedPacketActionResponse response)
     {
         var expected = ClaimResources(data, selected);
-        if (expected.Length != response.Grant.Rewards.Count ||
-            !expected.Zip(response.Grant.Rewards).All(pair => pair.First.ToByteArray().AsSpan().SequenceEqual(pair.Second.ToByteArray())))
+        var actual = response.Grant?.Rewards;
+        if (expected.Length != (actual?.Count ?? 0) ||
+            (actual is not null && !expected.Zip(actual).All(pair => pair.First.ToByteArray().AsSpan().SequenceEqual(pair.Second.ToByteArray()))))
             throw new InvalidDataException("Claim Grant currencies differ from their original signed source events.");
     }
 }

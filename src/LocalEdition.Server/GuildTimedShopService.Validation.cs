@@ -63,16 +63,19 @@ public sealed partial class GuildTimedShopService
         if(!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(state.ActivationSignature),Convert.FromHexString(ActivationSignature(data,state))))
             throw new InvalidDataException("Timed activation identity/seed differs from its independent authority signature.");
         var replay=NewState(state.ActivatedAtMs,state.ActivationBeforeSha256,Convert.FromHexString(state.SeedHex));replay.ActivationSignature=state.ActivationSignature;
+        GuildWarIncome.History? warPrefixes=null;
+        GuildService.ResearchHistory? research=null;
         foreach(var (key,record) in records.OrderBy(pair=>pair.Value.GuildTimedShopReceipt?.Sequence))
         {
             ValidateCommitted(data,key,record);var r=record.GuildTimedShopReceipt!;
             if(r.Sequence!=replay.NextSequence || r.AtMs<replay.ObservedAtMs || r.BeforeStateSha256!=Hash(replay) || !Select(state,r.Expected.GuildId,r.WindowSequence).SequenceEqual(r.Draws) || !r.Draws.Any(draw=>draw.SourceId==r.SourceId))
                 throw new InvalidDataException("Timed source RNG,mapping,clock or before-state chain differs.");
             var offer=GuildTimedShopCatalog.Shared.Offers[r.SourceId];
-            var spent=data.Operations.Values.Select(operation=>operation.GuildResearchReceipt).OfType<GuildResearchReceipt>()
-                .Where(receipt=>receipt.Expected.GuildId==r.Expected.GuildId && receipt.Sequence<r.ResearchNextSequence)
-                .Aggregate(0uL,(sum,receipt)=>checked(sum+receipt.FundsBefore-receipt.FundsAfter));
-            var progress=GuildService.ResearchProgressAt(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,GuildWarIncome.Before(data,r.AccountId,r.Command,r.Request));
+            research??=new(data);
+            var spent=research.Debits[r.Expected.GuildId].Where(receipt=>receipt.Sequence<r.ResearchNextSequence)
+                .Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.FundsBefore-receipt.FundsAfter));
+            var warBound=(warPrefixes??=new(data)).Before(r.AccountId,r.Command,r.Request);
+            var progress=GuildService.ResearchProgress(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.DungeonNextSequence,warBound,research);
             var publication=GuildResearchPublication.Read(GuildFeatureActionResponse.Parser.ParseFrom(r.Response).Grant)!;
             if(r.GuildLevel!=progress.Rule.Level || r.GuildLevel<offer.GuildLevel || publication.Entry.Guild.Level!=r.GuildLevel || publication.Entry.Guild.Experience!=progress.Experience || publication.Entry.Guild.MaximumExperience!=progress.Rule.MaximumExperience)
                 throw new InvalidDataException("Timed source qualification/publication differs from the frozen three-domain actual income prefix.");
@@ -84,9 +87,11 @@ public sealed partial class GuildTimedShopService
         }
         if(Hash(replay)!=Hash(state))throw new InvalidDataException("Timed current seed/mapping/stock cannot be rebuilt from all exact protected purchases.");
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        ValidateState(data);if(data.GuildTimedShop is null)return;FormationReceiptPolicy.RequireCurrent(data);
+        ValidateState(data);if(data.GuildTimedShop is null)return;FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         foreach(var record in data.Operations.Values.Where(IsReceipt))
         {
             var r=record.GuildTimedShopReceipt!;var input=r.BeforeGrant;var world=EnterWorldResponse.Parser.ParseFrom(input.World);

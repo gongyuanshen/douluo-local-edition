@@ -28,11 +28,13 @@ public sealed partial class ArenaService
             throw Reject(ResultCode.BadPayload, "Native arena series requires a source target and count1–99.");
         return Fight(id, 62, request.OperationId, request, request.TargetRank, request.Count, request.AutoUseEnergyItem, null, null);
     }
-    private BattleResult Fight(ulong id, ushort command, ByteString operation, IMessage request, uint targetRank, uint count, bool autoUse, bool? robot, ulong? targetId) => _store.Commit(data =>
+    private BattleResult Fight(ulong id, ushort command, ByteString operation, IMessage request, uint targetRank, uint count, bool autoUse, bool? robot, ulong? targetId) => _store.CommitWithBattleEquipmentOwners((data,equipmentKeys) =>
     {
         var now = _clock.GetUtcNow();
         SettleDue(data, now);
-        var (account, world) = Read(data, id, now);
+        var attackerEquipment = equipmentKeys(id);
+        var training = new DungeonService.BattleTrainingInputs();
+        var (account, world) = Read(data, id, now, attackerEquipment, training);
         var key = Key(id, command, operation);
         if (data.Operations.TryGetValue(key, out var prior))
         {
@@ -59,19 +61,21 @@ public sealed partial class ArenaService
             throw Reject(ResultCode.RequestConflict, "竞技请求过快；已提交战斗之间需要500毫秒，不会重复扣费或计次。");
         var before = Copy(account);
         before.World = world.ToByteArray();
+        var defenderEquipment = target.Robot ? null : equipmentKeys(target.Identity);
         if (!target.Robot)
         {
             var actualDefender = Account(data, target.Identity);
             var frozenDefender = World(actualDefender);
-            _ = Prepare(data, actualDefender, frozenDefender, now);
+            _ = _battle.PrepareCurrentBattlePlayersWithEquipmentKeys(data,actualDefender,frozenDefender,now,defenderEquipment!,dressPvp:true,training:training);
             actualDefender.World = frozenDefender.ToByteArray();
         }
         var defender = target.Robot ? null : Copy(Account(data, target.Identity));
         Dictionary<ulong,SoulCoreBattleRoleInputs>? roleInputs=null;
         if(before.SoulCore is not null||defender?.SoulCore is not null)
         {
-            roleInputs=new(){[id]=SoulCoreBattleRoleInputs.Capture(data,before)};
-            if(defender is not null)roleInputs.Add(defender.AccountId,SoulCoreBattleRoleInputs.Capture(data,defender));
+            var sourceInputs=new SoulCoreBattleRoleInputs.BeforeCurrentAction(data);
+            roleInputs=new(){[id]=sourceInputs.Capture(before)};
+            if(defender is not null)roleInputs.Add(defender.AccountId,sourceInputs.Capture(defender));
         }
         var random = new List<ArenaRandomDraw>();
         var evidence = new List<ArenaBattleEvidence>();
@@ -96,10 +100,10 @@ public sealed partial class ArenaService
             DailyTaskService.EnsureDay(account, world, now);
             energy.Balance -= 2;
             var playerLevel = world.Profile.Baseline.Role.Level;
-            var attackers = Prepare(data, account, world, now);
+            var attackers = _battle.PrepareCurrentBattlePlayersWithEquipmentKeys(data,account,world,now,attackerEquipment,dressPvp:true,training:training);
             // Exact C player rage/skills/passives are retained; unlike source-NPC construction, no player+2 override is introduced.
             var targetWorld = target.Robot ? null : World(Account(data, target.Identity));
-            var enemies = target.Robot ? _catalog.NpcActors(target.Identity) : Prepare(data, Account(data, target.Identity), targetWorld!, now).Select(a => a with { Position = a.HiddenWeapon is null ? checked(a.Position + 6) : 14u }).ToArray();
+            var enemies = target.Robot ? _catalog.NpcActors(target.Identity) : _battle.PrepareCurrentBattlePlayersWithEquipmentKeys(data,Account(data,target.Identity),targetWorld!,now,defenderEquipment!,dressPvp:true,training:training).Select(a => a with { Position = a.HiddenWeapon is null ? checked(a.Position + 6) : 14u }).ToArray();
             var battleDraws = new List<ArenaRandomDraw>();
             var battleId = BattleIdentity(id, command, operation, run);
             var battle = DungeonBattleSimulation.Simulate(battleId, new BattleScenario(targetRank, ArenaCatalog.Version) { BattleType = 8 }, attackers.Concat(enemies).ToArray(), upper =>

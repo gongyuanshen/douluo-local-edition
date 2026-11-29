@@ -78,11 +78,13 @@ public sealed partial class ArenaService
             }
         }
     }
-    public void ValidateRulerSourceReceipts(SaveData data)
+    public void ValidateRulerSourceReceipts(SaveData data) => ValidateRulerSourceReceipts(data, null);
+
+    internal void ValidateRulerSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         ValidateRulerShape(data);
         if (data.Ruler is null) return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         foreach (var (key, operation) in data.Operations.Where(x => IsRulerReceipt(x.Value)))
         {
             var r = ReadRulerReceipt(operation);

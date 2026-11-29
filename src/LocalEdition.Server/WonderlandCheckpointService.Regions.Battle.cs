@@ -14,7 +14,10 @@ public sealed partial class WonderlandCheckpointService
         uint region, uint checkpoint, DateTimeOffset now, ByteString operationId, WonderlandCheckpointBattleFact? original,
         SoulCoreBattleRoleInputs.HistorySelection? history, string version)
     {
-        var players = dungeon.PrepareCurrentBattlePlayers(data, account, world.Clone(), now, history);
+        var players = original is null && history is null
+            ? dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world.Clone(), now,
+                dungeon.ReadHomeBattleEquipmentKeys([account.AccountId])[account.AccountId])
+            : dungeon.PrepareCurrentBattlePlayers(data, account, world.Clone(), now, history);
         var actors = players.Concat(catalog.CreateEnemies(WonderlandCheckpointCatalog.GlobalStage(region,checkpoint))).ToArray();
         var cursor = 0;
         int ReplayDraw(int upper)

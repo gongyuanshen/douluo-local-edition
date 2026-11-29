@@ -129,24 +129,31 @@ public sealed partial class GuildDungeonService
                 throw new InvalidDataException("Guild dungeon account-day ledger references an absent role or invalid day/purchases.");
     }
 
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         ValidateState(data); if (data.GuildDungeon is not { } state) return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         var replay = NewState(state.ActivatedAtMs, state.ActivationBeforeSha256);
+        GuildWarIncome.History? warPrefixes=null;
+        GuildService.ResearchHistory? research=null;
+        GuildDungeonResetService.History? resets=null;
         foreach (var record in data.Operations.Values.Where(IsReceipt).OrderBy(operation => operation.GuildDungeonReceipt!.Sequence))
         {
             var r = record.GuildDungeonReceipt!; var now = DateTimeOffset.FromUnixTimeMilliseconds(r.AtMs);
-            GuildDungeonResetService.ValidateDungeonClock(data,r.Sequence,r.AtMs);
+            if(GuildDungeonResetService.Applies(data,r.Sequence))
+                (resets??=new(data)).ValidateDungeonClock(r.Sequence,r.AtMs);
             var hour = now.ToOffset(TimeSpan.FromHours(8)).Hour;
             if (hour is < 10 or >= 22 || r.BeforeStateSha256 != Hash(replay)) throw new InvalidDataException("Guild dungeon source window or before-state differs.");
             var player = PlayerDay(replay, r.AccountId, r.BusinessDay);
             if (player.Attempts != r.AttemptsBefore || player.Purchased != r.PurchasedBefore)
                 throw new InvalidDataException("Guild dungeon account-day attempts/purchases were reset or detached across membership.");
-            var spent = data.Operations.Values.Select(operation => operation.GuildResearchReceipt).OfType<GuildResearchReceipt>()
-                .Where(receipt => receipt.Expected.GuildId == r.Expected.GuildId && receipt.Sequence < r.ResearchNextSequence)
-                .Aggregate(0UL, (sum, receipt) => checked(sum + receipt.FundsBefore - receipt.FundsAfter));
-            var level = GuildService.ResearchProgressAt(data, r.Expected.GuildId, r.EconomyNextSequence, spent, r.ResearchNextSequence, r.Sequence,GuildWarIncome.Before(data,r.AccountId,r.Command,r.Request)).Rule.Level;
+            var warBound=(warPrefixes??=new(data)).Before(r.AccountId,r.Command,r.Request);
+            research??=new(data);
+            var spent=research.Debits[r.Expected.GuildId].Where(receipt=>receipt.Sequence<r.ResearchNextSequence)
+                .Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.FundsBefore-receipt.FundsAfter));
+            var level=GuildService.ResearchProgress(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,r.Sequence,warBound,research).Rule.Level;
             if (level < 2) throw new InvalidDataException("Guild dungeon operation precedes real source guild level2.");
             if (r.Command == 234)
             {
@@ -162,7 +169,7 @@ public sealed partial class GuildDungeonService
             }
             else
             {
-                var rule = catalog.Value.Chapter(r.Chapter); var day = GuildDay(data,replay, r.Expected.GuildId, r.BusinessDay,level,r.Sequence); Advance(replay, r.Expected.GuildId, day);
+                var rule = catalog.Value.Chapter(r.Chapter); var day = GuildDay(data,replay,r.Expected.GuildId,r.BusinessDay,level,r.Sequence,resets); Advance(replay, r.Expected.GuildId, day);
                 var encounter = Encounter(day, r.Chapter, r.Group);
                 if (r.Chapter != day.ActiveChapter || level < rule.MinimumGuildLevel || encounter.KilledAtSequence != 0 || !encounter.Hp.SequenceEqual(r.BeforeHp) ||
                     player.Attempts >= BaseAttempts(now) + player.Purchased) throw new InvalidDataException("Guild attack bypassed actual chapter, live shared HP or account-day attempts.");
@@ -176,7 +183,7 @@ public sealed partial class GuildDungeonService
                     throw new InvalidDataException("Guild actual HP-loss contribution, once-only kill XP or real wallet differs from source rules.");
                 var commit = GuildDungeonBattleCommit.Parser.ParseFrom(BattleResult.Parser.ParseFrom(r.Response).StateOps);
                 var publication = GuildResearchPublication.Read(commit.Grant)!;
-                var progress = GuildService.ResearchProgressAt(data, r.Expected.GuildId, r.EconomyNextSequence, spent, r.ResearchNextSequence, checked(r.Sequence + 1),GuildWarIncome.Before(data,r.AccountId,r.Command,r.Request));
+                var progress=GuildService.ResearchProgress(data,r.Expected.GuildId,r.EconomyNextSequence,spent,r.ResearchNextSequence,checked(r.Sequence+1),warBound,research);
                 if (publication.Entry.Guild.Level != progress.Rule.Level || publication.Entry.Guild.Experience != progress.Experience ||
                     publication.Entry.Guild.MaximumExperience != progress.Rule.MaximumExperience)
                     throw new InvalidDataException("Guild235 publication does not include its exact newly committed real kill XP prefix.");

@@ -135,6 +135,8 @@ public sealed partial class GuildService
                 tasks.Counters[DailyTaskService.GuildFlipCounter] != checked((ulong)(player?.Hands.Values.Count(hand => hand.BusinessDay == taskDay) ?? 0)))
                 throw new InvalidDataException("The actual D_FacCard daily counter differs from same-day protected successful Deals.");
         }
+        GuildWarIncome.History? warPrefixes=null;
+        ResearchHistory? history=null;
         foreach (var (id, player) in state.Accounts)
         {
             _ = Account(data, id);
@@ -142,7 +144,8 @@ public sealed partial class GuildService
                 player.DealCount != player.Hands.Count || player.ActiveHand != 0 && !player.Hands.ContainsKey(player.ActiveHand))
                 throw new InvalidDataException("Guild economy account counters lost their actual retained hands or daily/lifetime state.");
             var own = receipts.Where(row => row.AccountId == id).ToArray();
-            foreach (var (handId, hand) in player.Hands) ValidateHand(data, id, handId, hand, own, source);
+            foreach (var (handId, hand) in player.Hands)
+                ValidateHand(data,id,handId,hand,own,source,warPrefixes??=new(data),history??=new(data));
             if (own.Where(row => row.Command == 146 && row.Action != (uint)GuildFlipAction.ClaimMilestone).Any(row => !player.Hands.TryGetValue(row.HandId, out var hand) ||
                 row.Action == (uint)GuildFlipAction.Deal && row.Sequence != hand.Id ||
                 row.Action == (uint)GuildFlipAction.Change && !hand.Draws.Skip(1).Any(draw => draw.Sequence == row.Sequence) ||
@@ -189,7 +192,8 @@ public sealed partial class GuildService
             throw new InvalidDataException("Guild economy retained operation/hand references an absent actual domain participant.");
     }
 
-    private static void ValidateHand(SaveData data, ulong owner, ulong handId, GuildFlipHand hand, GuildEconomyReceipt[] receipts, GuildEconomyCatalog source)
+    private static void ValidateHand(SaveData data,ulong owner,ulong handId,GuildFlipHand hand,GuildEconomyReceipt[] receipts,GuildEconomyCatalog source,
+        GuildWarIncome.History warPrefixes,ResearchHistory history)
     {
         if (hand is null || hand.Id != handId || hand.Level is < 1 or > 10 || hand.Membership is null || hand.Membership.GuildId == 0 ||
             hand.RatePerMillion != source.Rate(hand.Level) || hand.Experience != source.Experience(hand.Level) || hand.Cards is not { Length: 6 } ||
@@ -206,12 +210,12 @@ public sealed partial class GuildService
         var deal = receipts.Single(row => row.Command == 146 && row.Sequence == handId);
         if (deal.Action != (uint)GuildFlipAction.Deal || deal.HandId != handId || deal.Expected != hand.Membership ||
             BusinessDay(DateTimeOffset.FromUnixTimeMilliseconds(deal.AtMs)) != hand.BusinessDay) throw new InvalidDataException("Frozen guild hand has no actual matching original Deal.");
-        var priorResearch = data.Operations.Values.Where(GuildResearchService.IsReceipt).Select(row => row.GuildResearchReceipt!)
-            .Where(row => row.EconomyNextSequence <= handId).ToArray();
-        var priorResearchSpend = priorResearch.Where(row => row.Expected.GuildId == hand.Membership.GuildId)
-            .Aggregate(0uL, (sum, row) => checked(sum + row.FundsBefore - row.FundsAfter));
-        var researchBound = checked(priorResearch.Select(row => row.Sequence).DefaultIfEmpty().Max() + 1);
-        var expectedLevel = ResearchProgressAt(data,hand.Membership.GuildId,handId,priorResearchSpend,researchBound,hand.DungeonSequenceBound ?? 0,GuildWarIncome.Before(data,deal.AccountId,deal.Command,deal.Request)).Rule.Level;
+        var priorResearchSpend=history.Debits[hand.Membership.GuildId].Where(row=>row.EconomyNextSequence<=handId)
+            .Aggregate(0UL,(sum,row)=>checked(sum+row.FundsBefore-row.FundsAfter));
+        var researchBound=checked(history.Debits.SelectMany(group=>group).Where(row=>row.EconomyNextSequence<=handId)
+            .Select(row=>row.Sequence).DefaultIfEmpty().Max()+1);
+        var expectedLevel=ResearchProgress(data,hand.Membership.GuildId,handId,priorResearchSpend,researchBound,hand.DungeonSequenceBound??0,
+            warPrefixes.Before(deal.AccountId,deal.Command,deal.Request),history).Rule.Level;
         if (hand.Level != expectedLevel || data.GuildEconomy!.Accounts[owner].Hands.Values.Count(row => row.Id < handId && row.BusinessDay == hand.BusinessDay) >= source.FreeDeals(expectedLevel))
             throw new InvalidDataException("Frozen guild Deal level/free allowance differs from actual previous guild XP and same-account/day Deals.");
         var cards = new bool[6];

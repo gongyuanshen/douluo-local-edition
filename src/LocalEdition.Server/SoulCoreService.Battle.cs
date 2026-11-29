@@ -36,7 +36,8 @@ public sealed partial class SoulCoreService
             var before=Copy(account.SoulCore!);var worldBefore=world.ToByteArray();var partnersBefore=account.PartnerState!.ToArray();var draws=new List<SoulCoreDraw>();
             int Sample(int upper)=>SampleAndRecord(upper,draws);
             _rules.Settle(account.SoulCore!,world,now,Sample);
-            var battle=ExecuteBattle(account,world,account.SoulCore!,request,expectedGeneration,now,Sample,null);
+            var battle=_store.ReadUnsettledProjection(history =>
+                ExecuteBattle(account,world,account.SoulCore!,request,expectedGeneration,now,Sample,null,history,usePublishedEquipmentIndex:true));
             account.SoulCore!.Sequence++;_rules.Validate(account.SoulCore);account.World=world.ToByteArray();
             var response=BattleEnvelope(battle,BattleCommit(account,world,now,battle,false));
             Add(data,account,261,request.OpId,"Battle",request.ToByteArray(),expectedGeneration,before,worldBefore,partnersBefore,response.ToByteArray(),draws,now,battle,battleInputs:battleInputs);return response;
@@ -47,12 +48,16 @@ public sealed partial class SoulCoreService
     {
         if(request.OpId.Length!=16||generation==0||!_catalog.Challenges.ContainsKey(request.DefinitionId)||!request.Equals(new StartSoulCoreChallengeRequest{OpId=request.OpId,DefinitionId=request.DefinitionId}))throw Reject(ResultCode.BadPayload,"SoulCore challenge needs the current exact source identity,16-byte operation and explicit generation.");
     }
-    private SoulCoreBattleEvidence ExecuteBattle(AccountRecord account,EnterWorldResponse world,SoulCoreProgress state,StartSoulCoreChallengeRequest request,ulong generation,DateTimeOffset now,Func<int,int> sample,SoulCoreBattleEvidence? frozen,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null)
+    private SoulCoreBattleEvidence ExecuteBattle(AccountRecord account,EnterWorldResponse world,SoulCoreProgress state,StartSoulCoreChallengeRequest request,ulong generation,DateTimeOffset now,Func<int,int> sample,SoulCoreBattleEvidence? frozen,SaveData sourceHistory,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null,bool usePublishedEquipmentIndex=false)
     {
         ValidateBattleRequest(request,generation);
         if(request.DefinitionId!=state.ChallengeSourceId||generation!=state.ChallengeGeneration)throw Reject(ResultCode.RequestConflict,"SoulCore target generation has changed; read the actual target before battle.");
         if(state.ChallengeAttempts>=_catalog.ChallengeLimit(world.Profile.Baseline.VipLevel))throw Reject(ResultCode.RequestConflict,"SoulCore actual daily challenge attempts are exhausted.");
-        var players=_battlePlayers.Value.PrepareCurrentBattlePlayers(account,world,now,historyKeys);
+        // The live projection already owns the exact authenticated root; do not reread authority for its keys.
+        var players=usePublishedEquipmentIndex
+            ?_battlePlayers.Value.PrepareCurrentBattlePlayersWithEquipmentKeys(sourceHistory,account,world,now,
+                ActivityReceiptReadIndex.PublishedEquipmentKeys(sourceHistory,account.AccountId))
+            :_battlePlayers.Value.PrepareCurrentBattlePlayers(sourceHistory,account,world,now,historyKeys);
         var actors=players.Concat(new SoulCoreEnemies(_catalog).Actors(state.FormationId)).ToArray();
         var cursor=0;int Draw(int upper)
         {

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using DLHH.Protocol.Boot.V1;
@@ -16,7 +17,20 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
     public MarkMailReadResponse MarkRead(ulong accountId, MarkMailReadRequest request)
     {
         if (request.MailId == 0) throw Reject(ResultCode.BadPayload, "A mail ID is required.");
-        return store.Commit(data =>
+        AccountRecord? candidate = null;
+        long provenReadyMs = 0;
+        return store.ResolveNoOpOrCommit(data =>
+        {
+            var now = clock.GetUtcNow();
+            // The gate already matched the first sample to this exact published Ready.
+            if (now.ToUnixTimeMilliseconds() != provenReadyMs) return null;
+            var world = WorldService.ReadSavedWorldDomains(candidate!.World!,
+                [EnterWorldResponse.ReadyFieldNumber, EnterWorldResponse.WalletFieldNumber, EnterWorldResponse.MailboxFieldNumber]);
+            var mail = world.Mailbox.Baseline.Mails.SingleOrDefault(row => row.MailId == request.MailId);
+            if (mail is not { Read: true } || ZeroPurchaseService.HasDue(data, now) || ResourceRecovery.Settle(world, now)) return null;
+            RequireVisible(mail, now);
+            return new MarkMailReadResponse { ReadMailId = mail.MailId };
+        }, data =>
         {
             var now = clock.GetUtcNow();
             ZeroPurchaseService.SettleDue(data, now);
@@ -27,6 +41,12 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
             mail.Read = true;
             account.World = world.ToByteArray();
             return new MarkMailReadResponse { ReadMailId = mail.MailId };
+        }, canTryNoOp: data =>
+        {
+            provenReadyMs = clock.GetUtcNow().ToUnixTimeMilliseconds();
+            candidate = data.Accounts.SingleOrDefault(row => row.AccountId == accountId);
+            return provenReadyMs > 0 && candidate is { World: not null } &&
+                WorldService.ReadSavedRoleHeader(candidate).Ready.ServerTimeMs == (ulong)provenReadyMs;
         });
     }
 
@@ -36,7 +56,18 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
         if (request.MailId == 0) throw Reject(ResultCode.BadPayload, "A mail ID is required.");
         var key = Key(accountId, CommandId.ClaimMail, request.OpId);
         var hash = Hash(request.ToByteArray());
-        return store.Commit(data =>
+        ClaimMailResponse Replay(SaveData data, EnterWorldResponse world, OperationRecord prior, bool builtInOnly)
+        {
+            RequireReceipt(prior, hash);
+            var replay = ClaimMailResponse.Parser.ParseFrom(prior.Response);
+            if (replay.MailId != request.MailId || replay.OpId != request.OpId || replay.Grant is null)
+                throw new InvalidDataException("The committed mail receipt has a different identity or missing grant.");
+            VerifySource(data, accountId, prior, world, [request.MailId], builtInOnly);
+            _rewards.Reconcile(replay.Grant, world);
+            replay.Replayed = true;
+            return replay;
+        }
+        return CommitClaim(accountId, key, Replay, data =>
         {
             var now = clock.GetUtcNow();
             ZeroPurchaseService.SettleDue(data, now);
@@ -44,13 +75,7 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
             ResourceRecovery.Settle(world, now);
             if (data.Operations.TryGetValue(key, out var prior))
             {
-                RequireReceipt(prior, hash);
-                var replay = ClaimMailResponse.Parser.ParseFrom(prior.Response);
-                if (replay.MailId != request.MailId || replay.OpId != request.OpId || replay.Grant is null)
-                    throw new InvalidDataException("The committed mail receipt has a different identity or missing grant.");
-                VerifySource(data, accountId, prior, world, [request.MailId]);
-                _rewards.Reconcile(replay.Grant, world);
-                replay.Replayed = true;
+                var replay = Replay(data, world, prior, builtInOnly: false);
                 account.World = world.ToByteArray();
                 return replay;
             }
@@ -58,9 +83,9 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
             RequireVisible(mail, now);
             if (mail.Claimed) throw Reject(ResultCode.MailAlreadyClaimed, "Mail attachments have already been claimed.");
             if (mail.Attachments.Count == 0) throw Reject(ResultCode.MailRewardInvalid, "This mail has no claimable attachments.");
-            var rewards = MapRewards(data,accountId,[mail]);
+            var (rewards, hasPrincipal) = MapRewards(data, accountId, [mail]);
             var source = SourceHash([mail]);
-            var principal = CaptureZeroPurchase(data, account, world, request.ToByteArray(), [mail.MailId], [mail.MailId]);
+            var principal = hasPrincipal ? CaptureZeroPurchase(data, account, world, request.ToByteArray(), [mail.MailId], [mail.MailId]) : null;
             var result = new ClaimMailResponse { OpId = request.OpId, MailId = mail.MailId, Grant = Grant(account,world,now,rewards) };
             mail.Read = true; mail.Claimed = true;
             account.World = world.ToByteArray();
@@ -74,7 +99,18 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
         RequireOperation(request.OpId);
         var key = Key(accountId, CommandId.ClaimAllMail, request.OpId);
         var hash = Hash(request.ToByteArray());
-        return store.Commit(data =>
+        ClaimAllMailResponse Replay(SaveData data, EnterWorldResponse world, OperationRecord prior, bool builtInOnly)
+        {
+            RequireReceipt(prior, hash);
+            var replay = ClaimAllMailResponse.Parser.ParseFrom(prior.Response);
+            if (replay.OpId != request.OpId || replay.Grant is null || replay.AllVisibleClaimed || replay.AllVisibleRead)
+                throw new InvalidDataException("The committed explicit-ID mail receipt has an invalid identity or mode.");
+            VerifySource(data, accountId, prior, world, replay.ReadMailIds, builtInOnly);
+            _rewards.Reconcile(replay.Grant, world);
+            replay.Replayed = true;
+            return replay;
+        }
+        return CommitClaim(accountId, key, Replay, data =>
         {
             var now = clock.GetUtcNow();
             ZeroPurchaseService.SettleDue(data, now);
@@ -82,26 +118,16 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
             ResourceRecovery.Settle(world, now);
             if (data.Operations.TryGetValue(key, out var prior))
             {
-                RequireReceipt(prior, hash);
-                var replay = ClaimAllMailResponse.Parser.ParseFrom(prior.Response);
-                if (replay.OpId != request.OpId || replay.Grant is null || replay.AllVisibleClaimed || replay.AllVisibleRead)
-                    throw new InvalidDataException("The committed explicit-ID mail receipt has an invalid identity or mode.");
-                VerifySource(data, accountId, prior, world, replay.ReadMailIds);
-                _rewards.Reconcile(replay.Grant, world);
-                replay.Replayed = true;
+                var replay = Replay(data, world, prior, builtInOnly: false);
                 account.World = world.ToByteArray();
                 return replay;
             }
-            var ms = checked((ulong)now.ToUnixTimeMilliseconds());
-            // Original mail visibility includes the exact expiry millisecond. Expired records stay in the save for receipts.
-            var visible = world.Mailbox.Baseline.Mails.Where(mail => mail.CreatedAtMs <= ms && mail.ExpiresAtMs >= ms).ToArray();
-            if (visible.Length == 0) throw Reject(ResultCode.MailNotFound, "There are no visible mails to read or claim.");
-            var selected = visible.Where(mail => !mail.Read || !mail.Claimed && mail.Attachments.Count != 0).ToArray();
+            var (hasVisibleMail, selected, claimable) = SelectClaimAll(world, now);
+            if (!hasVisibleMail) throw Reject(ResultCode.MailNotFound, "There are no visible mails to read or claim.");
             if (selected.Length == 0) throw Reject(ResultCode.MailAlreadyClaimed, "All visible mails are already read and their attachments claimed.");
-            var claimable = selected.Where(mail => !mail.Claimed && mail.Attachments.Count != 0).ToArray();
-            var rewards = MapRewards(data,accountId,claimable);
+            var (rewards, hasPrincipal) = MapRewards(data, accountId, claimable);
             var source = SourceHash(selected);
-            var principal = CaptureZeroPurchase(data, account, world, request.ToByteArray(), selected.Select(row => row.MailId).ToArray(), claimable.Select(row => row.MailId).ToArray());
+            var principal = hasPrincipal ? CaptureZeroPurchase(data, account, world, request.ToByteArray(), selected.Select(row => row.MailId).ToArray(), claimable.Select(row => row.MailId).ToArray()) : null;
             var result = new ClaimAllMailResponse { OpId = request.OpId, Grant = Grant(account,world,now,rewards) };
             result.ReadMailIds.Add(selected.Select(mail => mail.MailId));
             result.ClaimedMailIds.Add(claimable.Select(mail => mail.MailId));
@@ -113,28 +139,71 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
         });
     }
 
-    private ResourceRewardSummary[] MapRewards(SaveData data,ulong accountId,IEnumerable<MailEntry> mails)
+    private T CommitClaim<T>(ulong accountId, string key, Func<SaveData, EnterWorldResponse, OperationRecord, bool, T> replay,
+        Func<SaveData, T> commit) where T : class
     {
-        var selected=mails.ToArray();
-        foreach(var mail in selected.Where(x=>x.Attachments.Any(a=>a.RewardType==81)))MineService.RequireMineMail(data,accountId,mail);
-        VerifyProtectedActivityMail(data, accountId, selected);
+        AccountRecord? candidate = null;
+        OperationRecord? accepted = null;
+        long provenReadyMs = 0;
+        return store.ResolveNoOpOrCommit(data =>
+        {
+            var now = clock.GetUtcNow();
+            if (now.ToUnixTimeMilliseconds() != provenReadyMs) return null;
+            var world = WorldService.ReadSavedWorldDomains(candidate!.World!,
+                [EnterWorldResponse.ReadyFieldNumber, EnterWorldResponse.WalletFieldNumber, EnterWorldResponse.MailboxFieldNumber,
+                 EnterWorldResponse.InventoryFieldNumber, EnterWorldResponse.HeroesFieldNumber, EnterWorldResponse.EquipmentFieldNumber,
+                 EnterWorldResponse.SoulBonesFieldNumber]);
+            if (ZeroPurchaseService.HasDue(data, now) || ResourceRecovery.Settle(world, now)) return null;
+            // External verifiers historically receive a discardable transaction draft, not the published root.
+            lock (ExtraProtectedMailVerifiers)
+                if (ExtraProtectedMailVerifiers.Count != 0) return null;
+            return replay(data, world, accepted!, true);
+        }, commit, canTryNoOp: data =>
+        {
+            if (!data.Operations.TryGetValue(key, out accepted)) return false;
+            candidate = data.Accounts.SingleOrDefault(row => row.AccountId == accountId);
+            provenReadyMs = clock.GetUtcNow().ToUnixTimeMilliseconds();
+            return provenReadyMs > 0 && candidate is { World: not null } &&
+                WorldService.ReadSavedRoleHeader(candidate).Ready.ServerTimeMs == (ulong)provenReadyMs;
+        });
+    }
+
+    private static (bool HasVisibleMail, MailEntry[] Selected, MailEntry[] Claimable) SelectClaimAll(EnterWorldResponse world, DateTimeOffset now)
+    {
+        var at = checked((ulong)now.ToUnixTimeMilliseconds());
+        // Private letters are never part of reward collection; reward mail is visible through its exact expiry millisecond.
+        var hasVisibleMail = false;
+        var selected = new List<MailEntry>();
+        var claimable = new List<MailEntry>();
+        foreach (var mail in world.Mailbox.Baseline.Mails)
+        {
+            if (mail.CreatedAtMs > at || mail.ExpiresAtMs < at || SocialMailService.Sender(mail) != 0) continue;
+            hasVisibleMail = true;
+            var hasReward = !mail.Claimed && mail.Attachments.Count != 0;
+            if (!mail.Read || hasReward) selected.Add(mail);
+            if (hasReward) claimable.Add(mail);
+        }
+        return (hasVisibleMail, selected.ToArray(), claimable.ToArray());
+    }
+
+    private (ResourceRewardSummary[] Rewards, bool HasPrincipal) MapRewards(SaveData data, ulong accountId, MailEntry[] selected, MailSourceBatch? sources = null)
+    {
+        sources ??= new MailSourceBatch(data);
+        foreach (var mail in selected.Where(x => x.Attachments.Any(a => a.RewardType == 81))) sources.Mine(accountId, mail);
+        var hasPrincipal = VerifyProtectedActivityMail(data, accountId, selected, sources);
         var rows = selected.SelectMany(mail => mail.Attachments).Select(attachment =>
         {
             // Mail attachments require a nonzero display identity in the original client;
             // currency grants use canonical definition 0 after the explicit display-to-wallet mapping.
-            var isCurrency = attachment.RewardType is 5 or 8 or 52 or 58 or 59 or 60 or 61 or 62 or 72 or 81 or 84 or 86 or 95;
-            var displayId = attachment.RewardType switch
-            {
-                5 => 50009u, 8 => 50010u, 52 => 50001u, 58 => 50003u, 59 => 50006u, 60 => 50005u, 61 => 50004u, 62 => 50007u, 84 => 50028u,
-                72 => 50019u, 81 => 50025u, 86 => HorseRacingService.TicketMailDefinition, 95 => 50038u, _ => 0u
-            };
+            var isCurrency = attachment.RewardType is 5 or 8 or 52 or 58 or 59 or 60 or 61 or 62 or 65 or 72 or 81 or 84 or 85 or 86 or 95;
+            var displayId = CurrencyDisplayDefinitionId(attachment.RewardType);
             if (isCurrency && attachment.DefinitionId != displayId)
                 throw Reject(ResultCode.MailRewardInvalid, $"Mail currency {attachment.RewardType}/{attachment.DefinitionId} has no published display mapping.");
             return new ResourceRewardSummary { RewardType = attachment.RewardType,
                 DefinitionId = isCurrency ? 0 : attachment.DefinitionId, Quantity = attachment.Quantity };
         }).ToArray();
         _rewards.Validate(rows.Where(x=>x.RewardType!=81));
-        return rows;
+        return (rows, hasPrincipal);
     }
 
     private ResourceGrantCommit Grant(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,ResourceRewardSummary[] rows)
@@ -150,18 +219,40 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
         result.Rewards.Clear();result.Rewards.Add(rows.Select(x=>x.Clone()));return result;
     }
 
-    public static void ValidateMailbox(MailDomainBlock block)
+    public static void ValidateMailbox(MailDomainBlock block) => _ = ValidateMailboxAndHighestId(block);
+
+    internal static ulong ValidateMailboxAndHighestId(MailDomainBlock block)
     {
         var baseline = block.Baseline;
-        if (baseline.ChunkIndex != 0 || baseline.ChunkCount != 1 || baseline.Mails.Select(mail => mail.MailId).Distinct().Count() != baseline.Mails.Count)
-            throw new InvalidDataException("The saved mailbox has invalid chunk cursors or duplicate mail IDs.");
+        const string invalidMailbox = "The saved mailbox has invalid chunk cursors or duplicate mail IDs.";
+        if (baseline.ChunkIndex != 0 || baseline.ChunkCount != 1) throw new InvalidDataException(invalidMailbox);
+        var seen = new HashSet<ulong>(baseline.Mails.Count);
+        ulong maxId = 0;
+        MailEntry? invalid = null;
         foreach (var mail in baseline.Mails)
-            if (mail.MailId == 0 || mail.Category is < MailCategory.System or > MailCategory.Social || string.IsNullOrWhiteSpace(mail.Title) ||
-                string.IsNullOrWhiteSpace(mail.Content) || mail.CreatedAtMs == 0 || mail.ExpiresAtMs < mail.CreatedAtMs || mail.Claimed && !mail.Read ||
-                (mail.Action is < MailAction.Unspecified or > MailAction.Arena && (int)mail.Action != SoulBoneRobWireSchema.VictimMailAction) ||
-                mail.Attachments.Any(row => row.RewardType is 0 or > int.MaxValue || row.DefinitionId is 0 or > int.MaxValue || row.Quantity is 0 or > int.MaxValue))
-                throw new InvalidDataException($"Saved mail {mail.MailId} violates the original client entity/attachment contract.");
+        {
+            if (!seen.Add(mail.MailId)) throw new InvalidDataException(invalidMailbox);
+            maxId = Math.Max(maxId, mail.MailId);
+            // Duplicate identities took precedence over entity validation before these passes were combined.
+            if (invalid is null && IsInvalidMail(mail)) invalid = mail;
+        }
+        if (invalid is not null) throw InvalidMail(invalid);
+        return maxId;
     }
+
+    internal static void ValidateAppendedMail(MailEntry mail)
+    {
+        if (IsInvalidMail(mail)) throw InvalidMail(mail);
+    }
+
+    private static bool IsInvalidMail(MailEntry mail) =>
+        mail.MailId == 0 || mail.Category is < MailCategory.System or > MailCategory.Social || string.IsNullOrWhiteSpace(mail.Title) ||
+        string.IsNullOrWhiteSpace(mail.Content) || mail.CreatedAtMs == 0 || mail.ExpiresAtMs < mail.CreatedAtMs || mail.Claimed && !mail.Read ||
+        (mail.Action is < MailAction.Unspecified or > MailAction.Arena && (int)mail.Action != SoulBoneRobWireSchema.VictimMailAction) ||
+        mail.Attachments.Any(row => row.RewardType is 0 or > int.MaxValue || row.DefinitionId is 0 or > int.MaxValue || row.Quantity is 0 or > int.MaxValue);
+
+    private static InvalidDataException InvalidMail(MailEntry mail) =>
+        new($"Saved mail {mail.MailId} violates the original client entity/attachment contract.");
 
     public static void ValidateOperationSource(OperationRecord operation)
     {
@@ -175,34 +266,140 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
         if (operation.MailRuleVersion is null) throw new InvalidDataException("A committed mail operation has no source receipt.");
         if (operation.RequestSha256 != requestHash) throw Reject(ResultCode.RequestConflict, "Mail operation ID was already committed with different parameters.");
     }
-    private static void VerifySource(SaveData data, ulong accountId, OperationRecord operation, EnterWorldResponse world, IEnumerable<ulong> ids)
+    private static void VerifySource(SaveData data, ulong accountId, OperationRecord operation, EnterWorldResponse world, IList<ulong> ids, bool builtInOnly)
     {
-        var mails = ids.Select(id => Find(world, id)).ToArray();
-        VerifyProtectedActivityMail(data, accountId, mails);
+        MailEntry[] mails;
+        if (ids.Count <= 1) mails = ids.Select(id => Find(world, id)).ToArray();
+        else
+        {
+            var wanted = ids.ToHashSet();
+            var byId = world.Mailbox.Baseline.Mails.Where(mail => wanted.Contains(mail.MailId)).ToLookup(mail => mail.MailId);
+            mails = ids.Select(id => byId[id].SingleOrDefault(_ => true)
+                ?? throw Reject(ResultCode.MailNotFound, "This account does not own the requested mail.")).ToArray();
+        }
+        VerifyProtectedActivityMail(data, accountId, mails, new MailSourceBatch(data), builtInOnly);
         if (SourceHash(mails) != operation.MailSourceSha256)
             throw new InvalidDataException("The mail content or attachments differ from the frozen committed source.");
     }
-    private static void VerifyProtectedActivityMail(SaveData data, ulong accountId, IEnumerable<MailEntry> mails)
+    public static uint CurrencyDisplayDefinitionId(uint rewardType) => rewardType switch
     {
+        5 => 50009u, 8 => 50010u, 52 => 50001u, 58 => 50003u, 59 => 50006u, 60 => 50005u, 61 => 50004u, 62 => 50007u,
+        65 => 50016u, 72 => 50019u, 81 => 50025u, 84 => 50028u, 85 => 50029u,
+        86 => HorseRacingService.TicketMailDefinition, 95 => 50038u, _ => 0u
+    };
+
+    private static readonly List<Action<SaveData, ulong, MailEntry>> ExtraProtectedMailVerifiers = [];
+
+    public static void RegisterProtectedMailVerifier(Action<SaveData, ulong, MailEntry> verifier)
+    {
+        ArgumentNullException.ThrowIfNull(verifier);
+        lock (ExtraProtectedMailVerifiers)
+        {
+            if (!ExtraProtectedMailVerifiers.Contains(verifier))
+                ExtraProtectedMailVerifiers.Add(verifier);
+        }
+    }
+
+    internal static Action<ulong, MailEntry> IndexedVerifier<TKey, TSource>(Func<ILookup<TKey, TSource>?> build,
+        Func<ulong, MailEntry, TKey> key, Predicate<MailEntry> requiresSource, Action validateAuthority,
+        Action<ulong, MailEntry, TSource?> verify) where TSource : class
+    {
+        var index = build();
+        var validated = false;
+        return (owner, mail) =>
+        {
+            var matches = index?[key(owner, mail)];
+            if (!requiresSource(mail) && (matches is null || !matches.Any())) return;
+            if (!validated)
+            {
+                validateAuthority();
+                validated = true;
+            }
+            verify(owner, mail, matches?.SingleOrDefault());
+        };
+    }
+
+    // One batch owns one unchanged draft/source snapshot; nothing survives a store transaction or startup replay.
+    private sealed class MailSourceBatch(SaveData data)
+    {
+        private ILookup<ulong, KeyValuePair<string, OperationRecord>>? _principal;
+        private ILookup<ulong, SoulBoneRobPvpEvidence>? _pvp;
+        private ILookup<(ulong Owner, ulong MailId), CrossDragonLegendMirrorReceipt>? _crossWeek;
+        private ILookup<(ulong? Receiver, ulong? MailId), FestivalSendUseReceipt>? _surprise;
+        private ILookup<(string Owner, ulong MailId), (string Feature, MailEntry Mail)>? _p3c;
+        private Action<ulong, MailEntry>? _dragon, _groupDup, _peakRoad, _quiz, _horse, _mine;
+        private bool _currentValidated;
+        private bool _festivalValidated;
+
+        public ILookup<ulong, KeyValuePair<string, OperationRecord>> Principal => _principal ??= ZeroPurchaseService.IndexPrincipalMailSources(data);
+        public ILookup<ulong, SoulBoneRobPvpEvidence> Pvp => _pvp ??= SoulBoneRobService.IndexPvpVictimMailSources(data);
+        public ILookup<(ulong Owner, ulong MailId), CrossDragonLegendMirrorReceipt> CrossWeek => _crossWeek ??= CrossDragonLegendService.IndexWeekMailSources(data);
+        public ILookup<(ulong? Receiver, ulong? MailId), FestivalSendUseReceipt> Surprise => _surprise ??= FestivalPlayerSendService.IndexSurpriseMailSources(data);
+        public ILookup<(string Owner, ulong MailId), (string Feature, MailEntry Mail)> P3c => _p3c ??= P3cMultiZoneHost.IndexProtectedMailSources(data);
+        public Action<ulong, MailEntry> Dragon => _dragon ??= DragonLegendWeekMailService.CreateMailVerifier(data);
+        public Action<ulong, MailEntry> GroupDup => _groupDup ??= GroupDupWeekMailService.CreateMailVerifier(data);
+        public Action<ulong, MailEntry> PeakRoad => _peakRoad ??= ArenaService.CreatePeakRoadMailVerifier(data, RequireCurrent);
+        public Action<ulong, MailEntry> Quiz => _quiz ??= FunAnswerService.CreateMailVerifier(data);
+        public Action<ulong, MailEntry> Horse => _horse ??= HorseRacingService.CreateMailVerifier(data);
+        public Action<ulong, MailEntry> Mine => _mine ??= MineService.CreateMailVerifier(data);
+
+        public void RequireCurrent()
+        {
+            if (_currentValidated) return;
+            FormationReceiptPolicy.RequireCurrent(data);
+            _currentValidated = true;
+        }
+
+        public void RequireFestival()
+        {
+            if (_festivalValidated) return;
+            RequireCurrent();
+            FestivalPlayerSendMigration.RequireActivated(data);
+            _festivalValidated = true;
+        }
+    }
+
+    private static bool VerifyProtectedActivityMail(SaveData data, ulong accountId, IEnumerable<MailEntry> mails, MailSourceBatch sources, bool builtInOnly = false)
+    {
+        Action<SaveData, ulong, MailEntry>[] extra = [];
+        if (!builtInOnly)
+            lock (ExtraProtectedMailVerifiers)
+                extra = ExtraProtectedMailVerifiers.ToArray();
+
+        var hasPrincipal = false;
+        var owner = accountId.ToString(CultureInfo.InvariantCulture);
         foreach (var mail in mails)
         {
-            if (ZeroPurchaseService.IsPrincipalMail(data, mail))
-                ZeroPurchaseService.RequirePrincipalMail(data, accountId, mail);
-            if (DragonLegendWeekMailService.IsWeekMail(data, accountId, mail))
-                DragonLegendWeekMailService.RequireMail(data, accountId, mail);
-            if (GroupDupWeekMailService.IsWeekMail(data, mail))
-                GroupDupWeekMailService.RequireMail(data, accountId, mail);
-            if (ArenaService.IsPeakRoadMail(data, mail))
-                ArenaService.RequirePeakRoadMail(data, accountId, mail);
-            if (FunAnswerService.IsQuizMail(data, mail))
-                FunAnswerService.RequireQuizMail(data, accountId, mail);
-            if (HorseRacingService.IsRewardMail(data, mail))
-                HorseRacingService.RequireMail(data, accountId, mail);
-            if (SoulBoneRobService.IsPvpVictimMail(data, mail))
-                SoulBoneRobService.RequirePvpVictimMail(data, accountId, mail);
-            if (FestivalPlayerSendService.IsSurpriseMail(data, mail))
-                FestivalPlayerSendService.RequireSurpriseMail(data, accountId, mail);
+            OperatorMailService.RequireSource(data, accountId, mail);
+            if (sources.Principal.Contains(mail.MailId))
+            {
+                ZeroPurchaseService.VerifyPrincipalMail(accountId, mail, sources.Principal[mail.MailId]);
+                hasPrincipal = true;
+            }
+            var ownerMail = (accountId, mail.MailId);
+            var isCrossWeek = sources.CrossWeek.Contains(ownerMail);
+            if (!isCrossWeek) sources.Dragon(accountId, mail);
+            sources.GroupDup(accountId, mail);
+            sources.PeakRoad(accountId, mail);
+            sources.Quiz(accountId, mail);
+            sources.Horse(accountId, mail);
+            if (SoulBoneRobService.HasPvpVictimMailAction(mail) || data.SoulBoneRob?.PvpActivation is not null && sources.Pvp.Contains(mail.MailId))
+            {
+                sources.RequireCurrent();
+                SoulBoneRobService.VerifyPvpVictimMail(accountId, mail, sources.Pvp[mail.MailId]);
+            }
+            if (sources.Surprise.Contains(ownerMail))
+            {
+                sources.RequireFestival();
+                FestivalPlayerSendService.VerifySurpriseMail(mail, sources.Surprise[ownerMail]);
+            }
+            if (isCrossWeek)
+                CrossDragonLegendService.VerifyProtectedWeekMail(accountId, mail, sources.CrossWeek[ownerMail]);
+            foreach (var verifier in extra)
+                verifier(data, accountId, mail);
+            P3cMultiZoneHost.ValidateClaimMail(accountId, mail, sources.P3c[(owner, mail.MailId)]);
         }
+        return hasPrincipal;
     }
 
     public string CurrentMailboxDigest(ulong accountId) => store.ReadActivityProjection(data =>
@@ -233,7 +430,7 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
         }
         return Hash(snapshot.ToByteArray());
     }
-    private static void Save(SaveData data, string key, string requestHash, string sourceHash, IMessage response, DateTimeOffset now, ZeroPurchaseMailClaim? principal)
+    private void Save(SaveData data, string key, string requestHash, string sourceHash, IMessage response, DateTimeOffset now, ZeroPurchaseMailClaim? principal)
     {
         if (principal is not null)
         {
@@ -244,12 +441,11 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
             CommittedAtMs = now.ToUnixTimeMilliseconds(), MailRuleVersion = Version, MailSourceSha256 = sourceHash,
             ZeroPurchaseMailClaim = principal, ReceiptFormat = principal is null ? null : ZeroPurchaseService.ClaimFormat };
         data.Operations.Add(key, record);
-        if (principal is not null) FormationReceiptPolicy.AddCurrent(data, key, record);
+        if (principal is not null) store.RegisterFinalReceipt(data, key, record);
     }
 
-    private static ZeroPurchaseMailClaim? CaptureZeroPurchase(SaveData data, AccountRecord account, EnterWorldResponse world, byte[] request, ulong[] read, ulong[] claimed)
+    private static ZeroPurchaseMailClaim CaptureZeroPurchase(SaveData data, AccountRecord account, EnterWorldResponse world, byte[] request, ulong[] read, ulong[] claimed)
     {
-        if (!claimed.Any(id => ZeroPurchaseService.IsPrincipalMail(data, Find(world, id)))) return null;
         var audit = data.FormationReceiptAudit!;
         return new(ZeroPurchaseCatalog.SourceSha256, ZeroPurchaseService.Snapshot(account, world), request, read, claimed,
             audit.CurrentReceipts.Length, FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts), "");
@@ -293,6 +489,7 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
 
     public void ValidateZeroPurchaseSourceReceipts(SaveData data)
     {
+        var sources = new MailSourceBatch(data);
         foreach (var entry in data.FormationReceiptAudit?.CurrentReceipts ?? [])
         {
             var record = data.Operations[entry.OperationKey];
@@ -312,16 +509,11 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
                 selected = claimed = [mail];
             }
             else
-            {
-                var at = checked((ulong)record.CommittedAtMs);
-                var visible = world.Mailbox.Baseline.Mails.Where(mail => mail.CreatedAtMs <= at && mail.ExpiresAtMs >= at);
-                selected = visible.Where(mail => !mail.Read || !mail.Claimed && mail.Attachments.Count != 0).ToArray();
-                claimed = selected.Where(mail => !mail.Claimed && mail.Attachments.Count != 0).ToArray();
-            }
+                (_, selected, claimed) = SelectClaimAll(world, now);
             if (!selected.Select(row => row.MailId).SequenceEqual(fact.ReadIds) || !claimed.Select(row => row.MailId).SequenceEqual(fact.ClaimedIds) ||
-                SourceHash(selected) != record.MailSourceSha256 || !claimed.Any(mail => ZeroPurchaseService.IsPrincipalMail(data, mail)))
+                SourceHash(selected) != record.MailSourceSha256 || !claimed.Any(mail => sources.Principal.Contains(mail.MailId)))
                 throw new InvalidDataException("Zero-purchase claim input changed its complete original selected mail source.");
-            var grant = Grant(account, world, now, MapRewards(data, account.AccountId, claimed));
+            var grant = Grant(account, world, now, MapRewards(data, account.AccountId, claimed, sources).Rewards);
             IMessage expected;
             if (entry.Command == 123)
                 expected = new ClaimMailResponse { OpId = ClaimMailRequest.Parser.ParseFrom(fact.Request).OpId, MailId = selected[0].MailId, Grant = grant };

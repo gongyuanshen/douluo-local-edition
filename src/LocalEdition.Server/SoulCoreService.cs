@@ -123,19 +123,32 @@ public sealed partial class SoulCoreService
         var record=new OperationRecord{ReceiptFormat=kind=="Battle"?BattleReceiptFormat:ReceiptFormat,SoulCoreReceipt=receipt,RequestSha256=HashRequest(request,generation),Response=response,CommittedAtMs=receipt.AtMs};
         data.Operations.Add(key,record);FormationReceiptPolicy.AddCurrent(data,key,record);
     }
-    public void ValidateSourceReceipts(SaveData data)
+    public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         foreach(var (key,record)in data.Operations.Where(x=>IsReceipt(x.Value)))ValidateFrozen(record.SoulCoreReceipt!,key,data);
         foreach(var account in data.Accounts.Where(x=>x.SoulCore is not null))_rules.Validate(account.SoulCore!);
     }
     private void ValidateFrozen(SoulCoreReceipt receipt,string key,SaveData? sourceHistory=null)
     {
+        if (receipt.Kind == "Battle" && sourceHistory is null)
+        {
+            // Replay uses the authenticated pre-commit root, including the precise receipt prefix.
+            _store.ReadUnsettledProjection(history => { ValidateFrozenCore(receipt, key, history); return true; });
+            return;
+        }
+        ValidateFrozenCore(receipt, key, sourceHistory);
+    }
+
+    private void ValidateFrozenCore(SoulCoreReceipt receipt,string key,SaveData? sourceHistory)
+    {
         ValidateActivation(receipt);
         ValidateShopPublicationSource(receipt);
         var world=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);var now=DateTimeOffset.FromUnixTimeMilliseconds(receipt.AtMs);ResourceRecovery.Settle(world,now);
         var account=new AccountRecord{AccountId=receipt.AccountId,Username="frozen-source-execution",PasswordSalt=[],PasswordHash=[],ResumeCredential=[],RegistrationId=[],RegistrationRequestHash="",World=world.ToByteArray(),PartnerState=receipt.PartnerBefore,HeartMethods=receipt.HeartBefore,Titles=receipt.TitlesBefore};
-        var historyKeys=receipt.Kind=="Battle"?(receipt.BattleRoleInputs??throw new InvalidDataException("Core battle role inputs were removed.")).Restore(account,sourceHistory??_store.Read(),key):null;
+        var historyKeys=receipt.Kind=="Battle"?(receipt.BattleRoleInputs??throw new InvalidDataException("Core battle role inputs were removed.")).Restore(account,sourceHistory!,key):null;
         byte[]? scoreResponse=null;
         var cursor=0;int Sample(int upper){if(cursor>=receipt.Draws.Length||receipt.Draws[cursor].Upper!=upper||receipt.Draws[cursor].Value<0||receipt.Draws[cursor].Value>=upper)throw new InvalidDataException("SoulCore frozen RNG bound, order or value differs.");return receipt.Draws[cursor++].Value;}
         if(receipt.Kind=="Initialize")account.SoulCore=_rules.Initialize(world,now,Sample);
@@ -144,7 +157,7 @@ public sealed partial class SoulCoreService
             account.SoulCore=Copy(receipt.Before!);if(receipt.Kind=="DayRead")_rules.SettleDay(account.SoulCore,world,now);else _rules.Settle(account.SoulCore,world,now,Sample);
             if(receipt.Kind=="ScoreBuy")scoreResponse=ApplyScorePurchase(account,world,DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(receipt.Request),now,_sourceShop.Value).ToByteArray();
             else if(receipt.Kind=="Action"){var request=ExecuteGrowthActionRequest.Parser.ParseFrom(receipt.Request);_rules.ValidateRequest(request,receipt.ExpectedGeneration);_rules.Apply(account,world,account.SoulCore,request,receipt.ExpectedGeneration,key,now,Sample);}
-            else if(receipt.Kind=="Battle")ExecuteBattle(account,world,account.SoulCore,DLHH.Protocol.SoulCore.V1.StartSoulCoreChallengeRequest.Parser.ParseFrom(receipt.Request),receipt.ExpectedGeneration!.Value,now,Sample,receipt.Battle??throw new InvalidDataException("SoulCore battle evidence was removed."),historyKeys);
+            else if(receipt.Kind=="Battle")ExecuteBattle(account,world,account.SoulCore,DLHH.Protocol.SoulCore.V1.StartSoulCoreChallengeRequest.Parser.ParseFrom(receipt.Request),receipt.ExpectedGeneration!.Value,now,Sample,receipt.Battle??throw new InvalidDataException("SoulCore battle evidence was removed."),sourceHistory!,historyKeys);
             else if(receipt.Kind=="ScoreRead")
             {
                 RecruitService.Settle(world.Shop.Baseline,now);
@@ -182,10 +195,13 @@ public sealed partial class SoulCoreService
     public static void ValidateState(SaveData data)
     {
         var registry=data.FormationReceiptAudit?.CurrentReceipts??[];
+        var byOwner=registry.Select((row,position)=>(Row:row,Position:position)).ToLookup(entry=>entry.Row.AccountId);
+        var foreignTimelines=new Dictionary<ulong,(int Position,SoulCoreProgress After)[]>();
         foreach(var account in data.Accounts)
         {
             SoulCoreProgress? previous=null;
-            foreach(var row in registry.Where(x=>x.AccountId==account.AccountId))
+            SoulCoreReceipt? last=null;
+            foreach(var (row,position) in byOwner[account.AccountId])
             {
                 var record=data.Operations[row.OperationKey];
                 if(record.PartnerRecovery is{} recovery&&(!Bytes(recovery.CultivationBefore.Core).SequenceEqual(Bytes(previous))||!Bytes(recovery.CultivationAfter.Core).SequenceEqual(Bytes(previous))))
@@ -202,13 +218,13 @@ public sealed partial class SoulCoreService
                 if(record.ReceiptFormat==SoulBoneRobService.PvpReceiptFormat)
                 {
                     var pvp=JsonSerializer.Deserialize<SoulBoneRobReceipt>(record.Response)!.Pvp!;
-                    if(pvp.BeforeAttackerAccount.Length!=0)ValidateFrozenAccountCore(data,JsonSerializer.Deserialize<AccountRecord>(pvp.BeforeAttackerAccount)!,row.OperationKey);
-                    if(pvp.BeforeVictimAccount.Length!=0)ValidateFrozenAccountCore(data,JsonSerializer.Deserialize<AccountRecord>(pvp.BeforeVictimAccount)!,row.OperationKey);
+                    if(pvp.BeforeAttackerAccount.Length!=0)ValidateFrozenAccountCore(JsonSerializer.Deserialize<AccountRecord>(pvp.BeforeAttackerAccount)!,position);
+                    if(pvp.BeforeVictimAccount.Length!=0)ValidateFrozenAccountCore(JsonSerializer.Deserialize<AccountRecord>(pvp.BeforeVictimAccount)!,position);
                 }
                 if(record.ReceiptFormat==ArenaService.CoreContextReceiptFormat)
                 {
-                    var arena=record.ArenaReceipt!;ValidateFrozenAccountCore(data,arena.BeforeAccount,row.OperationKey);
-                    if(arena.BeforeTarget is not null)ValidateFrozenAccountCore(data,arena.BeforeTarget,row.OperationKey);
+                    var arena=record.ArenaReceipt!;ValidateFrozenAccountCore(arena.BeforeAccount,position);
+                    if(arena.BeforeTarget is not null)ValidateFrozenAccountCore(arena.BeforeTarget,position);
                     ArenaService.ValidateCoreFormat(record);
                 }
                 if(record.ReceiptFormat==DungeonService.CoreContextReceiptFormat)
@@ -226,22 +242,36 @@ public sealed partial class SoulCoreService
                 if(value.Command==261&&(value.Kind!="Battle"||value.ExpectedGeneration is null or 0||value.Battle is null||value.BattleRoleInputs is null||Key(value.AccountId,261,DLHH.Protocol.SoulCore.V1.StartSoulCoreChallengeRequest.Parser.ParseFrom(value.Request).OpId)!=row.OperationKey)||value.Command!=261&&(value.Battle is not null||value.BattleRoleInputs is not null))throw new InvalidDataException("SoulCore battle source, generation, original request or complete trace is missing or relabeled.");
                 if(value.Command==68&&(value.Kind!="ScoreBuy"||value.ExpectedGeneration is not null||!SoulCoreCatalog.IsScoreOffer(DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(value.Request).OfferId)||Key(value.AccountId,68,DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(value.Request).OpId)!=row.OperationKey))throw new InvalidDataException("SoulCore score purchase identity or actual source request differs.");
                 if(value.Command==201&&(value.Kind!="ScoreRead"||value.Request.Length!=0||value.ExpectedGeneration is not null))throw new InvalidDataException("SoulCore source-shop read identity differs.");
-                previous=value.After;
+                previous=value.After;last=value;
             }
-            if(previous is not null)
+            if(last is not null)
             {
-                var last=registry.Where(x=>x.AccountId==account.AccountId).Select(x=>data.Operations[x.OperationKey].SoulCoreReceipt).Last(x=>x is not null)!;
                 var expected=EnterWorldResponse.Parser.ParseFrom(last.WorldAfter).Shop.Baseline.Purchases.Where(x=>SoulCoreCatalog.IsScoreOffer(x.OfferId)).OrderBy(x=>x.OfferId).Select(x=>x.ToByteArray()).ToArray();
                 var actual=WorldService.ReadSavedWorld(account).Shop.Baseline.Purchases.Where(x=>SoulCoreCatalog.IsScoreOffer(x.OfferId)).OrderBy(x=>x.OfferId).Select(x=>x.ToByteArray()).ToArray();
                 if(!Bytes(expected).SequenceEqual(Bytes(actual)))throw new InvalidDataException("SoulCore live52 score-shop quotas differ from their actual protected purchase/day sequence.");
             }
             if(!Bytes(previous).SequenceEqual(Bytes(account.SoulCore)))throw new InvalidDataException("SoulCore live progress differs from its complete independently protected committed sequence.");
         }
-    }
-    private static void ValidateFrozenAccountCore(SaveData data,AccountRecord frozen,string operationKey)
-    {
-        var preceding=data.FormationReceiptAudit!.CurrentReceipts.TakeWhile(x=>x.OperationKey!=operationKey).Where(x=>x.AccountId==frozen.AccountId).Select(x=>data.Operations[x.OperationKey].SoulCoreReceipt).LastOrDefault(x=>x is not null)?.After;
-        if(!Bytes(preceding).SequenceEqual(Bytes(frozen.SoulCore)))throw new InvalidDataException("Foreign-module frozen Core differs from the actual preceding protected source account sequence.");
+
+        void ValidateFrozenAccountCore(AccountRecord frozen,int beforePosition)
+        {
+            if(!foreignTimelines.TryGetValue(frozen.AccountId,out var timeline))
+            {
+                timeline=byOwner[frozen.AccountId]
+                    .Select(entry=>(entry.Position,Core:data.Operations[entry.Row.OperationKey].SoulCoreReceipt))
+                    .Where(entry=>entry.Core is not null).Select(entry=>(entry.Position,entry.Core!.After)).ToArray();
+                foreignTimelines.Add(frozen.AccountId,timeline);
+            }
+            // The registry order is the authenticated chronology, including commits at identical wall times.
+            var left=0;var right=timeline.Length;
+            while(left<right)
+            {
+                var middle=left+(right-left)/2;
+                if(timeline[middle].Position<beforePosition)left=middle+1;else right=middle;
+            }
+            var preceding=left==0?null:timeline[left-1].After;
+            if(!Bytes(preceding).SequenceEqual(Bytes(frozen.SoulCore)))throw new InvalidDataException("Foreign-module frozen Core differs from the actual preceding protected source account sequence.");
+        }
     }
     private static void ValidateShopPublicationSource(SoulCoreReceipt receipt)
     {

@@ -133,7 +133,7 @@ public sealed partial class GuildTimedShopService(LocalStore store,TimeProvider 
                 window.Sequence,source,draws,publicBefore,personalBefore,before,Hash(state),raw,bytes,input,
                 FormationReceiptPolicy.Hash(account.World),FormationReceiptPolicy.Hash(account.PartnerState!),account.NextHeroInstanceId,account.NextEquipmentInstanceId);
             var record=new OperationRecord { ReceiptFormat=Version,GuildTimedShopReceipt=receipt,RequestSha256=requestHash,Response=bytes,CommittedAtMs=at };
-            data.Operations.Add(key,record);FormationReceiptPolicy.AddCurrent(data,key,record);return response;
+            data.Operations.Add(key,record);store.RegisterFinalReceipt(data,key,record);return response;
         });
     }
 }

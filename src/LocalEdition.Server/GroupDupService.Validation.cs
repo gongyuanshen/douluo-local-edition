@@ -34,6 +34,9 @@ public sealed partial class GroupDupService
     internal static void ValidateState(SaveData data)
     {
         var operations = data.Operations.Where(row => IsReceipt(row.Value)).ToArray();
+        var crossSettlements = data.Operations.Where(row => CrossGroupDupService.IsLeaderReceipt(row.Value) || row.Value.GroupDupCrossSettlement is not null).ToArray();
+        if (crossSettlements.Any(row => row.Value.GroupDupCrossSettlement is null || IsReceipt(row.Value)))
+            throw new InvalidDataException("CrossGroupDup settlement conflicts with its home receipt format.");
         var match = data.GroupDupMatch;
         if (data.Accounts.Any(account => account.GroupDupMatchRuleVersion !=
                 (match is not null && account.World is not null ? MatchVersion : null)))
@@ -41,7 +44,7 @@ public sealed partial class GroupDupService
         if (data.GroupDup is not { } state)
         {
             ValidatePurchaseActivation(data, null);
-            if (match is not null || operations.Length != 0 || data.Accounts.Any(account => account.GroupDupRuleVersion is not null))
+            if (match is not null || operations.Length != 0 || crossSettlements.Length != 0 || data.Accounts.Any(account => account.GroupDupRuleVersion is not null))
                 throw new InvalidDataException("GroupDup activation or receipts lost their signed domain.");
             return;
         }
@@ -50,7 +53,7 @@ public sealed partial class GroupDupService
             state.BeforeActivationSha256 is not { Length: 64 } || !state.BeforeActivationSha256.All(char.IsAsciiHexDigit) ||
             state.Signature is not { Length: 64 } || !state.Signature.All(char.IsAsciiHexDigit) ||
             !CryptographicOperations.FixedTimeEquals(Signature(data, state), Convert.FromHexString(state.Signature)) ||
-            state.Sequence != (ulong)operations.Length || data.Accounts.Any(account =>
+            state.Sequence != (ulong)(operations.Length + crossSettlements.Length) || data.Accounts.Any(account =>
                 account.GroupDupRuleVersion != (account.World is null ? null : GroupDupCatalog.Version)))
             throw new InvalidDataException("GroupDup signed state or receipt count is inconsistent.");
         var expected = InitialDomainHash(state);
@@ -60,8 +63,38 @@ public sealed partial class GroupDupService
         (long At, string Hash)? purchaseBoundary = purchases?.BeforeGroupDupSequence == 0 ? (last, expected) : null;
         var expectedTickets = TicketsHash([]);
         ulong sequence = 0;
-        foreach (var (key, operation) in operations.OrderBy(row => row.Value.GroupDupReceipt?.Sequence))
+        var allGroupChain = operations
+            .Select(r => (Key: r.Key, Op: r.Value, Seq: r.Value.GroupDupReceipt?.Sequence ?? 0UL, IsCross: false))
+            .Concat(crossSettlements.Select(r => (Key: r.Key, Op: r.Value, Seq: r.Value.GroupDupCrossSettlement!.HomeSequence, IsCross: true)))
+            .OrderBy(r => r.Seq);
+        foreach (var (key, operation, _, isCross) in allGroupChain)
         {
+            if (isCross)
+            {
+                var cr = operation.GroupDupCrossSettlement!;
+                if (CrossGroupDupService.IsLeaderReceipt(operation))
+                {
+                    var leaderRequest = ExecuteGroupDupActionRequest.Parser.ParseFrom(cr.Request ??
+                        throw new InvalidDataException($"CrossGroupDup leader {key} lacks its native request."));
+                    if (operation.CrossMirrorReceipt is not null || !CrossP3bMigrationCommon.IsHex64(cr.CrossOperationSha256) ||
+                        leaderRequest.Action != "battle-room" || key != Key(ulong.Parse(key.Split('/')[0], System.Globalization.CultureInfo.InvariantCulture), leaderRequest.OperationId) ||
+                        operation.RequestSha256 != FormationReceiptPolicy.Hash(cr.Request) ||
+                        !operation.Response.AsSpan().SequenceEqual(new ExecuteGroupDupActionResponse
+                        { Action = leaderRequest.Action, Settlement = GroupDupSettlement.Parser.ParseFrom(cr.Personal.Settlement) }.ToByteArray()))
+                        throw new InvalidDataException($"CrossGroupDup native leader receipt {key} is inconsistent.");
+                }
+                else if (operation.CrossMirrorReceipt is not { Feature: "groupdup" } mirror ||
+                         mirror.CrossOperationKey != cr.CrossOperationKey || cr.Request is not null || cr.CrossOperationSha256 is not null)
+                    throw new InvalidDataException($"CrossGroupDup member mirror {key} is inconsistent.");
+                if (cr.HomeSequence != ++sequence || cr.AtMs < last || operation.CommittedAtMs != cr.AtMs ||
+                    cr.BeforeDomainSha256 != expected)
+                    throw new InvalidDataException($"CrossGroupDup settlement mirror {key} differs from the retained GroupDup sequence.");
+                expected = cr.AfterDomainSha256;
+                last = cr.AtMs;
+                if (sequence == match?.BeforeGroupDupSequence) matchBoundary = (last, expected);
+                if (sequence == purchases?.BeforeGroupDupSequence) purchaseBoundary = (last, expected);
+                continue;
+            }
             var receipt = operation.GroupDupReceipt ?? throw new InvalidDataException("GroupDup operation has no source receipt.");
             var request = ExecuteGroupDupActionRequest.Parser.ParseFrom(receipt.Request);
             if (operation.ReceiptFormat != GroupDupCatalog.Version || key != Key(receipt.AccountId, request.OperationId) ||
@@ -130,6 +163,34 @@ public sealed partial class GroupDupService
         {
             var operation = data.Operations[entry.OperationKey];
             if (operation.FriendEnergyReceipt is { } friendship) social = friendship.After;
+            if (operation.GroupDupCrossSettlement is { } cs)
+            {
+                var pid = entry.AccountId;
+                if (!rebuilt.TryGetValue(pid, out var cPlayer))
+                {
+                    cPlayer = new GroupDupPlayerRecord();
+                    rebuilt.Add(pid, cPlayer);
+                }
+                var cAt = DateTimeOffset.FromUnixTimeMilliseconds(cs.AtMs);
+                var cStage = catalog.Value.Stage(cs.StageId);
+                var cDay = Day(cAt);
+                var cBeforeTimes = Times(cPlayer, cDay);
+                if (!IsUnlockedBefore(cPlayer, cStage) || cs.Personal.BeforeTimes != cBeforeTimes || cs.Personal.BeforeScore != WeeklyScore(cPlayer, cAt))
+                    throw new InvalidDataException($"CrossGroupDup settlement for account {pid} has no exact progress or quota prefix.");
+                var cRecorded = GroupDupSettlement.Parser.ParseFrom(cs.Personal.Settlement);
+                var cExpected = GroupDupBattleRules.CalculateAward(pid, cStage.Id, group: true, cs.Won, firstClear: false,
+                    cBeforeTimes > 0, cAt, cStage.Score, cStage.SoulCrystals, BaseRewards(cStage));
+                if (!cExpected.Settlement.Equals(cRecorded) ||
+                    cs.Personal.AfterTimes != cs.Personal.BeforeTimes - (cExpected.ConsumedAttempt ? 1u : 0u) ||
+                    cs.Personal.AfterScore != checked(cs.Personal.BeforeScore + cRecorded.Score) ||
+                    cs.Personal.AfterCurrency != checked(cs.Personal.BeforeCurrency + cRecorded.BaseCurrency + cRecorded.BonusCurrency) ||
+                    cs.Personal.AfterBox != checked(cs.Personal.BeforeBox + (cExpected.ConsumedAttempt ? cStage.BoxQuantity : 0u)))
+                    throw new InvalidDataException($"CrossGroupDup settlement for account {pid} does not reconcile with source reward.");
+                cPlayer.Day = cDay;
+                cPlayer.Remaining = cs.Personal.AfterTimes;
+                cPlayer.Score = cs.Personal.AfterScore;
+                continue;
+            }
             if (operation.GroupDupReceipt is not { } receipt) continue;
             var request = ExecuteGroupDupActionRequest.Parser.ParseFrom(receipt.Request);
             ValidateRequest(request);

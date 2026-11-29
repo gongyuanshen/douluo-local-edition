@@ -95,16 +95,18 @@ public static class GroupDupTitleService
         {
             var shouldExist = battle.Sequence > active.BeforeDragon.Sequence;
             if (shouldExist != (battle.GroupTitleContext is not null) ||
-                battle.First.Concat(battle.Second).Any(role => (role.Fighter.GroupTitle is not null) != shouldExist))
+                battle.First.Concat(battle.Second).Any(role => (role.Fighter.GroupTitle is not null) != (shouldExist && role.Bot is null)))
                 throw new InvalidDataException($"DragonLegend match {battle.Id} has incomplete or preactivation GroupDup title facts.");
         }
     }
 
-    public static void ValidateSourceReceipts(SaveData data)
+    public static void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
+
+    internal static void ValidateSourceReceipts(SaveData data, FormationReceiptPolicy.StartupAudit? startupAudit)
     {
         ValidateState(data);
         if (data.GroupDupTitleActivation is not { } active) return;
-        FormationReceiptPolicy.RequireCurrent(data);
+        FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         var receipts = data.FormationReceiptAudit!.CurrentReceipts;
         var (groupHead, dragonHead) = Heads(data, []);
         var groupAt = data.GroupDup!.ActivatedAtMs;
@@ -125,6 +127,22 @@ public static class GroupDupTitleService
                         byAccount[row.AccountId] = checked(byAccount.GetValueOrDefault(row.AccountId) + row.Score);
                 }
             }
+            if (operation.GroupDupCrossSettlement is { } cs)
+            {
+                groupHead = new(cs.HomeSequence, cs.AfterDomainSha256);
+                groupAt = cs.AtMs;
+                var week = Week(cs.AtMs);
+                if (!scores.TryGetValue(week, out var byAccount)) scores.Add(week, byAccount = []);
+                var personal = GroupDupSettlement.Parser.ParseFrom(cs.Personal.Settlement);
+                byAccount[entry.AccountId] = checked(byAccount.GetValueOrDefault(entry.AccountId) + personal.Score);
+            }
+            if (DragonLegendService.HasCrossPersonalReceipt(operation))
+            {
+                var fact = operation.CrossDragonLegendMirror!;
+                if (fact.HomeSequence != dragonHead.Sequence + 1 || fact.BeforeDomainSha256 != dragonHead.Sha256)
+                    throw new InvalidDataException($"CrossDragonLegend title source prefix differs at {entry.OperationKey}.");
+                dragonHead = new(fact.HomeSequence, fact.AfterDomainSha256!);
+            }
             if (operation.DragonLegendReceipt is not { } dragon) continue;
             if (dragon.Battle is { } battle)
             {
@@ -143,7 +161,8 @@ public static class GroupDupTitleService
                         throw new InvalidDataException($"DragonLegend match {battle.Id} lacks its exact global GroupDup and Dragon prefixes.");
                     var ranked = scores.TryGetValue(week, out var byAccount)
                         ? GroupDupRankRules.Order(byAccount.Select(row => new GroupDupRankEntry(row.Key, row.Value))) : [];
-                    if (battle.First.Concat(battle.Second).Any(role => role.Fighter.GroupTitle != Freeze(ranked, week, role.Fighter.AccountId)))
+                    if (battle.First.Concat(battle.Second).Where(role => role.Bot is null)
+                            .Any(role => role.Fighter.GroupTitle != Freeze(ranked, week, role.Fighter.AccountId)))
                         throw new InvalidDataException($"DragonLegend match {battle.Id} GroupDup title differs from its signed pre-match score and rank.");
                 }
             }
@@ -161,7 +180,10 @@ public static class GroupDupTitleService
         {
             var operation = data.Operations[entry.OperationKey];
             if (operation.GroupDupReceipt is { } g) groupHead = new(g.Sequence, g.AfterDomainSha256);
+            if (operation.GroupDupCrossSettlement is { } gc) groupHead = new(gc.HomeSequence, gc.AfterDomainSha256);
             if (operation.DragonLegendReceipt is { } d) dragonHead = new(d.Sequence, d.AfterDomainSha256);
+            if (DragonLegendService.HasCrossPersonalReceipt(operation) && operation.CrossDragonLegendMirror is { } dc)
+                dragonHead = new(dc.HomeSequence, dc.AfterDomainSha256!);
         }
         return (groupHead, dragonHead);
     }

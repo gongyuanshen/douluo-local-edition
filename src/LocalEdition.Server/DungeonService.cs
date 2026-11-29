@@ -28,17 +28,43 @@ public sealed partial class DungeonService
     private readonly Func<int, int> _luckyDrawDropDraw;
     public BeastService Beasts { get; }
     private FieldFightService? _fieldFight;
-    public FieldFightService FieldFight => LazyInitializer.EnsureInitialized(ref _fieldFight,
-        () => new FieldFightService(_store, _clock, this, _draw));
+    public FieldFightService FieldFight => LazyInitializer.EnsureInitialized(ref _fieldFight, () =>
+    {
+        var svc = new FieldFightService(_store, _clock, this, _draw);
+        if (_zoneRegistry is not null) svc.BindZoneRegistry(_zoneRegistry, _zoneId);
+        return svc;
+    });
     private WonderlandCheckpointService? _wonderlandCheckpoints;
     public WonderlandCheckpointService WonderlandCheckpoints => LazyInitializer.EnsureInitialized(ref _wonderlandCheckpoints,
         () => new WonderlandCheckpointService(_store, _clock, _catalog.CatalogRoot, this, _draw));
     private DragonLegendService? _dragonLegend;
-    public DragonLegendService DragonLegend => LazyInitializer.EnsureInitialized(ref _dragonLegend,
-        () => new DragonLegendService(_store, _clock, _catalog.CatalogRoot, this, _draw));
+    public DragonLegendService DragonLegend => LazyInitializer.EnsureInitialized(ref _dragonLegend, () =>
+    {
+        var svc = new DragonLegendService(_store, _clock, _catalog.CatalogRoot, this, _draw);
+        if (_zoneRegistry is not null) svc.BindZoneRegistry(_zoneRegistry, _zoneId);
+        return svc;
+    });
     private GroupDupService? _groupDup;
-    public GroupDupService GroupDup => LazyInitializer.EnsureInitialized(ref _groupDup,
-        () => new GroupDupService(_store, _clock, _catalog.CatalogRoot, _enemies, this, _draw));
+    public GroupDupService GroupDup => LazyInitializer.EnsureInitialized(ref _groupDup, () =>
+    {
+        var svc = new GroupDupService(_store, _clock, _catalog.CatalogRoot, _enemies, this, _draw);
+        if (_zoneRegistry is not null) svc.BindZoneRegistry(_zoneRegistry, _zoneId);
+        return svc;
+    });
+    private ZoneRegistry? _zoneRegistry;
+    private uint _zoneId = 1u;
+    // Bound at host startup for zone 1 when the cross save is active; background settlement reads it.
+    internal ZoneRegistry? BoundZoneRegistry => _zoneRegistry;
+    internal Func<int, int> BattleDraw => _draw;
+    internal DungeonEnemyCatalog EnemyCatalog => _enemies;
+    internal void BindZoneRegistry(ZoneRegistry registry, uint zoneId)
+    {
+        _zoneRegistry = registry;
+        _zoneId = zoneId;
+        _fieldFight?.BindZoneRegistry(registry, zoneId);
+        _dragonLegend?.BindZoneRegistry(registry, zoneId);
+        _groupDup?.BindZoneRegistry(registry, zoneId);
+    }
     private GuildWarService? _guildWar;
     public GuildWarService GuildWar => LazyInitializer.EnsureInitialized(ref _guildWar, () => new GuildWarService(_store,_clock,_catalog.CatalogRoot,this,_draw));
     private GuildBossService? _guildBoss;
@@ -67,10 +93,12 @@ public sealed partial class DungeonService
     }
 
     public DungeonService(LocalStore store, TimeProvider clock, DungeonCatalog catalog, string itemCatalogPath,
-        HeroGrowth growth, Func<int, int> draw, Func<int, int>? dropDraw = null, Func<int, int>? beastDraw = null, Func<int, int>? luckyDrawDropDraw = null)
+        HeroGrowth growth, Func<int, int> draw, Func<int, int>? dropDraw = null, Func<int, int>? beastDraw = null, Func<int, int>? luckyDrawDropDraw = null, Func<int,int>? foeDraw = null)
     {
         _store = store; _clock = clock; _catalog = catalog; _growth = growth; _draw = draw;
         _privilegePlanForbidden = new(() => new ForbiddenService(store, clock, catalog.CatalogRoot));
+        _foes = new(() => LoadFoes(catalog.CatalogRoot));
+        _foeDraw = foeDraw ?? RandomNumberGenerator.GetInt32;
         _dropDraw = dropDraw ?? RandomNumberGenerator.GetInt32;
         _beastDraw = beastDraw ?? RandomNumberGenerator.GetInt32;
         _luckyDrawDropDraw = luckyDrawDropDraw ?? RandomNumberGenerator.GetInt32;
@@ -101,6 +129,38 @@ public sealed partial class DungeonService
                 throw new InvalidDataException($"Stage {box.StageId} map box has an unsupported reward {reward.RewardType}/{reward.DefinitionId}.");
     }
 
+    public ListDungeonStarRankingsResponse ReadStarRankings(ulong accountId, uint dungeonType)
+    {
+        if (dungeonType is not (1 or 2))
+            throw new CommandRejectedException(ResultCode.BadPayload, "Star rankings require a normal or elite dungeon.");
+        return _store.ReadActivityProjection(data =>
+        {
+            var rankedChapters = _catalog.PlayableChapters.Where(c => c.ChapterType == dungeonType)
+                .Select(c => c.ChapterId).ToHashSet();
+            var rows = new List<DungeonStarRankEntry>();
+            var response = new ListDungeonStarRankingsResponse { DungeonType = dungeonType };
+            foreach (var account in data.Accounts.Where(a => a.World is not null))
+            {
+                var world = WorldService.ReadSavedWorld(account);
+                var role = world.Profile.Baseline.Role;
+                var stars = world.StageProgress.SelectMany(block => block.BaselineChunk.Chapters)
+                    .Where(chapter => rankedChapters.Contains(chapter.ChapterId))
+                    .Aggregate(0u, (total, chapter) => checked(total + ChapterStars(chapter)));
+                var row = new DungeonStarRankEntry { PlayerId = role.PlayerId, PlayerName = role.Name, Stars = stars };
+                if (account.AccountId == accountId) response.Mine = row;
+                if (stars > 0) rows.Add(row);
+            }
+            if (response.Mine is null)
+                throw new CommandRejectedException(ResultCode.RoleRequired, "The account has not created a role.");
+            foreach (var row in rows.OrderByDescending(row => row.Stars).ThenBy(row => row.PlayerId))
+            {
+                row.Rank = checked((uint)response.List.Count + 1);
+                response.List.Add(row);
+            }
+            return response;
+        });
+    }
+
     public GetDungeonChapterViewResponse GetChapterView(ulong accountId, GetDungeonChapterViewRequest request)
     {
         if(SeaTrialService.IsChapter(request.ChapterId))return Trials.View(accountId,request);
@@ -115,7 +175,7 @@ public sealed partial class DungeonService
             var response = new GetDungeonChapterViewResponse
             {
                 ChapterId = request.ChapterId,
-                StageProgress = { world.StageProgress.Select(block => block.Clone()) },
+                StageProgress = { world.StageProgress },
                 Boxes = { boxes.Concat(_catalog.MapBoxesForChapter(request.ChapterId)).Select(box => box.Clone()) }
             };
             if (boxes.Count != 0) response.ChapterRewardRules.Add(new DungeonChapterRewardRules
@@ -161,10 +221,11 @@ public sealed partial class DungeonService
             throw new CommandRejectedException(ResultCode.BadPayload, "Battle requires a 16-byte operation ID and stage ID.");
         var key = $"{accountId}/{(uint)CommandId.StartDungeonBattle}/{Convert.ToHexString(request.OpId.Span)}";
         var requestHash = Convert.ToHexString(SHA256.HashData(request.ToByteArray()));
-        return _store.Commit(data =>
+        return _store.CommitWithBattleEquipmentKeys(accountId,(data,equipmentKeys) =>
         {
             var (account, world) = ReadRole(data, accountId);
-            if(account.SoulCore is not null)FormationReceiptPolicy.RequireCurrent(data);
+            var currentReceiptAuditDone = account.SoulCore is not null;
+            if (currentReceiptAuditDone) FormationReceiptPolicy.RequireCurrent(data);
             if (data.Operations.TryGetValue(key, out var committed))
             {
                 if (DailyDungeonService.IsReceipt(committed)) throw new CommandRejectedException(ResultCode.RequestConflict, "Battle operation ID was committed with different parameters.");
@@ -223,7 +284,8 @@ public sealed partial class DungeonService
             var stage = RequireStage(request.StageId);
             RequireUnlocked(world, stage);
             var titleCapturedAt=DateTimeOffset.FromUnixTimeMilliseconds(checked((long)world.Ready.ServerTimeMs));
-            var (hero, position, partners, players) = RequireSupportedFormation(world, account, data,account.Titles is null?null:titleCapturedAt);
+            var (hero, position, partners, players) = RequireSupportedFormation(world, account, data,account.Titles is null?null:titleCapturedAt,
+                committedEquipmentKeys:equipmentKeys, currentReceiptAuditDone: currentReceiptAuditDone);
             var titleContext=TitleEffects.Capture(account,world,titleCapturedAt);
             var researchContext=GuildResearchEffects.Read(world);
             var startingLevel=world.Profile.Baseline.Role.Level;
@@ -281,6 +343,8 @@ public sealed partial class DungeonService
             var dropAudit = RollDrops(stage, won, false);
             var settledAt = _clock.GetUtcNow();
             var acquisitionAt = settledAt.ToUnixTimeMilliseconds();
+            if (stage.StageType == 2 && won && FullElite(chapter))
+                (account.FoeInvasions ??= new()).QualifiedAtMs.TryAdd(stage.ChapterId, acquisitionAt);
             var luckyDrawStageDrop = RollLuckyDrawStageDrop(data, stage, startingLevel, won, acquisitionAt);
             var festivalDrop = FestivalActivityService.RollDungeonDrop(data, stage, won, settledAt, _dropDraw);
             if (won)
@@ -375,7 +439,7 @@ public sealed partial class DungeonService
                 })
             });
             ValidateCoreOperation(data.Operations[key],33);
-            if(account.SoulCore is not null||titleEconomy is not null||researchContext is not null||acquisitionWin is not null||luckyDrawStageDrop is not null||festivalDrop is not null||players.Any(actor=>actor.DivineWing is not null||actor.SoulWeapon is not null||actor.Dress is not null))FormationReceiptPolicy.AddCurrent(data,key,data.Operations[key]);
+            if(account.SoulCore is not null||titleEconomy is not null||researchContext is not null||acquisitionWin is not null||luckyDrawStageDrop is not null||festivalDrop is not null||players.Any(actor=>actor.DivineWing is not null||actor.SoulWeapon is not null||actor.Dress is not null))_store.RegisterFinalReceipt(data,key,data.Operations[key]);
             BeastDiscoveryEvidence.ValidateSource(data.Operations[key], (ushort)CommandId.StartDungeonBattle, accountId, Beasts.Catalog);
             return response;
         });
@@ -612,39 +676,97 @@ public sealed partial class DungeonService
 
     private StoryDungeonAttempts MemoryAttempts(EnterWorldResponse world)=>MemoryDungeonCatalog.SettleAttempts(world,_clock.GetUtcNow());
 
-    internal IReadOnlyList<BattleCombatant> PrepareBattlePlayers(AccountRecord account, EnterWorldResponse world,TitleCombatContext? frozenTitle=null,DateTimeOffset? acceptedAt=null) =>
-        RequireSupportedFormation(world, account, _store.Read(),acceptedAt,frozenTitle:frozenTitle).Players;
+    internal IReadOnlyList<BattleCombatant> PrepareBattlePlayers(AccountRecord account, EnterWorldResponse world,TitleCombatContext? frozenTitle=null,DateTimeOffset? acceptedAt=null)
+    {
+        var (history, keys) = _store.ReadBattleHistory(account.AccountId);
+        return RequireSupportedFormation(world, account, history, acceptedAt, frozenTitle:frozenTitle, committedEquipmentKeys:keys).Players;
+    }
 
-    internal IReadOnlyList<BattleCombatant> PrepareCurrentBattlePlayers(AccountRecord account, EnterWorldResponse world, DateTimeOffset acceptedAt,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null, bool dressPvp=false) =>
-        PrepareCurrentBattlePlayers(_store.Read(), account, world, acceptedAt, historyKeys, dressPvp);
+    internal IReadOnlyList<BattleCombatant> PrepareCurrentBattlePlayers(AccountRecord account, EnterWorldResponse world, DateTimeOffset acceptedAt,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null, bool dressPvp=false)
+    {
+        if (historyKeys is not null) return PrepareCurrentBattlePlayers(_store.Read(), account, world, acceptedAt, historyKeys, dressPvp);
+        var (history, keys) = _store.ReadBattleHistory(account.AccountId);
+        return RequireSupportedFormation(world, account, history, acceptedAt, dressPvp:dressPvp, committedEquipmentKeys:keys).Players;
+    }
 
     internal IReadOnlyList<BattleCombatant> PrepareCurrentBattlePlayers(SaveData history, AccountRecord account, EnterWorldResponse world,
-        DateTimeOffset acceptedAt, SoulCoreBattleRoleInputs.HistorySelection? historyKeys = null, bool dressPvp=false) =>
-        RequireSupportedFormation(world, account, history, acceptedAt, historyKeys, dressPvp:dressPvp).Players;
+        DateTimeOffset acceptedAt, SoulCoreBattleRoleInputs.HistorySelection? historyKeys = null, bool dressPvp=false,
+        FormationReceiptPolicy.StartupAudit? startupAudit = null) =>
+        RequireSupportedFormation(world, account, history, acceptedAt, historyKeys, dressPvp:dressPvp, startupAudit:startupAudit).Players;
+
+    internal IReadOnlyList<BattleCombatant> PrepareCurrentBattlePlayersWithEquipmentKeys(SaveData history, AccountRecord account,
+        EnterWorldResponse world,DateTimeOffset acceptedAt,IReadOnlyList<string> committedEquipmentKeys,bool dressPvp=false,BattleTrainingInputs? training=null) =>
+        RequireSupportedFormation(world,account,history,acceptedAt,dressPvp:dressPvp,committedEquipmentKeys:committedEquipmentKeys,training:training).Players;
+
+    // Call only from a home battle transaction that has not changed the paid-equipment ledger.
+    internal Dictionary<ulong,IReadOnlyList<string>> ReadHomeBattleEquipmentKeys(IEnumerable<ulong> owners)
+    {
+        if (!Monitor.IsEntered(_store.SyncGate))
+            throw new InvalidOperationException("A battle must hold the owning home store before reading its published equipment keys.");
+        return _store.ReadUnsettledProjection(published => owners.Distinct().ToDictionary(
+            owner => owner, owner => ActivityReceiptReadIndex.PublishedEquipmentKeys(published, owner)));
+    }
+
+    // Only one arena fight can hold this at a time. The proof covers the roster's exact identity/definitions,
+    // partner wire and actual paid training data; per-hero level/cap checks still run on every battle.
+    internal sealed class BattleTrainingInputs
+    {
+        private sealed record Proof(TrainingCatalog Catalog, (ulong Id,uint Definition)[] Heroes, byte[] Partners, byte[] Investments);
+        private readonly Dictionary<ulong,Proof> _owners=[];
+        internal EquipmentService.BattlePaidHistory EquipmentHistory { get; } = new();
+        internal SoulToolService.BattlePaidHistory SoulToolHistory { get; } = new();
+
+        internal void Validate(AccountRecord account,EnterWorldResponse world,HeroSummary[] heroes,GetPartnerDevelopmentStateResponse partners,TrainingCatalog catalog)
+        {
+            byte[] investments=account.TrainingInvestments is null?[]:JsonSerializer.SerializeToUtf8Bytes(account.TrainingInvestments);
+            if (_owners.TryGetValue(account.AccountId,out var prior) && ReferenceEquals(prior.Catalog,catalog) &&
+                prior.Partners.AsSpan().SequenceEqual(account.PartnerState) && prior.Investments.AsSpan().SequenceEqual(investments) &&
+                SameRoster(prior.Heroes,heroes)) return;
+            TrainingService.ValidateInvestments(account,world,partners,catalog);
+            if (prior is not null || _owners.Count<2)
+                _owners[account.AccountId]=new(catalog,heroes.Select(hero=>(hero.HeroInstanceId,hero.HeroDefinitionId)).ToArray(),
+                    account.PartnerState!.ToArray(),investments);
+        }
+
+        private static bool SameRoster((ulong Id,uint Definition)[] frozen,HeroSummary[] current)
+        {
+            if(frozen.Length!=current.Length)return false;
+            for(var index=0;index<frozen.Length;index++)
+                if(frozen[index]!=(current[index].HeroInstanceId,current[index].HeroDefinitionId))return false;
+            return true;
+        }
+    }
 
     internal IReadOnlyList<BattleCombatant> PrepareFrozenBaseBattlePlayers(SaveData history, AccountRecord account, EnterWorldResponse world,
         DateTimeOffset baseAcceptedAt, DateTimeOffset buffAcceptedAt, SoulCoreBattleRoleInputs.HistorySelection historyKeys, TitleCombatContext? frozenTitle) =>
         RequireSupportedFormation(world, account, history, baseAcceptedAt, historyKeys, frozenTitle, dressPvp:true,nightMarketAt:buffAcceptedAt).Players;
 
     private (HeroSummary Hero, uint Position, GetPartnerDevelopmentStateResponse Partners, IReadOnlyList<BattleCombatant> Players)
-        RequireSupportedFormation(EnterWorldResponse world, AccountRecord account, SaveData history, DateTimeOffset? recomputeAt = null,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null,TitleCombatContext? frozenTitle=null,bool dressPvp=false,DateTimeOffset? nightMarketAt=null)
+        RequireSupportedFormation(EnterWorldResponse world, AccountRecord account, SaveData history, DateTimeOffset? recomputeAt = null,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null,TitleCombatContext? frozenTitle=null,bool dressPvp=false,DateTimeOffset? nightMarketAt=null,
+            FormationReceiptPolicy.StartupAudit? startupAudit = null, IReadOnlyList<string>? committedEquipmentKeys = null,BattleTrainingInputs? training=null,
+            bool currentReceiptAuditDone = false)
     {
+        if (historyKeys is not null && committedEquipmentKeys is not null)
+            throw new InvalidOperationException("Battle preparation cannot combine a frozen receipt prefix and current committed equipment keys.");
         var heroes = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).ToArray();
-        var hero = heroes.Single(row => row.HeroInstanceId == 1);
+        var heroesById = heroes.ToLookup(row => row.HeroInstanceId);
+        var hero = heroesById[1].Single();
         var formation = world.Formation.Baseline.Formations.Single(row => row.FormationId == 1);
         var error = FormationRules.Error(formation, heroes, world.Profile.Baseline.Role.Level);
         if (error is not null) throw new CommandRejectedException(ResultCode.DungeonFormationInvalid, error);
         var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState!);
-        TrainingService.ValidateInvestments(account, world, partners, _growth.Training);
+        if(training is null)TrainingService.ValidateInvestments(account,world,partners,_growth.Training);
+        else training.Validate(account,world,heroes,partners,_growth.Training);
         PromotionService.ValidateInvestments(account, world, _growth.Promotion);
         if (hero.StarLevel != 0 || hero.AscensionLevel != 0 || hero.GoldAdvanced || hero.SoulSpirits.Count != 0)
             throw new CommandRejectedException(ResultCode.UnsupportedCommand, "Protagonist stars, ascension, gold advancement and soul spirits are not implemented.");
         _growth.Partners.ValidateBreakthrough(hero, world.Profile.Baseline.Role.Level);
         if (!DivinitySourceCatalog.IsProtagonistDefinition(hero.HeroDefinitionId) || hero.Level != world.Profile.Baseline.Role.Level || hero.Experience != 0)
             throw new InvalidDataException("Saved protagonist and player level are inconsistent.");
+        var partnerByHero = partners.States.ToLookup(value => value.HeroInstanceId);
         foreach (var owned in heroes)
         {
-            var state = partners.States.Single(value => value.HeroInstanceId == owned.HeroInstanceId);
+            var state = partnerByHero[owned.HeroInstanceId].Single();
             if (owned.HeroInstanceId != 1) _growth.Partners.Validate(owned, world.Profile.Baseline.Role.Level, state);
             _growth.Cultivation.Validate(state, owned);
             _growth.ValidateMaterialProjection(owned, state);
@@ -656,22 +778,37 @@ public sealed partial class DungeonService
             _growth.Promotion.Validate(owned, world.Profile.Baseline.Role.Level);
             _growth.Training.Validate(owned, state);
         }
-        var active = formation.MainHeroInstanceIds.Where(id => id != 0).Select(id => heroes.Single(value => value.HeroInstanceId == id)).ToArray();
+        var active = formation.MainHeroInstanceIds.Where(id => id != 0).Select(id => heroesById[id].Single()).ToArray();
         var equipment = world.Equipment.SelectMany(block => block.BaselineChunk.Equipment).ToArray();
         foreach (var item in equipment) _growth.Equipment.Validate(item);
-        EquipmentService.ValidateInvestments(account,world,_growth.Equipment);
-        EquipmentService.ValidatePaidHistory(history,account,world,_growth.Equipment,historyKeys);
-        SoulBoneService.ValidateShape(account, world);
+        if (committedEquipmentKeys is not null)
+            EquipmentService.ValidatePaidHistoryWithCommittedKeys(history, account, world, _growth.Equipment, committedEquipmentKeys, training?.EquipmentHistory);
+        else
+            EquipmentService.ValidatePaidHistory(history,account,world,_growth.Equipment,historyKeys);
         SoulBoneService.ValidateInvestments(account, world, _growth.SoulBones);
-        SoulToolService.ValidateInvestments(account,world);
         DressService.ValidateInvestments(account,world);
-        SoulToolService.ValidateHistory(history,account,world,historyKeys);
-        var bones = world.SoulBones.SelectMany(block => block.BaselineChunk.SoulBones).ToArray();
+        if (currentReceiptAuditDone && (training is not null || startupAudit is not null || historyKeys is not null))
+            throw new InvalidOperationException("Live dungeon receipt validation cannot stand in for other battle history.");
+        if (training is not null)
+            SoulToolService.BattlePaidHistory.Validate(history,account,world,training.SoulToolHistory);
+        else if (currentReceiptAuditDone)
+            // CMD33 has already checked this unchanged transaction draft. Still replay the paid owner ledger.
+            SoulToolService.ValidateHistoryInTransaction(history, account, world);
+        else
+            SoulToolService.ValidateHistory(history,account,world,historyKeys,startupAudit);
+        var equipmentByHero = equipment.ToLookup(item => item.OwnerHeroInstanceId);
+        var bonesByHero = world.SoulBones.SelectMany(block => block.BaselineChunk.SoulBones).ToLookup(item => item.OwnerHeroInstanceId);
         // Validate source cursors before deriving panels; invalid material/growth must fail at this shared boundary.
         var titleTime=recomputeAt??DateTimeOffset.FromUnixTimeMilliseconds(checked((long)world.Ready.ServerTimeMs));
         var titleContext=frozenTitle??TitleEffects.Capture(account,world,titleTime);
         var nightMarketBuffs = NightMarketBuffEffects.Freeze(world, nightMarketAt??titleTime);
-        if (recomputeAt is not null||account.Titles is not null||world.Dress.Baseline.Dresses.Count>0||GuildResearchEffects.Read(world) is not null||nightMarketBuffs is not null) _growth.ApplyFormation(world, partners, HeartMethodService.Context(account.HeartMethods,titleTime,SoulCoreService.CombatContext(account.SoulCore),titleContext),dressPvp);
+        var soulCoreBase=SoulCoreBattleBase.Capture(account,_growth.SoulCores);
+        HeartMethodContext? combatContext = null;
+        if (recomputeAt is not null||account.Titles is not null||world.Dress.Baseline.Dresses.Count>0||GuildResearchEffects.Read(world) is not null||nightMarketBuffs is not null)
+        {
+            combatContext = HeartMethodService.Context(account.HeartMethods, titleTime, SoulCoreService.CombatContext(account.SoulCore), titleContext);
+            _growth.ApplyFormation(world, partners, combatContext, dressPvp);
+        }
         var players = active.Select(value =>
         {
             var main = value.HeroInstanceId == 1;
@@ -681,7 +818,7 @@ public sealed partial class DungeonService
             var appearance = _growth.PartnerBattle.Appearance(value.HeroDefinitionId, value.BreakthroughLevel, value.AscensionLevel, value.GoldAdvanced);
             var wearingDress = main && dress?.Worn() is not null;
             var talents = _growth.Formation.BattleTalents(value, active, _growth.Partners);
-            var equipped = equipment.Where(item => item.OwnerHeroInstanceId == value.HeroInstanceId).ToArray();
+            var equipped = equipmentByHero[value.HeroInstanceId].ToArray();
             var equipmentRage = equipped.SelectMany(item => _growth.Equipment.Attributes(item))
                 .Concat(_growth.Equipment.MasterAttributes(equipped)).Concat(_growth.Equipment.SetAttributes(equipped))
                 .Where(attribute => attribute.Key == "initialrage").Sum(attribute => attribute.Value);
@@ -692,7 +829,7 @@ public sealed partial class DungeonService
                 skills.Faction, wearingDress ? dress!.ModelId(value) : appearance.ModelId, appearance.DisplayQuality, skills.PhysicalDamage, skills, initial, perRound,
                 new BattleRageProfile(1000, 4, wearingDress ? 2 : 1), value.HitPartsPerMillion, value.HeroDefinitionId)
             {
-                SoulCoreBase=SoulCoreBattleBase.Capture(account,_growth.SoulCores),
+                SoulCoreBase=soulCoreBase,
                 Title=TitleEffects.Actor(titleContext,value),
                 NightMarketBuffs=nightMarketBuffs,
                 DivineWing=DivineWingBattleProfile.Capture(world,value.HeroInstanceId),
@@ -700,7 +837,7 @@ public sealed partial class DungeonService
                 Dress=dress,
                 EquipmentPassiveSkillIds = equipped.SelectMany(item => _growth.Equipment.PassiveSkills(item)).ToArray(),
                 EquipmentResonance=_growth.Equipment.Resonance(equipped),
-                SoulBonePassives = bones.Where(item => item.OwnerHeroInstanceId == value.HeroInstanceId)
+                SoulBonePassives = bonesByHero[value.HeroInstanceId]
                     .SelectMany(item => _growth.SoulBones.ActiveRefineSkills(item)).Select(SoulBoneBattlePassives.From).ToArray(),
                 SuperCombinedActivation = skills.SuperCombined is null ? BattleSuperCombinedActivation.NotApplicable :
                     wearingDress || value.BreakthroughLevel >= 10 ? BattleSuperCombinedActivation.Enabled : BattleSuperCombinedActivation.Disabled
@@ -708,7 +845,7 @@ public sealed partial class DungeonService
         }).ToArray();
         // PVP-only dress bonuses belong to frozen actors; the published world keeps its normal panel.
         if (dressPvp && world.Dress.Baseline.Dresses.Count > 0)
-            _growth.ApplyFormation(world, partners, HeartMethodService.Context(account.HeartMethods,titleTime,SoulCoreService.CombatContext(account.SoulCore),titleContext));
+            _growth.ApplyFormation(world, partners, combatContext);
         var weaponLoadout = HiddenWeaponService.Loadouts(world).SingleOrDefault(row => row.Mode == DLHH.Protocol.HiddenWeapon.V1.HiddenWeaponLoadoutMode.Battle);
         if (weaponLoadout is not null)
         {
