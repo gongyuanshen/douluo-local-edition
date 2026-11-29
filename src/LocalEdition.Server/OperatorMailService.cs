@@ -64,18 +64,25 @@ public sealed partial class OperatorMailService(LocalStore store, TimeProvider c
         {
             var job = Find(data, zoneId, id);
             var at = Now();
-            if (at < job.FrozenAtMs) throw new InvalidDataException("确认时间早于运营邮件冻结时间。");
+            DurableClockBehindException.ThrowIfBehind("Operator mail confirmation", at, job.FrozenAtMs);
             return data.OperatorMail![id] = Sign(data, job with { ConfirmedAtMs = at });
         });
         return Detached(Deliver(zoneId, id));
     }
 
-    public void ResumeConfirmed()
+    public void ResumeConfirmed(ILogger logger)
     {
         var pending = store.ReadUnsettledProjection(data => (data.OperatorMail?.Values ?? Enumerable.Empty<OperatorMailJob>())
             .Where(x => x is { ConfirmedAtMs: not null, DeliveredAtMs: null }).OrderBy(x => x.ConfirmedAtMs)
             .ThenBy(x => x.Draft.Id).Select(x => (x.Draft.ZoneId, x.Draft.Id)).ToArray());
-        foreach (var (zone, id) in pending) Deliver(zone, id);
+        foreach (var (zone, id) in pending)
+        {
+            try { Deliver(zone, id); }
+            catch (Exception error) when (error is DurableClockBehindException or StoreWriteUnavailableException or DeliveryPlanChangedException)
+            {
+                logger.LogError(error, "Confirmed operator mail {Batch} for zone {Zone} remains pending; delivery will retry", id, zone);
+            }
+        }
     }
 
     private sealed record CapturedMailbox(byte[] Wire, ExceptionDispatchInfo? InvalidWire = null);
@@ -158,8 +165,9 @@ public sealed partial class OperatorMailService(LocalStore store, TimeProvider c
     {
         var job = Find(data, zoneId, id);
         var at = Now();
-        if (job.ConfirmedAtMs is not { } confirmed || at < confirmed)
-            throw new InvalidDataException("运营邮件尚未确认或系统时间早于确认时间。");
+        if (job.ConfirmedAtMs is not { } confirmed)
+            throw new InvalidDataException("运营邮件尚未确认。");
+        DurableClockBehindException.ThrowIfBehind("Operator mail delivery", at, confirmed);
         if (plan is null || plan.Signature != job.Signature) throw new DeliveryPlanChangedException();
         return data.OperatorMail![id] = DeliverFrozen(data, job, at, plan);
     });

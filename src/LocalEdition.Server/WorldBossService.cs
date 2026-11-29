@@ -188,11 +188,19 @@ public sealed partial class WorldBossService
         store.Commit(data => { SettleDue(data, now, Catalog); return true; });
     }
 
-    internal static void SettleDue(SaveData data, DateTimeOffset now, WorldBossCatalog catalog)
+    internal static void SettleDue(SaveData data, DateTimeOffset now, WorldBossCatalog catalog) =>
+        SettleDue(data, now, catalog, currentClock: true);
+
+    private static void SettleDue(SaveData data, DateTimeOffset now, WorldBossCatalog catalog, bool currentClock)
     {
         if (data.WorldBosses is not { } state) return;
         var at = now.ToUnixTimeMilliseconds();
-        if(at<state.ObservedAtMs)throw new InvalidDataException("World-Boss clock moved behind committed observation; no progress was reset.");
+        if (at < state.ObservedAtMs)
+        {
+            if (currentClock)
+                throw new DurableClockBehindException("World Boss", at, state.ObservedAtMs);
+            throw new InvalidDataException("World-Boss clock moved behind committed observation; no progress was reset.");
+        }
         state.ObservedAtMs=at;
         foreach (var period in state.Periods.Values.Where(x => !x.Settled && x.ClosesAtMs <= at).OrderBy(x => x.OpensAtMs))
         {

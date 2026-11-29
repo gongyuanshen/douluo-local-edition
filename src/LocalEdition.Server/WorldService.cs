@@ -321,7 +321,7 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
     private EnterWorldResponse ReadWorldCore(ulong accountId, bool forSync, bool prepareCheckpoint) => store.CommitWorldRead(accountId, (data, equipmentKeys) =>
     {
         var now=clock.GetUtcNow();
-        ZeroPurchaseService.SettleDue(data, now);
+        ZeroPurchaseService.SettleDue(data, now, accountId);
         SourceMineService.SettleDue(data, now);
         FieldFightService.SettleDue(data, now);
         DragonLegendWeekMailService.SettleDue(data, now);
@@ -330,16 +330,16 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         FunAnswerService.SettleDue(data, now);
         Guilds.SettleDue(data, now);
         GuildBossRewardService.SettleDue(data,now,catalogRoot);
-        if(data.FormationReceiptAudit?.Mine is not null)Mine.SettleDueInTransaction(data,now);
-        BeastService.SettleRankings(data, now, _beasts);
+        if(data.FormationReceiptAudit?.Mine is not null)Mine.SettleDueInTransaction(data, now, currentClock: true);
+        BeastService.SettleRankings(data, now, _beasts, currentClock: true);
         if(data.WorldBosses is not null)WorldBossService.SettleDue(data,now,_worldBossCatalog.Value);
         Arena.SettleDue(data, now);
         var account = RequireAccount(data, accountId);
         var world = ReadSavedWorld(account);
         SoulToolService.ValidateHistoryInTransaction(data,account,world);
         TitleService.RefreshWorld(data,account,world,now);
-        if(data.FormationReceiptAudit?.Mine is not null)Mine.RefreshWorld(data,account,world,now);
-        ResourceRecovery.Settle(world, now);
+        if(data.FormationReceiptAudit?.Mine is not null)Mine.RefreshWorld(data, account, world, now, currentClock: true);
+        ResourceRecovery.SettleCurrent(world, now);
         MemoryDungeonCatalog.SettleAttempts(world,now);
         LevelGifts.RefreshHome(world, account.LevelGiftClaimedMask ?? 0);
         SignIn.RefreshHome(world, account.SignInState, now);
@@ -360,7 +360,7 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         if (data.DependencyRuleVersion == SixBoxDependencyCatalog.Version)
             SixBoxDependencyService.RefreshHome(world);
         RecruitService.Settle(world.Shop.Baseline, now);
-        RecruitU06Service.Settle(account,world,now);
+        RecruitU06Service.SettleCurrent(account, world, now);
         InventoryRewards.ValidateEquipment(account, world);
         foreach (var item in world.Equipment.SelectMany(block => block.BaselineChunk.Equipment)) _growth.Equipment.Validate(item);
         EquipmentService.ValidatePaidHistoryWithCommittedKeys(data, account, world, _growth.Equipment, equipmentKeys);
@@ -401,8 +401,10 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
     internal static void ObserveWorldInteractionOnAccount(AccountRecord account, ulong readyAtMs, DateTimeOffset now)
     {
         var at = checked((ulong)now.ToUnixTimeMilliseconds());
-        if (at == 0 || at < readyAtMs || account.ObservedWorldInteractionAtMs is { } previous && at < previous)
-            throw new InvalidDataException("Authenticated world interaction time moved behind an actual role observation.");
+        if (at == 0)
+            throw new InvalidDataException("Authenticated world interaction requires a positive UTC timestamp.");
+        var durable = Math.Max(readyAtMs, account.ObservedWorldInteractionAtMs.GetValueOrDefault());
+        DurableClockBehindException.ThrowIfBehind($"World interaction for role {account.AccountId}", checked((long)at), checked((long)durable));
         account.ObservedWorldInteractionAtMs = at;
     }
 

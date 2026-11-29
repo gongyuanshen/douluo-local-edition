@@ -42,8 +42,6 @@ public sealed class CrossDragonLegendService
     private const ResultCode Closed = (ResultCode)46;
     private const ResultCode InvalidTarget = (ResultCode)190;
 
-    private static readonly uint[] PurchasePrices = [100, 250, 400, 600, 700, 800, 900, 1000, 1000, 1200];
-
     private readonly ZoneRegistry _registry;
     private readonly TimeProvider _clock;
     private readonly string _catalogRoot;
@@ -175,9 +173,23 @@ public sealed class CrossDragonLegendService
         if (!IsActivated) return;
         lock (_mutations)
         {
-            SettleDueWeekMail();
-            AdvanceInternal(_clock.GetUtcNow().ToUnixTimeMilliseconds(), match: true);
+            var now = _clock.GetUtcNow();
+            // Matching must use the new week's frozen titles; only the settlement worker publishes them.
+            if (HasUnsettledWeek(now)) return;
+            AdvanceInternal(now.ToUnixTimeMilliseconds(), match: true);
         }
+    }
+
+    private bool HasUnsettledWeek(DateTimeOffset now) =>
+        _registry.CrossStore.ReadProjection(cross => (cross.DragonLegend ??
+            throw new InvalidDataException("CrossDragonLegend is not activated.")).NextWeek < DragonLegendService.BusinessWeek(now));
+
+    private long RequireSettledWeek()
+    {
+        var now = _clock.GetUtcNow();
+        if (HasUnsettledWeek(now))
+            throw Reject(ResultCode.Retry, "龙神传说上周奖励尚在结算，请稍后重试。");
+        return now.ToUnixTimeMilliseconds();
     }
 
     public void SettleDueWeekMail()
@@ -196,8 +208,7 @@ public sealed class CrossDragonLegendService
             var commitNow = _clock.GetUtcNow();
             var at = commitNow.ToUnixTimeMilliseconds();
             var curWeek = DragonLegendService.BusinessWeek(commitNow);
-            if (at < state.ObservedAtMs)
-                throw new InvalidDataException("CrossDragonLegend week settlement clock moved behind durable observation.");
+            DurableClockBehindException.ThrowIfBehind("Cross Dragon Legend weekly settlement", at, state.ObservedAtMs);
 
             while (state.NextWeek < curWeek)
             {
@@ -365,8 +376,7 @@ public sealed class CrossDragonLegendService
 
         lock (_mutations)
         {
-            SettleDueWeekMail();
-            var at = _clock.GetUtcNow().ToUnixTimeMilliseconds();
+            var at = RequireSettledWeek();
             if (request.View is not ("store" or "ranking"))
                 AdvanceInternal(at, match: false);
 
@@ -531,8 +541,7 @@ public sealed class CrossDragonLegendService
 
         lock (_mutations)
         {
-            SettleDueWeekMail();
-            var at = _clock.GetUtcNow().ToUnixTimeMilliseconds();
+            var at = RequireSettledWeek();
             if (request.Action is not ("buy-attempt" or "buy-store-item" or "claim-result"))
                 AdvanceInternal(at, match: false);
 
@@ -938,8 +947,11 @@ public sealed class CrossDragonLegendService
             var at = commitNow.ToUnixTimeMilliseconds();
             if (at < state.ObservedAtMs)
                 throw new InvalidDataException("CrossDragonLegend match clock moved behind durable observation.");
-            if (DragonLegendService.BusinessWeek(commitNow) < state.NextWeek)
+            var week = DragonLegendService.BusinessWeek(commitNow);
+            if (week < state.NextWeek)
                 throw new InvalidDataException("CrossDragonLegend match clock is behind an already settled week.");
+            if (week > state.NextWeek)
+                throw new MatchSelectionChangedException();
 
             var fullZones = zoneReads.ToDictionary(z => z.Key,
                 z => lockedZones.TryGetValue(z.Key, out var home) ? home : z.Value);
@@ -949,8 +961,6 @@ public sealed class CrossDragonLegendService
                 throw new MatchSelectionChangedException();
 
             var seq = checked(state.Sequence + 1);
-            var week = DragonLegendService.BusinessWeek(commitNow);
-
             // Build full read map for rankings/bonuses (lockedZones overrides read snapshots)
 
             var firstBonus = ComputeTeamBonusLive(fullZones, live[0].Value, at);
@@ -1216,15 +1226,13 @@ public sealed class CrossDragonLegendService
             {
                 if (homeData.DragonLegendPurchaseActivation is null)
                     throw Reject(Closed, "龙神传说购买次数尚未显式启用。");
-                var vip = world.Profile.Baseline.VipLevel;
-                var limit = vip <= 15 ? 9u : 10u;
+                var limit = DragonLegendService.PurchaseLimitForTier(world.Profile.Baseline.VipLevel);
                 var bought = player?.Purchases is { } p && p.Day == day ? p.Count : 0u;
                 if (request.TargetUuid != DayText(day) || request.Selection != bought)
                     throw Reject(Changed, "龙神传说报价已变化，请刷新后重新确认。");
                 if (bought + request.Count > limit)
                     throw Reject(ResultCode.ShopPurchaseLimit, "龙神传说今日购买次数不足。");
-                uint cost = 0;
-                for (var i = bought; i < bought + request.Count; i++) cost = checked(cost + PurchasePrices[i]);
+                var cost = DragonLegendService.PurchaseCost(bought, request.Count);
                 var diamonds = world.Wallet.Baseline.Currencies.Single(r => r.CurrencyId == DiamondsCurrency);
                 if (diamonds.Balance < cost) throw Reject((ResultCode)32, "钻石不足。");
 
@@ -1247,7 +1255,7 @@ public sealed class CrossDragonLegendService
                         attempts = checked(Remaining(player, commitNow) + request.Count),
                         bought_attempts = nextBought,
                         maximum_daily_purchases = limit,
-                        next_purchase_cost = nextBought < limit ? PurchasePrices[nextBought] : 0,
+                        next_purchase_cost = nextBought < limit ? DragonLegendService.PurchasePrices[checked((int)nextBought)] : 0,
                         purchase_day = DayText(day)
                     })
                 };
@@ -2263,12 +2271,12 @@ public sealed class CrossDragonLegendService
         {
             var day = DragonLegendService.BusinessDayStatic(now);
             var bought = player?.Purchases is { } p && p.Day == day ? p.Count : 0u;
-            var limit = world.Profile.Baseline.VipLevel <= 15 ? 9u : 10u;
+            var limit = DragonLegendService.PurchaseLimitForTier(world.Profile.Baseline.VipLevel);
             counters["purchase_day"] = DayText(day);
             counters["bought_attempts"] = bought;
             counters["maximum_daily_purchases"] = limit;
-            counters["next_purchase_cost"] = bought < limit ? PurchasePrices[bought] : 0;
-            counters["purchase_costs"] = PurchasePrices;
+            counters["next_purchase_cost"] = bought < limit ? DragonLegendService.PurchasePrices[checked((int)bought)] : 0;
+            counters["purchase_costs"] = DragonLegendService.PurchasePrices;
         }
         return counters;
     }

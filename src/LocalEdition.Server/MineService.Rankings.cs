@@ -27,13 +27,15 @@ public sealed partial class MineService
    return _publicationTitles.Value.PublishMine(data,accountId,response,143,stamp,result.At);
   });return ListMineRankingsResponse.Parser.ParseFrom(capture.Payload.Span);
  }
- internal void RefreshWorld(SaveData data,AccountRecord account,DLHH.Protocol.World.V1.EnterWorldResponse world,DateTimeOffset now)
-  =>RefreshWorld(data,account,world,now,WorldPublicationPolicy.ForAccount(data,account.AccountId));
- internal void RefreshWorld(SaveData data,AccountRecord account,DLHH.Protocol.World.V1.EnterWorldResponse world,DateTimeOffset now,WorldPublicationStamp stamp)
+ internal void RefreshWorld(SaveData data,AccountRecord account,DLHH.Protocol.World.V1.EnterWorldResponse world,DateTimeOffset now,bool currentClock=false)
+  =>RefreshWorld(data,account,world,now,WorldPublicationPolicy.ForAccount(data,account.AccountId),currentClock);
+ internal void RefreshWorld(SaveData data,AccountRecord account,DLHH.Protocol.World.V1.EnterWorldResponse world,DateTimeOffset now,WorldPublicationStamp stamp,bool currentClock=false)
  {
   if(stamp!=WorldPublicationPolicy.ForAccount(data,account.AccountId))throw new InvalidDataException("Mine capture requires the supplied actual store publication stamp.");
   var actual=account.Mine??throw new InvalidDataException("Activated Mine role state is absent.");
-  var timing=MineTitleTiming.CaptureInTransaction(data,account,actual.Meters.Values.Min(x=>x.SettledAtMs),now.ToUnixTimeMilliseconds());var projected=Copy(actual);Settle(projected,now,timing);
+  var timing=currentClock?MineTitleTiming.CaptureCurrentInTransaction(data,account,now)
+   :MineTitleTiming.CaptureInTransaction(data,account,actual.Meters.Values.Min(x=>x.SettledAtMs),now.ToUnixTimeMilliseconds());
+  var projected=Copy(actual);Settle(projected,now,timing);
   ProjectCurrent(new MineCommandCommit{Mode=projected.ActiveMap==MineMapKind.Normal?MineMode.Normal:MineMode.High},projected,world,timing);
   world.Mine.Baseline=MineBaseline.Parser.ParseFrom(MinePublicationProtocol.Stamp(world.Mine.Baseline,projected,stamp,now));
  }

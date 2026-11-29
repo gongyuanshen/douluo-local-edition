@@ -123,7 +123,10 @@ public sealed partial class ArenaService
             var reward = mutation.Rewards[0];
             if (reward.RewardType != 4 || reward.DefinitionId != 40677 || reward.Quantity == 0 || reward.Quantity % 10 != 0 || reward.Quantity / 10 > uint.MaxValue) continue;
             var quantity = checked((uint)(reward.Quantity / 10));
-            var request = new PurchaseShopItemRequest { OpId = ByteString.CopyFrom(Convert.FromHexString(pair.Key.Split('/')[2])), OfferId = 1001039, Quantity = quantity };
+            var parts = pair.Key.Split('/');
+            if (parts.Length != 3 || parts[2].Length != 32 || !parts[2].All(char.IsAsciiHexDigit))
+                throw new InvalidDataException($"Historical arena purchase key '{pair.Key}' requires a 16-byte hexadecimal operation ID.");
+            var request = new PurchaseShopItemRequest { OpId = ByteString.CopyFrom(Convert.FromHexString(parts[2])), OfferId = 1001039, Quantity = quantity };
             if (old.RequestSha256 != Hash(request.ToByteArray())) continue;
             ResourceMigration.ValidateOperationResources(old);
             NormalShopCatalog.ValidateOperationSource(old.NormalShopRuleVersion, old.NormalShopSourceSha256);

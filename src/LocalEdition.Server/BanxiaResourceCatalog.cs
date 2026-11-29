@@ -29,7 +29,9 @@ public sealed class BanxiaResourceCatalog
     }
 
     public byte[] ReadCatalog(string name) => _catalogs[name];
-    public uint AttemptMaximumPurchases(uint vip) => _attemptMaximum[vip];
+    public uint AttemptMaximumPurchases(uint vip) => _attemptMaximum.TryGetValue(vip, out var maximum)
+        ? maximum : throw new InvalidDataException($"Normal dungeon attempt catalog {Version} has no purchase limit for VIP {vip}.");
+    internal int StaminaVipTierCount => _staminaMaximum.Count;
     public uint StaminaMaximumPurchases(uint vip) => _staminaMaximum[vip];
     // Banxia ChapterDataPool explicitly keeps the final BuyCost for later reset purchases.
     public uint AttemptPrice(uint purchasedCount) => _attemptPrices[Math.Min(purchasedCount, (uint)_attemptPrices.Length - 1)];

@@ -61,18 +61,14 @@ internal static class CrossBatchJournal
     internal static void Recover(string sharedPath, IReadOnlyList<ZoneCatalogEntry> zones, CrossReceiptAuthority authority,
         CrossGroupDupArchiveSegment[]? archive) => Complete(sharedPath, zones, authority, archive, recovering: true);
 
+    internal static void RequireAuthenticatedIntent(string sharedPath, CrossReceiptAuthority authority) =>
+        _ = ReadAuthenticatedIntent(IntentPath(sharedPath), authority);
+
     private static void Complete(string sharedPath, IReadOnlyList<ZoneCatalogEntry> zones, CrossReceiptAuthority authority,
         CrossGroupDupArchiveSegment[]? archive, bool recovering)
     {
         var intentPath = IntentPath(sharedPath);
-        var intent = JsonSerializer.Deserialize<Intent>(File.ReadAllBytes(intentPath))
-            ?? throw new InvalidDataException("Cross-batch intent is absent.");
-        if (intent.Version is not (null or V2) || !Guid.TryParseExact(intent.Id, "N", out _) || intent.Signature is not { Length: 64 } ||
-            !intent.Signature.All(char.IsAsciiHexDigit) || !CryptographicOperations.FixedTimeEquals(
-                Convert.FromHexString(intent.Signature), Convert.FromHexString(Sign(authority.SigningKey, intent))) ||
-            intent.Entries is not { Length: >= 2 } || intent.Entries[^1].ZoneId != 0 ||
-            intent.Entries.Select(e => e.ZoneId).Distinct().Count() != intent.Entries.Length)
-            throw new InvalidDataException("Cross-batch intent has invalid identity, entries or signature.");
+        var intent = ReadAuthenticatedIntent(intentPath, authority);
 
         // Check every input before replacing any further file.
         var choices = intent.Entries.Select(entry =>
@@ -155,6 +151,19 @@ internal static class CrossBatchJournal
     }
 
     private static string Stage(string target, string id) => $"{target}.cross-next-{id}";
+
+    private static Intent ReadAuthenticatedIntent(string intentPath, CrossReceiptAuthority authority)
+    {
+        var intent = JsonSerializer.Deserialize<Intent>(File.ReadAllBytes(intentPath))
+            ?? throw new InvalidDataException("Cross-batch intent is absent.");
+        if (intent.Version is not (null or V2) || !Guid.TryParseExact(intent.Id, "N", out _) || intent.Signature is not { Length: 64 } ||
+            !intent.Signature.All(char.IsAsciiHexDigit) || !CryptographicOperations.FixedTimeEquals(
+                Convert.FromHexString(intent.Signature), Convert.FromHexString(Sign(authority.SigningKey, intent))) ||
+            intent.Entries is not { Length: >= 2 } || intent.Entries.Any(static entry => entry is null) ||
+            intent.Entries[^1].ZoneId != 0 || intent.Entries.Select(e => e.ZoneId).Distinct().Count() != intent.Entries.Length)
+            throw new InvalidDataException("Cross-batch intent has invalid identity, entries or signature.");
+        return intent;
+    }
 
     internal static string Target(string sharedPath, IReadOnlyList<ZoneCatalogEntry> zones, uint zoneId)
     {

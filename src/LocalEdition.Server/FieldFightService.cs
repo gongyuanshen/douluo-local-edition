@@ -169,7 +169,7 @@ public sealed partial class FieldFightService(LocalStore store, TimeProvider clo
     {
         var state = data.FieldFight ?? throw Reject(ResultCode.ActivityUnavailable, "领域尚未显式启用。");
         var at = now.ToUnixTimeMilliseconds();
-        if (at < state.LastAtMs || at < state.ActivatedAtMs) throw new InvalidDataException("Field-fight clock moved behind its authenticated history.");
+        DurableClockBehindException.ThrowIfBehind("Local field-fight", at, Math.Max(state.LastAtMs, state.ActivatedAtMs));
     }
     public static void ValidateViewWire(GetFeatureViewRequest request, byte[] wire)
     {

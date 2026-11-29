@@ -118,7 +118,10 @@ public sealed partial class BeastService
         };
     }
 
-    public static void SettleRankings(SaveData data, DateTimeOffset now, BeastCatalog catalog)
+    public static void SettleRankings(SaveData data, DateTimeOffset now, BeastCatalog catalog) =>
+        SettleRankings(data, now, catalog, currentClock: false);
+
+    internal static void SettleRankings(SaveData data, DateTimeOffset now, BeastCatalog catalog, bool currentClock)
     {
         if (data.Beasts is null) return; // Explicit unactivated legacy save; no new feature state is invented.
         var state = data.Beasts; var day = Day(now);
@@ -127,7 +130,15 @@ public sealed partial class BeastService
         foreach (var (key, previous) in state.Days)
         {
             if (string.CompareOrdinal(key, day) > 0)
-                throw new InvalidDataException("Beast ranking clock moved behind a committed participation day.");
+            {
+                if (!currentClock)
+                    throw new InvalidDataException("Beast ranking clock moved behind a committed participation day.");
+                // Only a valid committed source can defer a live settlement; malformed rows remain hard failures.
+                ValidateShape(data);
+                var latest = DateOnly.ParseExact(state.Days.Keys.Max(StringComparer.Ordinal)!, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                var midnight = new DateTimeOffset(latest.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(8));
+                throw new DurableClockBehindException("Beast ranking participation day", now.ToUnixTimeMilliseconds(), midnight.ToUnixTimeMilliseconds());
+            }
             if (!previous.Settled && string.CompareOrdinal(previous.BusinessDay, day) < 0)
                 (due ??= []).Add(previous);
         }

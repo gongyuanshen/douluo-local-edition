@@ -107,7 +107,7 @@ public sealed partial class BeastService
                 }
                 case "beast-attack":
                     AttackAt(data, account, world, state, now, payload, result, checked((ulong)data.Operations.Count + 1), _draw,
-                        committedEquipmentKeys: equipmentKeys);
+                        () => dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world, now, equipmentKeys));
                     break;
                 case "claim-beast":
                 case "claim-all-beast":
@@ -148,8 +148,8 @@ public sealed partial class BeastService
     }
 
     private void AttackAt(SaveData data, AccountRecord account, EnterWorldResponse world, BeastWorldState state,
-        DateTimeOffset now, BeastActionPayload payload, BeastActionOutcome result, ulong battleId, Func<int,int> battleDraw,TitleCombatContext? frozenTitle=null,
-        IReadOnlyList<string>? committedEquipmentKeys = null)
+        DateTimeOffset now, BeastActionPayload payload, BeastActionOutcome result, ulong battleId, Func<int,int> battleDraw,
+        Func<IReadOnlyList<BattleCombatant>> preparePlayers)
     {
         var invasion = LiveInvasion(state, payload.invasion_id, now);
         if (invasion.OwnerAccountId != account.AccountId && !invasion.Shared)
@@ -157,9 +157,7 @@ public sealed partial class BeastService
         var cost = payload.attack_type == 1 || HalfCost(now) ? 1uL : 2uL;
         DailyTaskService.EnsureDay(account,world,now);
         SpendCurrency(world, 9, cost);
-        var players = committedEquipmentKeys is null
-            ? dungeon.PrepareBattlePlayers(account, world, frozenTitle, now)
-            : dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world, now, committedEquipmentKeys);
+        var players = preparePlayers();
         var before = invasion.CurrentHp.ToArray();
         var battle = BeastBattleSimulation.Run(battleId, _catalog, invasion.DefinitionId,
             invasion.MonsterLevel, before, players, payload.attack_type == 2, battleDraw);

@@ -239,7 +239,10 @@ public sealed class PartnerBattleCatalog
             var extra = Regex.Match(clause, @"^生命低于(?<threshold>\d+)%的友军获得额外治疗\[(?<n>\d+)%\]$");
             if (extra.Success)
             {
-                currentTarget = new(BattleTargetKind.MainTargets, 0); currentGroup = 0;
+                var primaryEffect = effects[0];
+                if (primaryEffect.Kind != BattleSkillEffectKind.Heal)
+                    throw new InvalidDataException($"Skill {id}, tier {tier}, has extra healing without primary healing on the same targets: {source}");
+                currentTarget = primaryEffect.Target; currentGroup = primaryEffect.TargetGroup;
                 Add(BattleSkillEffectKind.ExtraHealing, original, Number(extra, "n"), threshold: Number(extra, "threshold"), basis: BattleEffectBasis.PrimaryHealing);
                 continue;
             }

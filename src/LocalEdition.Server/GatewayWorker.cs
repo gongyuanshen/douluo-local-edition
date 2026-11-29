@@ -94,6 +94,6 @@ public sealed class GatewayWorker(TcpListener listener, ILogger<GatewayWorker> l
     }
 
     // A reader/write race can retain several connection errors; an unrelated leaf must still stop the host.
-    private static bool IsConnectionFailure(Exception error) => error is GatewayClientFrameException or IOException { InnerException: SocketException } ||
+    private static bool IsConnectionFailure(Exception error) => error is GatewayClientFrameException or CrossPushQueueFullException or IOException { InnerException: SocketException } ||
         error is AggregateException aggregate && aggregate.InnerExceptions.Count > 0 && aggregate.InnerExceptions.All(IsConnectionFailure);
 }

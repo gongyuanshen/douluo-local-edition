@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using DLHH.Protocol.Boot.V1;
@@ -33,8 +33,8 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
         var data=store.Read();var (account,world,_,partners,_)=heroes.ReadRole(data,accountId);
         var sold=selection.TargetHeroInstanceIds.Select(id=>SellTarget(account,world,id)).ToArray();
         var plan=PartnerInvestmentLedger.Prepare(data,account,world,partners,selection.TargetHeroInstanceIds);
-        var price=SalePrice(sold);var preview=new SalePreview(RefundRuleVersion,accountId,selection.TargetHeroInstanceIds.ToArray(),
-            clock.GetUtcNow().AddMinutes(5).ToUnixTimeMilliseconds(),SaleFingerprint(data,account,world,partners,sold,plan,price));
+        var price=SalePrice(sold);var preview=new SalePreview(SalePreviewVersion,accountId,selection.TargetHeroInstanceIds.ToArray(),
+            clock.GetUtcNow().AddMinutes(5).ToUnixTimeMilliseconds(),SaleFingerprint(data,account,world,partners,sold,plan,price,SalePreviewVersion));
         var payload=JsonSerializer.SerializeToUtf8Bytes(preview);var token=Convert.ToBase64String(payload.Concat(HMACSHA256.HashData(data.TicketSigningKey,payload)).ToArray());
         return new(){ResultJson=ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(new{policy_id=RefundRuleVersion,action="preview-sale",preview_token=token,
             expires_at_ms=preview.ExpiresAtMs,hero_ids=preview.HeroIds.Select(x=>x.ToString(CultureInfo.InvariantCulture)).ToArray(),source_exp_sale_coins=price.ToString(CultureInfo.InvariantCulture),
@@ -97,11 +97,12 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
                         experience = checked(experience + definition.BaseExperience +
                             growth.Partners.TotalExperience(material.HeroDefinitionId, material.Level) + material.Experience);
                     }
+                    var wireExperience = UpgradeExperienceForWire(experience);
                     RequireCoins(world, experience, ResultCode.ItemNotEnough);
                     investmentCapture=PartnerInvestmentLedger.Capture(account,target.HeroInstanceId,world,partners);
                     refundPlan=PartnerInvestmentLedger.Prepare(data,account,world,partners,request.MaterialHeroInstanceIds);
                     response.PreviousLevel = target.Level;
-                    response.ExperienceGained = checked((uint)experience);
+                    response.ExperienceGained = wireExperience;
                     var progress = checked(target.Experience + experience);
                     while (target.Level < playerLevel)
                     {
@@ -237,6 +238,9 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
         });
     }
 
+    private static uint UpgradeExperienceForWire(ulong experience) => experience <= uint.MaxValue ? (uint)experience :
+        throw Reject(ResultCode.BadPayload, $"Partner upgrade materials produce {experience} experience, exceeding the 32-bit response limit {uint.MaxValue}.");
+
     private static void ValidateRequest(ExecutePartnerDevelopmentRequest request)
     {
         if (request.Action is not (PartnerDevelopmentAction.FragmentCompose or PartnerDevelopmentAction.Upgrade or PartnerDevelopmentAction.FengshenUpgrade or PartnerDevelopmentAction.Sell))
@@ -299,7 +303,21 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
     }
     private ulong SalePrice(IEnumerable<HeroSummary> sold)=>sold.Aggregate(0uL,(sum,hero)=>checked(sum+growth.Partners.ByDefinition(hero.HeroDefinitionId).BaseExperience+
         growth.Partners.TotalExperience(hero.HeroDefinitionId,hero.Level)+hero.Experience));
+    private const string SalePreviewVersion="personal-partner-sale-preview-v2";
     private static string SaleFingerprint(SaveData data,AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,
+        HeroSummary[] sold,PartnerRefundPlan plan,ulong price,string version)
+    {
+        if(version==RefundRuleVersion)return LegacySaleFingerprint(data,account,world,partners,sold,plan,price);
+        var ids=sold.Select(hero=>hero.HeroInstanceId).ToArray();
+        var affected=ids.Concat(plan.Refunds.Where(cost=>cost.RewardType==1)
+            .Select(cost=>HeroSummary.Parser.ParseFrom(cost.Hero!).HeroInstanceId)).ToHashSet();
+        return Hash(JsonSerializer.SerializeToUtf8Bytes(new{
+            Targets=PartnerDisposalPreviewScope.Targets(account,world,partners,ids),Capacity=PartnerDisposalPreviewScope.OwnedCount(world),Price=price,
+            plan.Claims,plan.Refunds,Unknown=plan.Consumed.Select(snapshot=>new{snapshot.HeroInstanceId,snapshot.UnknownHistory}).ToArray(),
+            RelevantOperations=PartnerDisposalPreviewScope.OperationKeys(data,account.AccountId,affected)}));
+    }
+
+    private static string LegacySaleFingerprint(SaveData data,AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,
         HeroSummary[] sold,PartnerRefundPlan plan,ulong price)=>Hash(JsonSerializer.SerializeToUtf8Bytes(new{
             Level=world.Profile.Baseline.Role.Level,Heroes=sold.Select(x=>x.ToByteArray()).ToArray(),
             Partners=sold.Select(x=>partners.States.Single(y=>y.HeroInstanceId==x.HeroInstanceId).ToByteArray()).ToArray(),
@@ -316,8 +334,8 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
         if(bytes.Length<=32||!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(data.TicketSigningKey,bytes.AsSpan(0,bytes.Length-32)),bytes.AsSpan(bytes.Length-32)))
             throw Reject(ResultCode.BadPayload,"Partner sale preview signature is invalid.");
         var preview=JsonSerializer.Deserialize<SalePreview>(bytes.AsSpan(0,bytes.Length-32))??throw new InvalidDataException("Authenticated sale preview is null.");
-        if(preview.Version!=RefundRuleVersion||preview.AccountId!=account.AccountId||preview.ExpiresAtMs<=clock.GetUtcNow().ToUnixTimeMilliseconds()||
-            !preview.HeroIds.SequenceEqual(request.TargetHeroInstanceIds)||preview.StateFingerprint!=SaleFingerprint(data,account,world,partners,sold,plan,price))
+        if(preview.Version is not(RefundRuleVersion or SalePreviewVersion)||preview.AccountId!=account.AccountId||preview.ExpiresAtMs<=clock.GetUtcNow().ToUnixTimeMilliseconds()||
+            !preview.HeroIds.SequenceEqual(request.TargetHeroInstanceIds)||preview.StateFingerprint!=SaleFingerprint(data,account,world,partners,sold,plan,price,preview.Version))
             throw Reject(ResultCode.RequestConflict,"Partner sale preview expired or selected instances, cultivation, placements, active investment claims or refund capacity changed; preview again.");
     }
     private sealed record SaleSelectors(ulong[]? hero_ids);
@@ -540,7 +558,7 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
                         response.Rewards[0].RewardType==52 && response.Rewards[0].DefinitionId==0 && response.Rewards[0].Quantity>0 &&
                         !response.Upgraded && response.PreviousLevel==0 && response.Level==0 && response.ExperienceGained==0 && !response.Milestone && !response.QualityUpgrade,
                     PartnerDevelopmentAction.FengshenUpgrade => target is not null && target.HeroInstanceId > 1 && audit.CreatedHeroIds.Length == 0 &&
-                        audit.ConsumedHeroIds.Length == 0 && response.ItemStacks.Count == 2 && response.ItemStacks.Any(item => item.ItemId == 40352) &&
+                        audit.ConsumedHeroIds.Length == 0 && response.ItemStacks.Count == 2 && response.ItemStacks.Any(item => item.ItemId == PartnerCatalog.FrozenFengshenV1ItemId) &&
                         response.PreviousLevel < 24 && response.Level == response.PreviousLevel + 1 && response.Level == target.AscensionLevel &&
                         response.Upgraded && response.ExperienceGained == 0 && response.Milestone == (response.Level % 4 == 0) &&
                         (!response.QualityUpgrade || response.Level == 12),

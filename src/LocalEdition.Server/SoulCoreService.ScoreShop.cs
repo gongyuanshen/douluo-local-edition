@@ -7,6 +7,54 @@ namespace LocalEdition.Server;
 
 public sealed partial class SoulCoreService
 {
+    // A frozen 201 includes the signed sources through its own edition, never later ones.
+    private static readonly SoulCoreShopPublicationSource?[] ShopPublications =
+    [
+        null,
+        new(TemporaryVipSupplyCatalog.Version, TemporaryVipSupplyCatalog.SourceSha256),
+        new(PermanentDressSupplyCatalog.Version, PermanentDressSupplyCatalog.SourceSha256),
+        new(TimedDressSupplyCatalog.Version, TimedDressSupplyCatalog.SourceSha256),
+        new(LuckyDrawSupplyCatalog.Version, LuckyDrawSupplyCatalog.SourceSha256),
+        new(FestivalSendSupplyCatalog.Version, FestivalSendSupplyCatalog.SourceSha256)
+    ];
+
+    private static int ResolveShopPublication(SoulCoreReceipt receipt)
+    {
+        if (receipt.ShopPublicationSource is null) return 0;
+        var edition = Array.IndexOf(ShopPublications, receipt.ShopPublicationSource);
+        if (receipt.Command == 201 && receipt.Kind == "ScoreRead" && edition > 0) return edition;
+        throw new InvalidDataException("SoulCore201 publication carries an unknown catalog source or provenance on a different command.");
+    }
+
+    internal static ShopRuntimeConfig[] FreezeShopPublications(ShopRuntimeConfig live, IReadOnlyDictionary<uint, NormalShopOffer> normalOffers)
+    {
+        // Original 201 predates explicit provenance for these exact base catalog sources.
+        var included = new HashSet<(string Version, string Sha256)>
+        {
+            (NormalShopCatalog.Version, NormalShopCatalog.ManifestSha256),
+            (EquipmentCatalog.LateVersion, EquipmentCatalog.LateManifestSha256),
+            (NormalShopCatalog.RedPartnerExchangeVersion, HorseShopCatalog.SourceSha256),
+            (SoulCoreCatalog.Version, SoulCoreCatalog.SourceSha256),
+            (ForbiddenShopCatalog.Version, ForbiddenCatalog.ManifestSha256),
+            (HorseShopCatalog.Version, HorseShopCatalog.SourceSha256),
+            (GodKingCatalog.Version, GodKingCatalog.ManifestSha256),
+            (PromotionShopCatalog.Version, PromotionShopCatalog.SourceSha256)
+        };
+        var editions = new ShopRuntimeConfig[ShopPublications.Length];
+        for (var index = 0; index < editions.Length; index++)
+        {
+            if (ShopPublications[index] is { } source) included.Add((source.Version, source.SourceSha256));
+            var tracked = live.Offers.Where(offer =>
+                offer.OfferId is 40002 or 40003 ||
+                normalOffers.TryGetValue(offer.OfferId, out var row) && included.Contains((row.RuleVersion, row.SourceSha256)));
+            var config = live.Clone();
+            config.Offers.Clear();
+            config.Offers.Add(tracked.Select(offer => offer.Clone()));
+            editions[index] = config;
+        }
+        return editions;
+    }
+
     internal PurchaseShopItemResponse PurchaseScore(ulong accountId,PurchaseShopItemRequest request,ShopService shop)
     {
         ValidateScoreRequest(request);var key=Key(accountId,68,request.OpId);var hash=HashRequest(request.ToByteArray(),null);
@@ -73,7 +121,8 @@ public sealed partial class SoulCoreService
             {
                 core.Sequence++;
                 Add(data, account, 201, ByteString.CopyFrom(Guid.NewGuid().ToByteArray()), "ScoreRead", [], null,
-                    previous.Core, previous.World, account.PartnerState!, response.ToByteArray(), previous.Draws, now);
+                    previous.Core, previous.World, account.PartnerState!,
+                    shop.ProjectFrozenCoreShop(account, world, ShopPublications.Length - 1).ToByteArray(), previous.Draws, now);
             }
             FormationReceiptPolicy.Validate(data);
             if (!changed) stamp = _store.ResolveUnchangedShopStamp(data, stamp);

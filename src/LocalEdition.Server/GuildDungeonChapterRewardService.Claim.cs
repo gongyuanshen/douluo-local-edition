@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Guild.V1;
+using DLHH.Protocol.Resource.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
 
@@ -30,9 +31,10 @@ public sealed partial class GuildDungeonChapterRewardService(LocalStore store,Ti
     public static bool Claimed(SaveData data,ulong id,uint chapter)=>data.GuildDungeonChapterRewards?.Claims.ContainsKey(ClaimKey(id,chapter))==true;
     private static IEnumerable<GuildDungeonChapterRewardReceipt> EarnedReceipts(SaveData data) =>
         data.Operations.Values.Where(IsReceipt).Select(row=>row.GuildDungeonChapterRewardReceipt!);
+    private static ulong Contribution(IEnumerable<ResourceRewardSummary> rows) =>
+        rows.Where(reward=>reward.RewardType==57).Aggregate(0UL,(income,reward)=>checked(income+reward.Quantity));
     private static ulong RewardContribution(GuildDungeonChapterRewardReceipt row) =>
-        GuildFeatureActionResponse.Parser.ParseFrom(row.Response).Grant.Rewards.Where(reward=>reward.RewardType==57)
-            .Aggregate(0UL,(income,reward)=>checked(income+reward.Quantity));
+        Contribution(GuildFeatureActionResponse.Parser.ParseFrom(row.Response).Grant.Rewards);
     public static ulong Earned(SaveData data,ulong id,GuildExpectation expected,string? day=null) =>
         EarnedReceipts(data).Where(row=>row.AccountId==id && row.Expected==expected &&
             (day is null || GuildDungeonService.Day(DateTimeOffset.FromUnixTimeMilliseconds(row.AtMs))==day))
@@ -83,9 +85,10 @@ public sealed partial class GuildDungeonChapterRewardService(LocalStore store,Ti
                 ValidateCommitted(data,key,old);
                 if(old.RequestSha256!=requestHash || old.GuildDungeonChapterRewardReceipt!.Expected!=expected)throw Reject(ResultCode.RequestConflict,"Chapter op_id has different exact parameters.");
                 var replay=GuildFeatureActionResponse.Parser.ParseFrom(old.Response);replay.Replayed=true;
-                replay.JsonPayload=Mutation(data,id,expected,true,old.GuildDungeonChapterRewardReceipt!.Chapter,replay.Grant.Rewards);
+                var guilds=new GuildService(store,clock,catalogRoot);
+                replay.JsonPayload=Mutation(data,guilds.EconomyFeatureView(data,id,expected,world),true,old.GuildDungeonChapterRewardReceipt!.Chapter,replay.Grant.Rewards);
                 rewards.Value.Reconcile(replay.Grant,world);
-                replay.Grant=GuildResearchPublication.Stamp(replay.Grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);return replay;
+                replay.Grant=GuildResearchPublication.Stamp(replay.Grant,guilds.Entry(data,id),id,world.Formation.Baseline.CombatPower);return replay;
             }
             var level=GuildService.EconomyLevel(data,expected.GuildId).Level;
             if(level<2)throw Reject((ResultCode)29,"Chapter reward requires actual guild level2.");
@@ -97,16 +100,30 @@ public sealed partial class GuildDungeonChapterRewardService(LocalStore store,Ti
             var grant=rewards.Value.Grant(account,world,now,rows);var sequence=state.NextSequence;
             state.Claims.Add(ClaimKey(id,request.TargetId),sequence);state.NextSequence=checked(sequence+1);state.ObservedAtMs=at;
             account.ObservedWorldInteractionAtMs=(ulong)at;account.World=world.ToByteArray();
-            // Entry aggregates chapter income from its receipt, so insert the complete source identity before publishing.
+            // The new grant belongs in this projection, but not in the operation ledger before the response exists.
+            var publication=new GuildService(store,new ClaimClock(now),catalogRoot);
+            var entry=publication.Entry(data,id);
+            var contribution=Contribution(grant.Rewards);
+            entry.Membership.TotalContribution=checked(entry.Membership.TotalContribution+contribution);
+            entry.Membership.DailyContribution=checked(entry.Membership.DailyContribution+contribution);
+            var view=publication.EconomyFeatureViewCore(data,id,expected,world,entry);
+            var response=GuildProtocol.Bind(new GuildFeatureActionResponse
+            {
+                Grant=GuildResearchPublication.Stamp(grant,entry,id,world.Formation.Baseline.CombatPower),
+                JsonPayload=Mutation(data,view,false,request.TargetId,rows)
+            },expected);
+            var bytes=response.ToByteArray();
             var receipt=new GuildDungeonChapterRewardReceipt(Version,GuildDungeonCatalog.SourceSha256,id,234,sequence,at,expected,
                 data.GuildEconomy!.NextSequence,data.GuildResearch!.NextSequence,data.GuildDungeon.NextSequence,world.Profile.Baseline.Role.Level,level,
-                request.TargetId,before,Hash(state),raw,[],input,FormationReceiptPolicy.Hash(account.World),FormationReceiptPolicy.Hash(account.PartnerState!),account.NextHeroInstanceId,account.NextEquipmentInstanceId);
-            var response=GuildProtocol.Bind(new GuildFeatureActionResponse { Grant=grant },expected);
-            var record=new OperationRecord { ReceiptFormat=Version,GuildDungeonChapterRewardReceipt=receipt with { Response=response.ToByteArray() },RequestSha256=requestHash,Response=[],CommittedAtMs=at };
+                request.TargetId,before,Hash(state),raw,bytes,input,FormationReceiptPolicy.Hash(account.World),FormationReceiptPolicy.Hash(account.PartnerState!),account.NextHeroInstanceId,account.NextEquipmentInstanceId);
+            var record=new OperationRecord { ReceiptFormat=Version,GuildDungeonChapterRewardReceipt=receipt,RequestSha256=requestHash,Response=bytes,CommittedAtMs=at };
             data.Operations.Add(key,record);
-            grant=GuildResearchPublication.Stamp(grant,new GuildService(store,clock,catalogRoot).Entry(data,id),id,world.Formation.Baseline.CombatPower);
-            response.Grant=grant;response.JsonPayload=Mutation(data,id,expected,false,request.TargetId,rows);var bytes=response.ToByteArray();record.Response=bytes;record.GuildDungeonChapterRewardReceipt=receipt with { Response=bytes };
             store.RegisterFinalReceipt(data,key,record);return response;
         });
+    }
+
+    private sealed class ClaimClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 }

@@ -11,10 +11,30 @@ public sealed partial class GuildBossService
     {
         var expected=GuildProtocol.Read(request);
         if(!request.Equals(GuildProtocol.Bind(new GuildBossStateRequest {EventId=request.EventId},expected)))throw Reject(DLHH.Protocol.Boot.V1.ResultCode.BadPayload,"Boss165 requires exact event and canonical captured membership.");
-        new GuildService(store,clock,catalogRoot).SettleNow();
-        var data=store.Read();var account=WorldService.RequireAccount(data,id);var now=clock.GetUtcNow();Gate(data,account,WorldService.ReadSavedWorld(account),expected,now.ToUnixTimeMilliseconds(),data.GuildBossRewards is not null);CurrentEvent(request.EventId,now);
-        if(new GuildBossRewardService(store,clock,catalogRoot).Observe()){data=store.Read();account=WorldService.RequireAccount(data,id);Gate(data,account,WorldService.ReadSavedWorld(account),expected,now.ToUnixTimeMilliseconds(),true);}
+        SaveData data;
+        DateTimeOffset now;
+        lock (store.SyncGate)
+        {
+            new GuildService(store,clock,catalogRoot).SettleNow();
+            data = store.Read();
+            now = clock.GetUtcNow();
+            Authorize(data, now);
+            CurrentEvent(request.EventId, now);
+            // The page must not return a snapshot captured before another request settled the same event.
+            if (new GuildBossRewardService(store,clock,catalogRoot).ObserveAt(now))
+            {
+                data = store.Read();
+                Authorize(data, now);
+            }
+        }
         return State(data,id,expected,now);
+
+        void Authorize(SaveData snapshot, DateTimeOffset observedAt)
+        {
+            var account = WorldService.RequireAccount(snapshot,id);
+            Gate(snapshot,account,WorldService.ReadSavedWorld(account),expected,observedAt.ToUnixTimeMilliseconds(),
+                snapshot.GuildBossRewards is not null);
+        }
     }
     private GuildBossState State(SaveData data,ulong id,GuildExpectation expected,DateTimeOffset now)=>Project(data,id,expected,now);
     public GuildBossState Project(SaveData data,ulong id,GuildExpectation expected,DateTimeOffset now,string? eventId=null,bool claimed=false)

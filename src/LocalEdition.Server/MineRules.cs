@@ -178,7 +178,7 @@ public sealed class MineRules(MineCatalog catalog)
     private static long Threshold(MineMeterKind kind) => kind is MineMeterKind.NormalDig or MineMeterKind.HighDig?5400000L:10800000L;
     private static int Rate(decimal reduction) => reduction==0m?3:4;
     private static void ValidatePolicy(int cap,decimal reduction) { if(cap<1 || reduction is not (0m or .25m))throw new ArgumentException("Mine policy requires a positive actual capacity and explicit supported reduction0 or0.25."); }
-    private static void ValidateMeter(MineMeterKind kind,MineMeterState state)
+    internal static void ValidateMeter(MineMeterKind kind,MineMeterState state)
     {
         ValidateKind(kind);
         if(state.Balance<0 || state.Work<0 || state.Work>=Threshold(kind) || state.SettledAtMs<0)throw new ArgumentException("Mine meter has invalid persisted balance/work/time.",nameof(state));

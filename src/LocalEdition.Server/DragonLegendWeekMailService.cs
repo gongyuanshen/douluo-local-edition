@@ -88,8 +88,7 @@ public sealed class DragonLegendWeekMailService(LocalStore store, TimeProvider c
     {
         if (data.DragonLegendWeekMail is not { } state) return false;
         var at = now.ToUnixTimeMilliseconds();
-        if (at < state.ObservedAtMs || at < data.DragonLegend!.ObservedAtMs)
-            throw new InvalidDataException("DragonLegend week mail clock moved behind a durable observation.");
+        DurableClockBehindException.ThrowIfBehind("DragonLegend week mail", at, Math.Max(state.ObservedAtMs, data.DragonLegend!.ObservedAtMs));
         return state.NextWeek < DragonLegendService.BusinessWeek(now);
     }
 

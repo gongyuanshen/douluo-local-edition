@@ -22,7 +22,9 @@ public sealed partial class DragonLegendService
     public const string PurchaseVersion = "DL-attempt-v1";
     private const string PurchaseContractSha256 = "1C5D7412C06103A8AE9135E9D48203AAF58B16D1159C6F8C9E83AC22B61F3589";
     private const uint DiamondsCurrency = 3;
-    private static readonly uint[] PurchasePrices = [100, 250, 400, 600, 700, 800, 900, 1000, 1000, 1200];
+    private const int HighPurchaseLimit = 10;
+    internal static IReadOnlyList<uint> PurchasePrices { get; } =
+        Array.AsReadOnly(new uint[HighPurchaseLimit] { 100, 250, 400, 600, 700, 800, 900, 1000, 1000, 1200 });
 
     internal static void ActivatePurchases(SaveData data, string beforeSaveSha256, long at)
     {
@@ -57,10 +59,11 @@ public sealed partial class DragonLegendService
 
     private static uint PurchaseLimit(uint vip) => vip switch
     {
-        <= 15 => 9,
-        <= 20 => 10,
+        <= 20 => PurchaseLimitForTier(vip),
         _ => throw new InvalidDataException("DragonLegend purchase source VIP must be in 0–20.")
     };
+
+    internal static uint PurchaseLimitForTier(uint vip) => vip <= 15 ? 9u : HighPurchaseLimit;
 
     private static uint Bought(DragonLegendPlayerRecord? player, DateOnly day) =>
         player?.Purchases is { } purchase && purchase.Day == day ? purchase.Count : 0;
@@ -69,10 +72,10 @@ public sealed partial class DragonLegendService
     private static bool PurchaseDay(string value) =>
         DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) && value == DayText(day);
 
-    private static uint PurchaseCost(uint bought, uint count)
+    internal static uint PurchaseCost(uint bought, uint count)
     {
         uint cost = 0;
-        for (var index = bought; index < bought + count; index++) cost = checked(cost + PurchasePrices[index]);
+        for (var index = bought; index < bought + count; index++) cost = checked(cost + PurchasePrices[checked((int)index)]);
         return cost;
     }
 

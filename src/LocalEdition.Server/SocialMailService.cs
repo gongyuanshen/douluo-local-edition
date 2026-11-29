@@ -58,7 +58,7 @@ public sealed class SocialMailService(LocalStore store, TimeProvider clock)
                     ?? throw new InvalidOperationException("The verified social-mail receipt index was not published for this store draft.");
             }
             var previous = sendTimes.GetValueOrDefault(sender);
-            if (at < previous || at <= 0) throw new InvalidDataException("Social-mail clock moved behind the last accepted send.");
+            DurableClockBehindException.ThrowIfBehind("Social mail", at, Math.Max(1, previous));
             if (previous != 0 && at - previous < IntervalMs) throw Reject(ResultCode.ChatRateLimited, "每 5 秒只能发一封邮件。");
 
             var world = WorldService.ReadSavedWorld(recipient);

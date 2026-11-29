@@ -56,7 +56,23 @@ public sealed class DragonTreasureCatalog
     public const uint DiamondRewardType = 95;
     public const uint DiamondWalletId = 3;
 
-    public static DragonTreasureCatalog Shared { get; } = Load();
+    private static readonly DragonTreasureCatalog PersonalV1 = Load();
+    public static DragonTreasureCatalog Shared => PersonalV1;
+
+    internal static DragonTreasureCatalog ForFrozenReceipt(string version, string sourceSha256) =>
+        (version, sourceSha256) switch
+        {
+            (Version, SourceSha256) => PersonalV1,
+            _ => throw new InvalidDataException("Dragon-treasure receipt source, version, or structural fields are invalid.")
+        };
+
+    internal ulong? ActionDiamondCost(DragonTreasureAction action) => action switch
+    {
+        DragonTreasureAction.View or DragonTreasureAction.ClaimChest => 0UL,
+        DragonTreasureAction.DrawOne => Draws[0].DiamondCost,
+        DragonTreasureAction.DrawTen => Draws[1].DiamondCost,
+        _ => null
+    };
 
     public uint MinimumPlayerLevel { get; }
     public uint MinimumVipLevel { get; }
@@ -95,7 +111,7 @@ public sealed class DragonTreasureCatalog
         DrawDurationMs = drawDurationMs;
         SettlementDurationMs = settlementDurationMs;
         CycleDurationMs = cycleDurationMs;
-        Draws = draws;
+        Draws = Array.AsReadOnly(draws);
         InitialSlots = initialSlots;
         ReplacementPool = replacementPool;
         ChestPool = chestPool;
@@ -162,8 +178,8 @@ public sealed class DragonTreasureCatalog
                 targetCost.GetProperty("quantity").GetUInt64());
         }).ToArray();
         if (draws.Length != 2 ||
-            draws[0] != new DragonTreasureDrawConfig(1, 1, 100, false, 100) ||
-            draws[1] != new DragonTreasureDrawConfig(2, 10, 1000, true, 1000))
+            draws[0] is not { DefinitionId: 1, Quantity: 1, Points: 100, ActivatesChest: false, DiamondCost: > 0 } ||
+            draws[1] is not { DefinitionId: 2, Quantity: 10, Points: 1000, ActivatesChest: true, DiamondCost: > 0 })
             throw new InvalidDataException("Dragon-treasure draw configurations do not match pinned 1/10 rules.");
 
         static DragonTreasureWeightedEntry[] ParsePool(JsonElement array, int expectedCount, int expectedTotal)
@@ -206,15 +222,26 @@ public sealed class DragonTreasureCatalog
             row.GetProperty("maximumRank").GetUInt32(),
             ParseRewardArray(row.GetProperty("normalRewards")),
             ParseRewardArray(row.GetProperty("highRewards")))).ToArray();
-        if (rankRewards.Length != RankTierCount ||
-            rankRewards.Where((r, i) => r.DefinitionId != i + 1 || r.MinimumRank == 0 || r.MaximumRank < r.MinimumRank).Any() ||
-            rankRewards[0].MinimumRank != 1 || rankRewards[^1].MaximumRank != 100)
-            throw new InvalidDataException("Dragon-treasure 14-tier static rank reward preview catalog is invalid.");
+        ValidateRankRewardRanges(rankRewards);
 
         return new DragonTreasureCatalog(
             minLevel, minVip, helpTitle, helpDesc,
             anchorStartsAtMs, drawDurationMs, settlementDurationMs, cycleDurationMs,
             draws, initialSlots, replacementPool, chestPool, rankRewards);
+    }
+
+    internal static void ValidateRankRewardRanges(DragonTreasureRankTierConfig[] rankRewards)
+    {
+        if (rankRewards.Length != RankTierCount || rankRewards[^1].MaximumRank != 100)
+            throw new InvalidDataException("Dragon-treasure 14-tier rank reward catalog must end at rank 100.");
+        ulong nextRank = 1;
+        for (var i = 0; i < rankRewards.Length; i++)
+        {
+            var tier = rankRewards[i];
+            if (tier.DefinitionId != i + 1 || tier.MinimumRank != nextRank || tier.MaximumRank < tier.MinimumRank)
+                throw new InvalidDataException($"Dragon-treasure rank reward tier {i + 1} must start at rank {nextRank} without a gap or overlap.");
+            nextRank = (ulong)tier.MaximumRank + 1;
+        }
     }
 
     public static bool IsSupportedPoolReward(uint rewardType, uint definitionId) =>

@@ -95,8 +95,10 @@ public sealed partial class FunAnswerService
 
     private static void RequireClock(FunAnswerState state, AnswerSource[] answers, long at)
     {
-        if (at < state.ActivatedAtMs || state.Settlements.LastOrDefault()?.CommittedAtMs > at || answers.LastOrDefault()?.Fact.AtMs > at)
-            throw new InvalidDataException("Quiz clock moved behind its signed activity history.");
+        var latestSettlement = state.Settlements.LastOrDefault()?.CommittedAtMs ?? state.ActivatedAtMs;
+        var latestAnswer = answers.LastOrDefault()?.Fact.AtMs ?? state.ActivatedAtMs;
+        DurableClockBehindException.ThrowIfBehind("Quiz signed activity", at,
+            Math.Max(state.ActivatedAtMs, Math.Max(latestSettlement, latestAnswer)));
     }
 
     internal static bool IsReceipt(OperationRecord operation) =>

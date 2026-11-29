@@ -58,7 +58,7 @@ public sealed class OpeningFundService(LocalStore store, TimeProvider clock, str
             var activation = Require(data, now);
             var account = WorldService.RequireAccount(data, owner);
             var world = WorldService.ReadSavedWorld(account);
-            ResourceRecovery.Settle(world, now);
+            ResourceRecovery.SettleCurrent(world, now);
             var prior = ResponseParts(command, saved.Response);
             rewards.Value.Reconcile(prior.Grant, world);
             return Response(command, opId, id, Project(account, world, activation.AtMs, BuyerCount(data)), prior.Grant, true);
@@ -68,7 +68,7 @@ public sealed class OpeningFundService(LocalStore store, TimeProvider clock, str
             var activation = Require(data, now);
             var account = WorldService.RequireAccount(data, owner);
             var world = WorldService.ReadSavedWorld(account);
-            ResourceRecovery.Settle(world, now);
+            ResourceRecovery.SettleCurrent(world, now);
             var before = JsonSerializer.Deserialize<AccountRecord>(JsonSerializer.SerializeToUtf8Bytes(account))!;
             before.World = world.ToByteArray();
             var audit = data.FormationReceiptAudit!;
@@ -368,13 +368,13 @@ public sealed class OpeningFundService(LocalStore store, TimeProvider clock, str
         var at = now.ToUnixTimeMilliseconds();
         if (ActivityReceiptReadIndex.OpeningFund(data) is { } index && data.FormationReceiptAudit?.OpeningFund is { } verified)
         {
-            if (at < verified.AtMs || at < index.LastAt)
-                throw new InvalidDataException("Opening-fund clock predates explicit activation or protected history.");
+            DurableClockBehindException.ThrowIfBehind("Opening fund", at, Math.Max(verified.AtMs, index.LastAt));
             return verified;
         }
         var activation = OpeningFundMigration.RequireCurrent(data);
-        if (at < activation.AtMs || data.Operations.Values.Any(row => IsReceipt(row) && row.CommittedAtMs > at))
-            throw new InvalidDataException("Opening-fund clock predates explicit activation or protected history.");
+        DurableClockBehindException.ThrowIfBehind("Opening fund activation", at, activation.AtMs);
+        if (data.Operations.Values.FirstOrDefault(row => IsReceipt(row) && row.CommittedAtMs > at) is { } ahead)
+            throw new DurableClockBehindException("Opening fund history", at, ahead.CommittedAtMs);
         return activation;
     }
     private static CommandRejectedException Reject(ResultCode code, string text) => new(code, text);

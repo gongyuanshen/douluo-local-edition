@@ -52,6 +52,7 @@ public sealed partial class SoulBoneRobService
             var festivalWindowId = FestivalActivityService.ActiveWindowForBattle(data, commitMs, out var festivalTable, 2003u);
             var festivalDrops = new List<NormalDropReward>();
             var titleBefore=TitleEffects.Capture(account,world,now);
+            var committedEquipment = equipmentKeys(accountId);
             var energy = world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 8);
             var dayEnsured = false;
             for (uint sequence = 1; sequence <= maximum; sequence++)
@@ -74,7 +75,7 @@ public sealed partial class SoulBoneRobService
                     ? checked((uint)Draw(random, sequence, "opponent", 10) + 1) : request.OpponentDefinitionId;
                 var npc = _catalog.Npcs[opponentId];
                 var playerLevel = world.Profile.Baseline.Role.Level;
-                var players = _dungeon.PrepareBattlePlayers(account, world,titleBefore,now);
+                var players = _dungeon.PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world, now, committedEquipment, frozenTitle:titleBefore);
                 var enemies = _catalog.CreateNpcEnemies(_dungeonCatalog.Enemies, npc.Level);
                 var battle = DungeonBattleSimulation.Simulate(BattleId(request.ActionId, sequence),
                     new BattleScenario(101, SoulBoneRobCatalog.Version) { BattleType = 6 }, players.Concat(enemies).ToArray(), _battleDraw);

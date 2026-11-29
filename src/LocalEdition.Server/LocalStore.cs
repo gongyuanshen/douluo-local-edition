@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Globalization;
+using DLHH.Protocol.Dress.V1;
 using DLHH.Protocol.PartnerDevelopment.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
@@ -654,7 +655,6 @@ public sealed partial class LocalStore
     private DateTimeOffset? _timedDressPreparedAt;
     private DateTimeOffset? _timedDressCaptureAt;
     private (object? Version, long? AtSeconds) _timedDressExpiryBoundary;
-    internal DateTimeOffset TimedDressPublicationTime() => _mutationOrCaptureActive && _timedDressCaptureAt is { } at ? at : throw new InvalidOperationException("Timed dress capture time requires its active publication.");
     private DateTimeOffset? _lastTimedDressBusinessAt;
     internal DateTimeOffset TimedDressMutationTime() => _mutationOrCaptureActive && _timedDressAcceptedAt is { } at ? at : throw new InvalidOperationException("Timed dress accepted time requires its active store transaction.");
     private DateTimeOffset TimedDressBusinessTime()
@@ -662,7 +662,9 @@ public sealed partial class LocalStore
         var at = (_timedDressClock ?? throw new InvalidOperationException("Timed dress business requires explicitly bound clock.")).GetUtcNow();
         if (_data.Accounts.Any(x => x.DressState?.Timed is not null))
         {
-            if (_lastTimedDressBusinessAt is { } previous && at < previous) throw new InvalidDataException("Timed dress business observation clock moved backwards.");
+            if (_lastTimedDressBusinessAt is { } previous && at < previous)
+                throw new DurableClockBehindException("Timed dress observed clock", at.ToUnixTimeMilliseconds(),
+                    previous.ToUnixTimeMilliseconds());
             _lastTimedDressBusinessAt = at;
         }
         return at;
@@ -780,6 +782,10 @@ public sealed partial class LocalStore
     {
         var fullPath = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        if (File.Exists(fullPath)) throw new IOException("The save already exists; initialization cannot replace it.");
+        var authorityPath = fullPath + FormationReceiptPolicy.AuthoritySuffix;
+        if (File.Exists(authorityPath))
+            throw new IOException($"A save authority file exists without its save: {authorityPath}. Restore the matching save before opening it; initialization did not modify either file.");
         var data = new SaveData
         {
             SchemaVersion = LegacySchemaVersion,
@@ -797,7 +803,6 @@ public sealed partial class LocalStore
             Accounts = [],
             Operations = []
         };
-        if(File.Exists(fullPath))throw new IOException("The save already exists; initialization cannot replace it.");
         var authority=FormationReceiptPolicy.NewAuthority(data,[]);
         data.FormationReceiptRulesVersion=FormationReceiptPolicy.Version;
         data.FormationReceiptAudit=FormationReceiptPolicy.Audit(data,authority,null,0,[],null);
@@ -808,7 +813,7 @@ public sealed partial class LocalStore
         try { WriteSnapshot(fullPath, data, create: true); }
         catch (Exception error)
         {
-            StoreSnapshotWrite.DeleteAfterFailure(fullPath + FormationReceiptPolicy.AuthoritySuffix, error);
+            StoreSnapshotWrite.DeleteAfterFailure(authorityPath, error);
             throw;
         }
         return new LocalStore(fullPath, data);
@@ -883,6 +888,7 @@ public sealed partial class LocalStore
         data.FormationReceiptAuthority=authority;
         var ids = new HashSet<ulong>();
         var usernames = new HashSet<string>(StringComparer.Ordinal);
+        var secondaryZone = data.FormationReceiptAudit?.CrossHomeZone;
         foreach (var account in data.Accounts)
         {
             account.FoeInvasions?.Validate();
@@ -892,11 +898,18 @@ public sealed partial class LocalStore
                 (account.World is null || observed == 0 || observed > long.MaxValue))
                 throw new InvalidDataException("Observed authenticated world interaction requires an actual role and a positive timestamp; unknown history must remain absent.");
             if (account.AccountId == 0 || account.AccountId >= data.NextAccountId ||
-                !ids.Add(account.AccountId) || string.IsNullOrWhiteSpace(account.Username) || !usernames.Add(account.Username) ||
-                account.PasswordSalt is not { Length: 16 } || account.PasswordHash is not { Length: 32 } ||
-                account.ResumeCredential is not { Length: 32 } || account.RegistrationId is not { Length: 16 } ||
-                !IsHex(account.RegistrationRequestHash, 64))
-                throw new InvalidDataException($"Saved account {account.AccountId} has invalid identity or credential data.");
+                !ids.Add(account.AccountId) || string.IsNullOrWhiteSpace(account.Username) || !usernames.Add(account.Username))
+                throw new InvalidDataException($"Saved account {account.AccountId} has invalid identity data.");
+            bool hasCredentials = account.PasswordSalt is { Length: 16 } && account.PasswordHash is { Length: 32 } &&
+                account.ResumeCredential is { Length: 32 } && account.RegistrationId is { Length: 16 } &&
+                IsHex(account.RegistrationRequestHash, 64);
+            bool isRoleOnly = secondaryZone is { ZoneId: > 1 } &&
+                CrossRoleKey.TryDecode(account.AccountId, out var roleZone, out _, out _) && roleZone == secondaryZone.ZoneId &&
+                account.PasswordSalt is { Length: 0 } && account.PasswordHash is { Length: 0 } &&
+                account.ResumeCredential is { Length: 0 } && account.RegistrationId is { Length: 0 } &&
+                account.RegistrationRequestHash == string.Empty;
+            if (!hasCredentials && !isRoleOnly)
+                throw new InvalidDataException($"Saved account {account.AccountId} has invalid credential data.");
             if ((account.World is null) != (account.PartnerState is null) ||
                 (account.World is null) != (account.CreationId is null) ||
                 (account.World is null) != (account.CreationRequestHash is null))
@@ -1466,6 +1479,7 @@ public sealed partial class LocalStore
     {
         var fullPath = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        SaveWriterPath.RequireNamedFile(fullPath);
         // The stable adjacent file protects ownership across atomic save replacement.
         return new FileStream(fullPath + ".writer-lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
@@ -1473,21 +1487,31 @@ public sealed partial class LocalStore
     public WorldPublicationCapture ReadPublished(ulong accountId, Func<SaveData, WorldPublicationStamp, byte[]> serialize) =>
         ReadPublishedCore(accountId, (data, stamp, _) => new WorldPublicationCapture(stamp, serialize(data, stamp).ToArray()), detachRoot: true);
 
-    // The publisher returns detached data; the version is an opaque token for the exact committed root.
-    internal T ReadPublishedAccount<T>(ulong accountId, Func<AccountRecord, WorldPublicationStamp, object, T> project) =>
-        ReadPublishedCore(accountId, (data, stamp, version) => project(WorldService.RequireAccount(data, accountId), stamp, version), detachRoot: false);
+    // The fixed projector sees the live role under the gate; callers receive only detached wire and an opaque version.
+    internal (object Version, OperateDressResponse? Response) ReadPublishedTimedDress(ulong accountId,
+        OperateDressResponse? response = null, uint target = 0, object? checkedVersion = null) =>
+        ReadPublishedCore<(object, OperateDressResponse?)>(accountId, (data, stamp, version) =>
+        {
+            var account = WorldService.RequireAccount(data, accountId);
+            var at = _timedDressCaptureAt ?? throw new InvalidOperationException("Timed dress capture time requires its active publication.");
+            var captureMs = checked((ulong)at.ToUnixTimeMilliseconds());
+            if (captureMs == 0) throw new InvalidDataException("Dress publication requires a positive capture time.");
+            // Preparation runs before the comparison, so an expiry publishes a new version.
+            return (version, ReferenceEquals(version, checkedVersion) ? null : DressService.ProjectTimed(account, stamp, captureMs,
+                response ?? new OperateDressResponse { Mutation = new() }, target));
+        }, detachRoot: false);
 
     private T ReadPublishedCore<T>(ulong accountId, Func<SaveData, WorldPublicationStamp, object, T> project, bool detachRoot)
     {
         lock (_gate)
         {
             if (_mutationOrCaptureActive) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
+            ValidateAuthorityOnDisk();
             SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness();
             _timedDressCaptureAt = _timedDressPreparedAt;
             _mutationOrCaptureActive = true;
             try
             {
-                ValidateAuthorityOnDisk();
                 var frozen = detachRoot ? Clone(_data) : _data;
                 var stamp = WorldPublicationPolicy.ForAccount(frozen, accountId);
                 return project(frozen, stamp, _snapshotVersion);
@@ -1922,12 +1946,13 @@ public sealed partial class LocalStore
             if (File.Exists(CrossBatchJournal.IntentPath(CrossWorldStore.DefaultPathForPrimary(path))))
                 throw new InvalidDataException("Recover the pending cross-save batch before changing a primary home.");
         }
-        else if (data.FormationReceiptAudit?.CrossHomeZone is not null)
+        else if (data.FormationReceiptAudit?.CrossHomeZone is { } binding)
         {
-            for (var dir = Directory.GetParent(Path.GetFullPath(path)); dir is not null; dir = dir.Parent)
+            var homePath = Path.GetFullPath(path);
+            for (var dir = Directory.GetParent(homePath); dir is not null; dir = dir.Parent)
             {
                 var shared = Path.Combine(dir.FullName, CrossWorldStore.FileName);
-                if (File.Exists(CrossBatchJournal.IntentPath(shared)))
+                if (File.Exists(CrossBatchJournal.IntentPath(shared)) && CrossWorldStore.PendingBatchCanAffectHome(shared, homePath, binding))
                     throw new InvalidDataException("Recover the pending cross-save batch before changing a secondary home.");
             }
         }

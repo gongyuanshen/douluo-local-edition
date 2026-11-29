@@ -99,13 +99,31 @@ public sealed class CrossWorldStore
             throw new InvalidDataException($"Cross-server save file is missing: {fullPath}");
         var authority = LoadAuthority(fullPath);
         var bytes = File.ReadAllBytes(fullPath);
-        var data = JsonSerializer.Deserialize<CrossSaveData>(bytes, Json)
-            ?? throw new InvalidDataException("Cross-server save file deserialized to null.");
-        ValidateSnapshot(data, authority);
+        var data = DecodeVerifiedRoot(bytes, authority);
         if (expectedPrimaryStoreIdentity is not null && data.PrimaryStoreIdentity != expectedPrimaryStoreIdentity)
             throw new InvalidDataException("Cross-server save PrimaryStoreIdentity disagrees with Zone 1 store identity.");
         var archive = CrossGroupDupArchiveStorage.Read(fullPath, data);
         return new CrossWorldStore(fullPath, bytes, data, authority) { _archive = archive };
+    }
+
+    internal static bool PendingBatchCanAffectHome(string sharedPath, string homePath, CrossHomeZoneBinding binding)
+    {
+        var authority = LoadAuthority(sharedPath);
+        if (authority.CrossStoreIdentity == binding.CrossStoreIdentity) return true;
+
+        // Only an authenticated, different save set with no matching target may be ignored.
+        var shared = DecodeVerifiedRoot(File.ReadAllBytes(sharedPath), authority);
+        CrossBatchJournal.RequireAuthenticatedIntent(sharedPath, authority);
+        return shared.Zones.Any(zone => string.Equals(CrossBatchJournal.Target(sharedPath, shared.Zones, zone.ZoneId),
+            homePath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+    }
+
+    private static CrossSaveData DecodeVerifiedRoot(byte[] bytes, CrossReceiptAuthority authority)
+    {
+        var data = JsonSerializer.Deserialize<CrossSaveData>(bytes, Json)
+            ?? throw new InvalidDataException("Cross-server save file deserialized to null.");
+        ValidateSnapshot(data, authority);
+        return data;
     }
 
     // Called under the primary, cross-store, and all secondary file leases,

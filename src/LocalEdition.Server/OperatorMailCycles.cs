@@ -164,9 +164,22 @@ public sealed class OperatorMailCycleWorker(OperatorMailService[] zones, TimePro
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30), clock);
+        TickCycles();
+        await Task.Yield();
         do
         {
+            foreach (var zone in zones)
+            {
+                stoppingToken.ThrowIfCancellationRequested();
+                zone.ResumeConfirmed(logger);
+            }
+            if (!await timer.WaitForNextTickAsync(stoppingToken)) break;
+            TickCycles();
+        } while (true);
+
+        void TickCycles()
+        {
             foreach (var zone in zones) StoreWriteRetry.Tick(logger, nameof(OperatorMailCycleWorker), () => zone.ProcessCycles());
-        } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
     }
 }

@@ -26,6 +26,7 @@ public sealed partial class DungeonService
         return _store.Commit(data =>
         {
             var (account, world) = ReadRole(data, accountId);
+            var acceptedAt = DateTimeOffset.FromUnixTimeMilliseconds(checked((long)world.Ready.ServerTimeMs));
             if (data.Operations.TryGetValue(key, out var committed))
             {
                 var replay = ReadTransaction(committed, hash, bytes, CommandId.ClaimDungeonBox, ClaimDungeonBoxResponse.Parser);
@@ -34,7 +35,7 @@ public sealed partial class DungeonService
                 if (!replay.OpId.Equals(request.OpId) || replay.Kind != request.Kind || replay.ChapterId != request.ChapterId ||
                     replay.StageId != request.StageId || replay.Tier != request.Tier || replay.Grant is null)
                     throw new InvalidDataException("Committed dungeon box identity or grant is inconsistent with its request.");
-                ReconcileBoxes(replay, world);
+                ReconcileBoxes(replay, world, acceptedAt);
                 replay.Replayed = true;
                 account.World = world.ToByteArray();
                 return replay;
@@ -51,7 +52,7 @@ public sealed partial class DungeonService
                 RequireChapter(request.ChapterId);
                 var box = _catalog.MapBoxesForChapter(request.ChapterId).SingleOrDefault(row => row.StageId == request.StageId)
                     ?? throw new CommandRejectedException(ResultCode.DungeonBoxInvalid, "This chapter and checkpoint have no configured map box.");
-                var chapter = CurrentChapter(world, request.ChapterId);
+                var chapter = CurrentChapter(world, request.ChapterId, acceptedAt);
                 var progress = chapter.Checkpoints.SingleOrDefault(row => row.StageId == request.StageId);
                 if (progress is null || progress.PassedStarMask == 0)
                     throw new CommandRejectedException(ResultCode.DungeonBoxNotReady, "The map box requires a cleared checkpoint with at least one historical star.");
@@ -62,7 +63,7 @@ public sealed partial class DungeonService
             else if (request.Kind == DungeonBoxKind.ChapterStar)
             {
                 RequireChapter(request.ChapterId);
-                var chapter = CurrentChapter(world, request.ChapterId);
+                var chapter = CurrentChapter(world, request.ChapterId, acceptedAt);
                 var box = _catalog.StarBoxesForChapter(request.ChapterId).SingleOrDefault(row => row.Tier == request.Tier)
                     ?? throw new CommandRejectedException(ResultCode.DungeonBoxInvalid,"This chapter has no source star-box reward for that tier.");
                 if (chapter.ClaimedStarThresholds.Contains(box.RequiredStars))
@@ -76,7 +77,7 @@ public sealed partial class DungeonService
                 var existing = world.StageProgress.SelectMany(block => block.BaselineChunk.Chapters).Select(row => row.ChapterId).ToHashSet();
                 foreach (var chapterDefinition in _catalog.PlayableChapters.Where(row => existing.Contains(row.ChapterId)))
                 {
-                    var chapter = CurrentChapter(world, chapterDefinition.ChapterId);
+                    var chapter = CurrentChapter(world, chapterDefinition.ChapterId, acceptedAt);
                     var stars = ChapterStars(chapter);
                     chosen.AddRange(_catalog.StarBoxesForChapter(chapter.ChapterId).OrderBy(row => row.Tier)
                         .Where(box => stars >= box.RequiredStars && !chapter.ClaimedStarThresholds.Contains(box.RequiredStars))
@@ -111,14 +112,15 @@ public sealed partial class DungeonService
             };
             var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState);
             ApplyBoxRewards(account, world, partners, response.Grant, rewards);
-            if (response.Grant.HeroUpserts.Count != 0) _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, _clock.GetUtcNow()));
-            ReconcileBoxes(response, world);
+            if (response.Grant.HeroUpserts.Count != 0) _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, acceptedAt));
+            ReconcileBoxes(response, world, acceptedAt);
             account.World = world.ToByteArray();
             account.PartnerState = partners.ToByteArray();
             SaveTransaction(data, key, hash, bytes, response, CommandId.ClaimDungeonBox, chosen[0].Chapter.AttemptBusinessDay,
                 chosen.Any(row => row.Box.Kind == DungeonBoxKind.Checkpoint && _catalog.GetChapter(row.Chapter.ChapterId).ChapterType == 1),
                 eliteSource: chosen.Any(row => _catalog.GetChapter(row.Chapter.ChapterId).ChapterType == 2),
-                memorySource: chosen.Any(row => _catalog.GetChapter(row.Chapter.ChapterId).ChapterType == 4));
+                memorySource: chosen.Any(row => _catalog.GetChapter(row.Chapter.ChapterId).ChapterType == 4),
+                committedAtMs: acceptedAt.ToUnixTimeMilliseconds());
             return response;
         });
     }
@@ -326,7 +328,7 @@ public sealed partial class DungeonService
         commit.EquipmentUpserts.Add(grant.EquipmentUpserts);
     }
 
-    private void ReconcileBoxes(ClaimDungeonBoxResponse response, EnterWorldResponse world)
+    private void ReconcileBoxes(ClaimDungeonBoxResponse response, EnterWorldResponse world, DateTimeOffset acceptedAt)
     {
         var heroes = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).ToDictionary(row => row.HeroInstanceId);
         for (var index = 0; index < response.Grant.HeroUpserts.Count; index++)
@@ -346,11 +348,11 @@ public sealed partial class DungeonService
         }
         foreach (var id in world.StageProgress.SelectMany(block => block.BaselineChunk.Chapters)
                      .Where(row => _catalog.ContainsChapter(row.ChapterId)).Select(row => row.ChapterId).ToArray())
-            _ = CurrentChapter(world, id);
+            _ = CurrentChapter(world, id, acceptedAt);
         response.ChapterProgresses.Clear();
         response.ChapterProgresses.Add(world.StageProgress.SelectMany(block => block.BaselineChunk.Chapters)
             .Where(row => _catalog.ContainsChapter(row.ChapterId)).OrderBy(row => _catalog.GetChapter(row.ChapterId).DisplayOrder).Select(row => row.Clone()));
-        if (response.Kind != DungeonBoxKind.AllChapters) response.ChapterProgress = CurrentChapter(world, response.ChapterId).Clone();
+        if (response.Kind != DungeonBoxKind.AllChapters) response.ChapterProgress = CurrentChapter(world, response.ChapterId, acceptedAt).Clone();
         var items = world.Inventory.Baseline.Items.ToDictionary(row => row.ItemId, row => row.Quantity);
         response.Grant.ItemStacks.Clear();
         response.Grant.ItemStacks.Add(_itemIds.Select(id => new ItemStack { ItemId = id, Quantity = items.GetValueOrDefault(id) }));

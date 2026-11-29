@@ -45,12 +45,21 @@ public static class ResourceRecovery
             throw new InvalidDataException($"Resource {currencyId} balance/anchor is invalid for {Version}; explicit recovery activation or source repair is required.");
     }
 
-    public static bool Settle(EnterWorldResponse world, DateTimeOffset now)
+    public static bool Settle(EnterWorldResponse world, DateTimeOffset now) => Settle(world, now, currentClock: false);
+
+    // Only real requests use the retryable error. A backdated receipt remains invalid data.
+    internal static bool SettleCurrent(EnterWorldResponse world, DateTimeOffset now) => Settle(world, now, currentClock: true);
+
+    private static bool Settle(EnterWorldResponse world, DateTimeOffset now, bool currentClock)
     {
         Validate(world);
         var timestamp = checked((ulong)now.ToUnixTimeMilliseconds());
         if (timestamp < world.Ready.ServerTimeMs)
+        {
+            if (currentClock)
+                throw new DurableClockBehindException("World resource recovery", checked((long)timestamp), checked((long)world.Ready.ServerTimeMs));
             throw new InvalidDataException($"Server time moved backwards from {world.Ready.ServerTimeMs} to {timestamp}; recovery state was not changed.");
+        }
         var changed = false;
         foreach (var rule in ActiveRules(world))
         {

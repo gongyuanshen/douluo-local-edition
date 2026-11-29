@@ -7,6 +7,31 @@ namespace LocalEdition.Server;
 
 public sealed partial class ArenaService
 {
+    internal static IEnumerable<(AccountRecord Account, uint Rank)> HegemonyInvitationsAt(SaveData data, long cutoffMs)
+    {
+        if (data.Arena is not { } arena) yield break;
+        var ranks = arena.Ranks;
+        if (arena.ObservedAtMs >= cutoffMs)
+        {
+            ranks = new(ranks);
+            foreach (var battle in data.Operations.Values.Select(row => row.ArenaReceipt)
+                         .Where(receipt => receipt is not null && receipt.AtMs >= cutoffMs)
+                         .SelectMany(receipt => receipt!.Battles).OrderByDescending(battle => battle.Sequence))
+            {
+                var change = battle.Rank;
+                if (change.Before != change.After)
+                    (ranks[change.Before], ranks[change.After]) = (ranks[change.After], ranks[change.Before]);
+            }
+        }
+        for (uint rank = 1; rank <= 50; rank++)
+        {
+            var seat = ranks[rank];
+            if (seat.Robot) continue;
+            var account = WorldService.RequireAccount(data, seat.Identity);
+            if (account.Arena!.EnrolledAtMs < cutoffMs) yield return (account, rank);
+        }
+    }
+
     internal ArenaPlayer CaptureCrossPlayerDisplay(SaveData data, AccountRecord account, EnterWorldResponse world, DateTimeOffset now) =>
         PlayerForWorld(data, account, world, 0u, false, now);
 

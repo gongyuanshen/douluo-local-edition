@@ -6,7 +6,20 @@ using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
-public sealed record InventoryBoxRule(uint ItemId, ItemUseMode Mode, IReadOnlyList<ItemReward> Rewards);
+public sealed record InventoryBoxRule(uint ItemId, ItemUseMode Mode, IReadOnlyList<ItemReward> Rewards)
+{
+    private readonly IReadOnlyList<ItemReward> _rewards = RequireValidRewards(ItemId, Rewards);
+    public IReadOnlyList<ItemReward> Rewards
+    {
+        get => _rewards;
+        init => _rewards = RequireValidRewards(ItemId, value);
+    }
+
+    private static IReadOnlyList<ItemReward> RequireValidRewards(uint itemId, IReadOnlyList<ItemReward> rewards) =>
+        rewards.Any(reward => (reward.RewardType is 5 or 8) && reward.Quantity == 0)
+            ? throw new InvalidDataException($"Inventory box {itemId} must grant a positive quantity for each recovery reward.")
+            : rewards;
+}
 
 public sealed class InventoryCatalog
 {

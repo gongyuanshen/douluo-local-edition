@@ -403,8 +403,11 @@ public static class SevenDayRebateSpending
             throw Missing("68 frozen offer " + row.After.OfferId);
         }
         if (cost.Prices.Length == 0) return checked(cost.DiamondCost * quantity);
-        var first = checked(row.After.Purchased - quantity);
-        return CheckedSum(Enumerable.Range(checked((int)first), checked((int)quantity)).Select(i => cost.Prices[i]));
+        var first = before.Shop.Baseline.BusinessDay == response.Mutation.Shop.Baseline.BusinessDay
+            ? row.Before?.Purchased ?? 0 : 0u;
+        if (row.After.Purchased < first || row.After.Purchased - first != quantity)
+            throw Missing($"68 offer {row.After.OfferId} frozen quote predecessor");
+        return CheckedSum(QuoteIndices(first, quantity, cost.Prices.Length, $"68 offer {row.After.OfferId}").Select(i => cost.Prices[i]));
     }
 
     private static ulong Recruit(OperationRecord record, EnterWorldResponse before, SevenDayRebateSpendingRules rules)
@@ -449,7 +452,9 @@ public static class SevenDayRebateSpending
         var request = InlayDivineWingGemRequest.Parser.ParseFrom(fact.Request);
         var before = EnterWorldResponse.Parser.ParseFrom(fact.WorldBefore);
         var item = before.DivineWings.Single().BaselineChunk.DivineWings.Single(x => x.DivineWingInstanceId == request.DivineWingInstanceId);
-        var old = item.GemDefinitionIds[checked((int)request.Slot - 1)];
+        if (request.Slot == 0 || request.Slot > item.GemDefinitionIds.Count)
+            throw Missing($"92 divine-wing gem slot {request.Slot}");
+        var old = item.GemDefinitionIds[(int)request.Slot - 1];
         if (old == 0) return 0;
         var gem = DivineWingSourceCatalog.Shared.Gem(old);
         return Sum(DivineWingSourceCatalog.Shared.RemoveCost(gem.Level).Costs.Select(x => (x.RewardType, x.Quantity)));
@@ -491,14 +496,39 @@ public static class SevenDayRebateSpending
     {
         if (record.MineReceipt is not { } fact || record.ReceiptFormat != MineService.ReceiptFormat) throw Missing("142 receipt");
         var request = DLHH.Protocol.Mine.V1.ExecuteMineCommandRequest.Parser.ParseFrom(fact.Request);
+        if (request.Mode is not (DLHH.Protocol.Mine.V1.MineMode.Normal or DLHH.Protocol.Mine.V1.MineMode.High))
+            throw Missing("142 mine price mode");
         var kind = request.Mode == DLHH.Protocol.Mine.V1.MineMode.Normal ? MineMapKind.Normal : MineMapKind.High;
         if (request.Action == DLHH.Protocol.Mine.V1.MineCommandAction.BuyStore)
-            return checked(rules.MineStore[kind + "/" + request.DefinitionId] * request.Quantity);
+        {
+            if (request.Quantity == 0 || !rules.MineStore.TryGetValue(kind + "/" + request.DefinitionId, out var cost))
+                throw Missing($"142 {kind} mine store offer {request.DefinitionId}");
+            return checked(cost * request.Quantity);
+        }
         if (request.Action == DLHH.Protocol.Mine.V1.MineCommandAction.BuyAttempts)
         {
+            if (request.DefinitionId is not (1 or 2)) throw Missing($"142 mine meter {request.DefinitionId}");
             var meter = kind == MineMapKind.Normal ? request.DefinitionId == 1 ? MineMeterKind.NormalDig : MineMeterKind.NormalBattle : request.DefinitionId == 1 ? MineMeterKind.HighDig : MineMeterKind.HighBattle;
-            var before = fact.Before.BusinessDay == fact.After.BusinessDay ? fact.Before.PurchasedToday[meter] : 0;
-            return CheckedSum(Enumerable.Range(before + 1, checked((int)request.Quantity)).Select(i => rules.MinePrices[meter].Single(x => x.First <= i && i <= x.Last).Cost));
+            var context = $"142 {meter} mine attempts";
+            var before = 0;
+            if (fact.Before.BusinessDay == fact.After.BusinessDay &&
+                (!fact.Before.PurchasedToday.TryGetValue(meter, out before) || before < 0))
+                throw Missing(context + " predecessor");
+            if (!rules.MinePrices.TryGetValue(meter, out var tiers) || tiers.Length == 0)
+                throw Missing(context + " price tiers");
+
+            return CheckedSum(QuoteIndices((uint)before, request.Quantity, tiers[^1].Last, context).Select(index =>
+            {
+                var ordinal = index + 1;
+                SevenDayRebateMinePrice? matched = null;
+                foreach (var tier in tiers)
+                {
+                    if (ordinal < tier.First || ordinal > tier.Last) continue;
+                    if (matched is not null) throw Missing($"{context} price for ordinal {ordinal}");
+                    matched = tier;
+                }
+                return matched?.Cost ?? throw Missing($"{context} price for ordinal {ordinal}");
+            }));
         }
         return 0;
     }
@@ -509,7 +539,8 @@ public static class SevenDayRebateSpending
         var request = DLHH.Protocol.Guild.V1.GuildWarTargetRequest.Parser.ParseFrom(fact.Request);
         var before = Read<GuildWarWorldState>(fact.BeforeState);
         var purchased = before.Accounts.GetValueOrDefault(fact.AccountId)?.GetValueOrDefault(fact.BusinessDay)?.Purchased ?? 0;
-        return CheckedSum(Enumerable.Range(checked((int)purchased), checked((int)request.Quantity)).Select(x => (ulong)rules.GuildWarPrices[x]));
+        return CheckedSum(QuoteIndices(purchased, request.Quantity, rules.GuildWarPrices.Length, "172 guild-war attempts")
+            .Select(x => (ulong)rules.GuildWarPrices[x]));
     }
 
     private static ulong Activity(OperationRecord record, AccountRecord beforeAccount)
@@ -674,8 +705,11 @@ public static class SevenDayRebateSpending
             var request = Dlhh.FeatureView.V1.ExecuteFeatureActionRequest.Parser.ParseFrom(fact.Request);
             if (request.Action != "buy-world-times") return 0;
             using var payload = JsonDocument.Parse(request.PayloadJson.ToByteArray());
-            var first = fact.Before.Participants[fact.AccountId].BoughtTimes;
-            return CheckedSum(Enumerable.Range(checked((int)first), payload.RootElement.GetProperty("count").GetInt32()).Select(x => rules.WorldBossPrices[x]));
+            if (!fact.Before.Participants.TryGetValue(fact.AccountId, out var participant) ||
+                !payload.RootElement.TryGetProperty("count", out var value) || !value.TryGetUInt32(out var count))
+                throw Missing("259 world-boss attempts predecessor or count");
+            return CheckedSum(QuoteIndices(participant.BoughtTimes, count, rules.WorldBossPrices.Length, "259 world-boss attempts")
+                .Select(x => rules.WorldBossPrices[x]));
         }
         if (record.ReceiptFormat == LuckyDrawService.Version)
         {
@@ -753,5 +787,12 @@ public static class SevenDayRebateSpending
     {
         if (record.ReceiptFormat is null || !formats.Contains(record.ReceiptFormat, StringComparer.Ordinal)) throw Missing("receipt format " + record.ReceiptFormat);
     }
+    private static IEnumerable<int> QuoteIndices(uint first, uint count, int size, string context)
+    {
+        if (size <= 0 || count == 0 || first >= (uint)size || count > (uint)size - first)
+            throw Missing($"{context} frozen quote range ({first}+{count}, prices={size})");
+        return Enumerable.Range((int)first, (int)count);
+    }
+
     private static InvalidDataException Missing(string context) => new("Seven-day exact gross-cost evidence is absent or ambiguous: " + context);
 }

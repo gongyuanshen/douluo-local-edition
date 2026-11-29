@@ -79,18 +79,17 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
 
             var now = clock.GetUtcNow();
             var at = now.ToUnixTimeMilliseconds();
-            if (!IsCrossServerPhase(callerZone.Summary.OpensAtMs, at))
-            {
-                var reply = local.GetLocal(owner, request);
-                reply.ProjectionJson = JsonBytes(LocalProjection(JsonNode.Parse(reply.ProjectionJson.Span)!.AsObject(), callerZone));
-                return reply;
-            }
-            return registry.CrossStore.ReadProjection(cross =>
+            var crossReply = registry.CrossStore.ReadProjection(cross =>
             {
                 var state = cross.FieldFight ?? throw new InvalidDataException("CrossFieldFight is not activated.");
+                if (!UseCrossPool(state, callerZone, at)) return null;
                 uint used = callerZone.Store.ReadUnsettledProjection((data, version) => PublishedUses(data, version, owner, at));
                 return new GetFeatureViewResponse { ProjectionJson = JsonBytes(BuildProjection(state, callerZone, owner, at, used)) };
             });
+            if (crossReply is not null) return crossReply;
+            var reply = local.GetLocal(owner, request);
+            reply.ProjectionJson = JsonBytes(LocalProjection(JsonNode.Parse(reply.ProjectionJson.Span)!.AsObject(), callerZone));
+            return reply;
         }
     }
 
@@ -109,9 +108,10 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
 
             SettleDueAndRolloversLocked();
 
+            var observedAt = clock.GetUtcNow().ToUnixTimeMilliseconds();
+            var young = registry.CrossStore.ReadProjection(cross => !UseCrossPool(cross.FieldFight!, callerZone, observedAt));
             var home = callerZone.Store.ReadUnsettledProjection((data, version) =>
             {
-                var young = !IsCrossServerPhase(callerZone.Summary.OpensAtMs, clock.GetUtcNow().ToUnixTimeMilliseconds());
                 data.Operations.TryGetValue(homeOpKey, out var prior);
                 if (young || prior?.ReceiptFormat == FieldFightService.Version)
                     return new HomeProbe(true, young, false, null, null, 0);
@@ -121,9 +121,8 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
                 if (prior.ReceiptFormat != Version || prior.RequestSha256 != hash || prior.CrossFieldFightTransaction is not { } tx)
                     throw Reject(ResultCode.RequestConflict, "领域操作编号已属于另一请求。");
                 ValidateHomeOperation(prior, homeOpKey, 259);
-                var at = clock.GetUtcNow().ToUnixTimeMilliseconds();
-                return new(false, false, action.Action == "occupy" || Won(tx.Battle!), tx.Battle?.Result.ToArray(), at,
-                    PublishedUses(data, version, owner, at));
+                return new(false, false, action.Action == "occupy" || Won(tx.Battle!), tx.Battle?.Result.ToArray(), observedAt,
+                    PublishedUses(data, version, owner, observedAt));
             });
             if (home.Local)
             {
@@ -177,8 +176,7 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
                 var state = working.FieldFight!;
                 var commitNow = clock.GetUtcNow();
                 var at = commitNow.ToUnixTimeMilliseconds();
-                if (at < state.LastAtMs || at < state.ActivatedAtMs)
-                    throw new InvalidDataException("CrossFieldFight clock moved behind authenticated history.");
+                DurableClockBehindException.ThrowIfBehind("Cross field-fight action", at, Math.Max(state.LastAtMs, state.ActivatedAtMs));
 
                 var callerData = lockedZones[callerZoneId];
                 if (callerData.Operations.TryGetValue(homeOpKey, out var racePrior))
@@ -358,8 +356,7 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
             var state = working.FieldFight!;
             var commitNow = clock.GetUtcNow();
             var commitAt = commitNow.ToUnixTimeMilliseconds();
-            if (commitAt < state.LastAtMs)
-                throw new InvalidDataException("CrossFieldFight settlement clock moved behind history.");
+            DurableClockBehindException.ThrowIfBehind("Cross field-fight settlement", commitAt, state.LastAtMs);
 
             // Day-16 rollover (curDay - openDay >= 15)
             foreach (var z in registry.Zones)
@@ -570,6 +567,19 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
     // ========================================================================
     // Projection, Wire Parsing & Validation
     // ========================================================================
+
+    private static bool UseCrossPool(CrossFieldFightState state, ZoneRuntime zone, long observedAt)
+    {
+        if (!state.SwitchedZones.TryGetValue(zone.Entry.ZoneId, out var switchedAt))
+        {
+            if (IsCrossServerPhase(zone.Summary.OpensAtMs, observedAt))
+                throw Reject(ResultCode.Retry, "该区领域切换尚未提交，请稍后重试。");
+            return false;
+        }
+        if (observedAt < switchedAt)
+            throw new DurableClockBehindException($"Cross field-fight zone {zone.Entry.ZoneId} cutover", observedAt, switchedAt);
+        return true;
+    }
 
     public static bool IsCrossServerPhase(ulong zoneOpensAtMs, long currentAtMs) =>
         Day(currentAtMs) - Day(checked((long)zoneOpensAtMs)) >= CrossOpenDayThreshold;
@@ -808,8 +818,18 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
     {
         if (crossData.FieldFight is not { } state) return;
         if (state.Version != Version || state.SourceSha256 != FieldFightCatalog.SourceSha256 ||
-            state.ActivatedAtMs <= 0 || state.LastAtMs < state.ActivatedAtMs || state.Slots.Length != 30)
+            state.ActivatedAtMs <= 0 || state.LastAtMs < state.ActivatedAtMs || state.Slots is not { Length: 30 })
             throw new InvalidDataException("CrossFieldFightState header or 30-slot array is invalid.");
+        var slots = new HashSet<(uint Area, uint Index)>();
+        foreach (var slot in state.Slots)
+        {
+            if (slot is null)
+                throw new InvalidDataException("CrossFieldFightState contains a null slot.");
+            if (!slots.Add((slot.AreaType, slot.Index)))
+                throw new InvalidDataException($"CrossFieldFightState contains duplicate slot {slot.AreaType}/{slot.Index}.");
+        }
+        if (!slots.SetEquals(Rules.Value.Slots.Select(slot => (slot.AreaType, slot.Index))))
+            throw new InvalidDataException("CrossFieldFightState slot identities differ from the activated catalog.");
 
         foreach (var (zId, zData) in zoneDataById)
         {
@@ -817,7 +837,8 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
             if (audit is null) continue;
             foreach (var entry in audit.CurrentReceipts)
             {
-                var op = zData.Operations[entry.OperationKey];
+                if (!zData.Operations.TryGetValue(entry.OperationKey, out var op) || op is null)
+                    throw new InvalidDataException($"CrossFieldFight audit on Zone {zId} lacks the registered operation {entry.OperationKey}.");
                 if (!IsHomeReceipt(op)) continue;
                 ValidateHomeOperation(op, entry.OperationKey, entry.Command);
 
@@ -825,8 +846,7 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
                 {
                     if (!crossData.Operations.TryGetValue(ev.CrossOperationKey, out var cOp) || cOp.PayloadSha256 != ev.CrossOperationSha256)
                         throw new InvalidDataException($"CrossFieldFightEvent {entry.OperationKey} on Zone {zId} lacks matching signed CrossOperationRecord.");
-                    var beforeAcc = JsonSerializer.Deserialize<AccountRecord>(ev.BeforeAccount)
-                        ?? throw new InvalidDataException("Null before-account in CrossFieldFightEvent.");
+                    var beforeAcc = ReadFrozenAccount(ev.BeforeAccount, "owner", entry.OperationKey);
                     var reward = BuildClaimReward(beforeAcc.AccountId, ev.EndedSlot, ev.TerminalAtMs, entry.OperationKey);
                     if (reward is not null)
                         ClaimCenterService.AppendFieldFight(beforeAcc, reward, entry.OperationKey);
@@ -842,29 +862,45 @@ public sealed class CrossFieldFightService(ZoneRegistry registry, TimeProvider c
                     {
                         var req = ExecuteFeatureActionRequest.Parser.ParseFrom(tx.Request);
                         var parsed = ParseAction(req, tx.Request);
-                        var atkZone = registry.RequireZone(tx.CallerZoneId);
-                         var defZone = registry.RequireZone(tx.DefenderZoneId);
-                         var atkAcc = JsonSerializer.Deserialize<AccountRecord>(tx.BeforeAccount)!;
-                         var defAcc = JsonSerializer.Deserialize<AccountRecord>(tx.BeforeDefender!)!;
-                         var defData = zoneDataById[tx.DefenderZoneId];
-                         var prefix = defData.FormationReceiptAudit!.CurrentReceipts;
-                         if (tx.BeforeDefenderReceiptCount is not int count || count < 0 || count > prefix.Length ||
-                             FormationReceiptPolicy.RegistryHash(prefix[..count]) != tx.BeforeDefenderReceiptSha256)
-                             throw new InvalidDataException($"CrossFieldFightTransaction {entry.OperationKey} has an invalid defender receipt prefix.");
-                         // If there is no next home receipt, the foreign attack key is absent from
-                         // the defender's store and selects its entire (already authenticated) history.
-                         var defenderBoundary = count < prefix.Length ? prefix[count].OperationKey : entry.OperationKey;
-                         _ = PlayCrossBattle(
-                             atkZone.Dungeon, zoneDataById[tx.CallerZoneId], atkAcc, WorldService.ReadSavedWorld(atkAcc),
-                             defZone.Dungeon, defData, defAcc, WorldService.ReadSavedWorld(defAcc),
-                             Rules.Value.Get(parsed.Area, parsed.Index),
-                             DateTimeOffset.FromUnixTimeMilliseconds(b.AtMs),
-                             req.OperationId,
-                             b,
-                             defenderBoundary);
+                        if (tx.CallerZoneId != zId || !registry.TryGetZone(tx.CallerZoneId, out var atkZone) || atkZone is null)
+                            throw new InvalidDataException($"CrossFieldFightTransaction {entry.OperationKey} has invalid caller Zone {tx.CallerZoneId} for home Zone {zId}.");
+                        if (!registry.TryGetZone(tx.DefenderZoneId, out var defZone) || defZone is null ||
+                            !zoneDataById.TryGetValue(tx.DefenderZoneId, out var defData) || defData?.FormationReceiptAudit?.CurrentReceipts is not { } prefix)
+                            throw new InvalidDataException($"CrossFieldFightTransaction {entry.OperationKey} lacks its defender snapshot or receipt registry for Zone {tx.DefenderZoneId}.");
+                        var atkAcc = ReadFrozenAccount(tx.BeforeAccount, "attacker", entry.OperationKey);
+                        var defAcc = ReadFrozenAccount(tx.BeforeDefender, "defender", entry.OperationKey);
+                        if (tx.BeforeDefenderReceiptCount is not int count || count < 0 || count > prefix.Length ||
+                            FormationReceiptPolicy.RegistryHash(prefix[..count]) != tx.BeforeDefenderReceiptSha256)
+                            throw new InvalidDataException($"CrossFieldFightTransaction {entry.OperationKey} has an invalid defender receipt prefix.");
+                        // If there is no next home receipt, the foreign attack key is absent from
+                        // the defender's store and selects its entire (already authenticated) history.
+                        var defenderBoundary = count < prefix.Length ? prefix[count].OperationKey : entry.OperationKey;
+                        _ = PlayCrossBattle(
+                            atkZone.Dungeon, zData, atkAcc, WorldService.ReadSavedWorld(atkAcc),
+                            defZone.Dungeon, defData, defAcc, WorldService.ReadSavedWorld(defAcc),
+                            Rules.Value.Get(parsed.Area, parsed.Index),
+                            DateTimeOffset.FromUnixTimeMilliseconds(b.AtMs),
+                            req.OperationId,
+                            b,
+                            defenderBoundary);
                     }
                 }
             }
+        }
+    }
+
+    private static AccountRecord ReadFrozenAccount(byte[]? bytes, string side, string key)
+    {
+        if (bytes is not { Length: > 0 })
+            throw new InvalidDataException($"CrossFieldFight receipt {key} lacks its frozen {side} account.");
+        try
+        {
+            return JsonSerializer.Deserialize<AccountRecord>(bytes)
+                ?? throw new InvalidDataException($"CrossFieldFight receipt {key} has a null frozen {side} account.");
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException($"CrossFieldFight receipt {key} has a malformed frozen {side} account.", error);
         }
     }
 

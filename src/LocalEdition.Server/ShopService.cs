@@ -20,11 +20,7 @@ public sealed partial class ShopService
     private readonly ClientItemDefinition[] _items;
     private readonly HashSet<uint> _itemIds;
     private readonly ShopRuntimeConfig _config;
-    private readonly ShopRuntimeConfig _beforeTemporaryVipSupplyConfig;
-    private readonly ShopRuntimeConfig _beforePermanentDressSupplyConfig;
-    private readonly ShopRuntimeConfig _beforeTimedDressSupplyConfig;
-    private readonly ShopRuntimeConfig _beforeLuckyDrawSupplyConfig;
-    private readonly ShopRuntimeConfig _beforeFestivalSendSupplyConfig;
+    private readonly ShopRuntimeConfig[] _frozenCoreShopConfigs;
     private readonly BanxiaResourceCatalog _resources;
     private readonly BanxiaShopCatalog _energyShop;
     private readonly NormalShopCatalog _normalShops;
@@ -77,12 +73,17 @@ public sealed partial class ShopService
             };
             runtimeOffer.Costs.Add(offer.Costs.Select(cost => cost.Clone()));
             runtimeOffer.PriceSchedule.Add(id == 40002 ? _energyShop.Prices : offer.PriceSchedule);
+            // Use only the published VIP rows from the source; no other tier is inferred.
+            RequirePriceScheduleCoverage(id, runtimeOffer.PriceSchedule.Count, id == 40002
+                ? _energyShop.MaximumByVip : Enumerable.Range(0, _resources.StaminaVipTierCount).Select(vip => _resources.StaminaMaximumPurchases((uint)vip)).ToArray());
             _offers.Add(id, runtimeOffer);
         }
         foreach (var row in _normalShops.Offers.Values)
         {
             var offer = row.Runtime.Clone();
             offer.PriceSchedule.Add(row.Prices);
+            if (offer.PriceSchedule.Count != 0)
+                RequirePriceScheduleCoverage(offer.OfferId, offer.PriceSchedule.Count, row.MaximumByVip);
             _rewards.Validate([new ResourceRewardSummary { RewardType = offer.Reward.RewardType,
                 DefinitionId = offer.Reward.DefinitionId, Quantity = offer.Reward.Quantity }]);
             _offers.Add(offer.OfferId, offer);
@@ -90,19 +91,7 @@ public sealed partial class ShopService
         _config.Offers.Add(_offers.Values
             .Where(offer => !PeakArenaCatalog.IsShopOffer(offer.OfferId) && !CrossServerHegemonyCatalog.IsShopOffer(offer.OfferId))
             .Select(offer => offer.Clone()));
-        // Historical SoulCore201 receipts signed the complete pre-supply composition, not today's catalog.
-        _beforeFestivalSendSupplyConfig = _config.Clone();
-        foreach (var source in FestivalSendSupplyCatalog.Offers) _beforeFestivalSendSupplyConfig.Offers.Remove(_beforeFestivalSendSupplyConfig.Offers.Single(x => x.OfferId == source.Runtime.OfferId));
-        _beforeLuckyDrawSupplyConfig = _beforeFestivalSendSupplyConfig.Clone();
-        foreach (var source in LuckyDrawSupplyCatalog.Offers) _beforeLuckyDrawSupplyConfig.Offers.Remove(_beforeLuckyDrawSupplyConfig.Offers.Single(x => x.OfferId == source.Runtime.OfferId));
-        _beforeTimedDressSupplyConfig = _beforeLuckyDrawSupplyConfig.Clone();
-        foreach (var source in TimedDressSupplyCatalog.Offers) _beforeTimedDressSupplyConfig.Offers.Remove(_beforeTimedDressSupplyConfig.Offers.Single(x => x.OfferId == source.Runtime.OfferId));
-        _beforePermanentDressSupplyConfig = _beforeTimedDressSupplyConfig.Clone();
-        foreach (var source in PermanentDressSupplyCatalog.Shared.Offers)
-            _beforePermanentDressSupplyConfig.Offers.Remove(_beforePermanentDressSupplyConfig.Offers.Single(offer => offer.OfferId == source.Runtime.OfferId));
-        _beforeTemporaryVipSupplyConfig = _beforePermanentDressSupplyConfig.Clone();
-        foreach (var source in TemporaryVipSupplyCatalog.Shared.Offers)
-            _beforeTemporaryVipSupplyConfig.Offers.Remove(_beforeTemporaryVipSupplyConfig.Offers.Single(offer => offer.OfferId == source.Runtime.OfferId));
+        _frozenCoreShopConfigs = SoulCoreService.FreezeShopPublications(_config, _normalShops.Offers);
         _ancientOffers = AncientDragonShopCatalog.Load(shopCatalogPath);
         foreach (var offer in _ancientOffers)
         {
@@ -188,12 +177,8 @@ public sealed partial class ShopService
     }
 
     internal GetShopConfigResponse ProjectConfig(AccountRecord account,EnterWorldResponse world) => ProjectSourceConfig(account, world, _config);
-    internal GetShopConfigResponse ProjectConfigBeforeFestivalSendSupply(AccountRecord account, EnterWorldResponse world) => ProjectSourceConfig(account, world, _beforeFestivalSendSupplyConfig);
-    internal GetShopConfigResponse ProjectConfigBeforeLuckyDrawSupply(AccountRecord account, EnterWorldResponse world) => ProjectSourceConfig(account, world, _beforeLuckyDrawSupplyConfig);
-    internal GetShopConfigResponse ProjectConfigBeforeTimedDressSupply(AccountRecord account, EnterWorldResponse world) => ProjectSourceConfig(account, world, _beforeTimedDressSupplyConfig);
-    internal GetShopConfigResponse ProjectConfigBeforePermanentDressSupply(AccountRecord account, EnterWorldResponse world) => ProjectSourceConfig(account, world, _beforePermanentDressSupplyConfig);
-    internal GetShopConfigResponse ProjectConfigBeforeTemporaryVipSupply(AccountRecord account,EnterWorldResponse world) =>
-        ProjectSourceConfig(account, world, _beforeTemporaryVipSupplyConfig);
+    internal GetShopConfigResponse ProjectFrozenCoreShop(AccountRecord account, EnterWorldResponse world, int edition) =>
+        ProjectSourceConfig(account, world, _frozenCoreShopConfigs[edition]);
     private GetShopConfigResponse ProjectSourceConfig(AccountRecord account,EnterWorldResponse world,ShopRuntimeConfig source)
     {
         var config = source.Clone();
@@ -435,6 +420,19 @@ public sealed partial class ShopService
         return (response,grant);
     }
     private static string? PurchaseCounter(uint offerId)=>offerId switch{40003=>DailyTaskService.StaminaPurchaseCounter,40002=>DailyTaskService.EnergyPurchaseCounter,_=>null};
+
+    internal static void RequirePriceScheduleCoverage(uint offerId, int priceCount, ReadOnlySpan<uint> maximumByVip)
+    {
+        if (priceCount <= 0 || maximumByVip.IsEmpty)
+            throw new InvalidDataException($"Shop offer {offerId} has no frozen tier prices or VIP limits.");
+        for (var vip = 0; vip < maximumByVip.Length; vip++)
+        {
+            var limit = maximumByVip[vip];
+            // Zero means unlimited in the transaction, so it cannot address a finite price schedule.
+            if (limit == 0 || limit > (uint)priceCount)
+                throw new InvalidDataException($"Shop offer {offerId} VIP {vip} limit {limit} is outside its {priceCount} frozen tier prices.");
+        }
+    }
 
     internal ShopRuntimeOffer SourceOffer(uint id)=>_offers[id].Clone();
     private uint MaximumPurchases(uint offerId, uint vip) => offerId switch

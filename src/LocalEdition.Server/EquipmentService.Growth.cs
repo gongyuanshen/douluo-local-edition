@@ -54,7 +54,7 @@ public sealed partial class EquipmentService
             DailyTaskService.Record(account, DailyTaskService.EquipmentStrengthenCounter, applied);
             account.World = world.ToByteArray();
             MarkPaid(account,equipment.EquipmentInstanceId);
-            SavePaid(data,account,key,hash,request,result,paidBefore,EquipmentCatalog.Version,EquipmentCatalog.CatalogSha256);
+            SavePaid(data,account,key,hash,request,result,paidBefore,EquipmentCatalog.Version,EquipmentCatalog.CatalogSha256,clock.GetUtcNow().ToUnixTimeMilliseconds());
             data.Operations[key].TaskRuleVersion = TaskCatalog.Version;
             data.Operations[key].TaskSourceSha256 = TaskCatalog.ManifestSha256;
             return result;
@@ -120,7 +120,8 @@ public sealed partial class EquipmentService
             MarkPaid(account,equipment.EquipmentInstanceId);
             SavePaid(data,account,key,hash,request,result,paidBefore,
                 request.MaterialCounts.Count==5?EquipmentRefinementSource.Version:EquipmentCatalog.Version,
-                request.MaterialCounts.Count==5?EquipmentRefinementSource.ManifestSha256:EquipmentCatalog.CatalogSha256);
+                request.MaterialCounts.Count==5?EquipmentRefinementSource.ManifestSha256:EquipmentCatalog.CatalogSha256,
+                clock.GetUtcNow().ToUnixTimeMilliseconds());
             data.Operations[key].TaskRuleVersion = TaskCatalog.Version;
             data.Operations[key].TaskSourceSha256 = TaskCatalog.ManifestSha256;
             return result;

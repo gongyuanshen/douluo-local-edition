@@ -15,8 +15,12 @@ public sealed class DragonLegendWeekMailWorker(WorldService worlds, ILogger<Drag
         ZoneSettlement.TickWorlds(logger, nameof(DragonLegendWeekMailWorker), worlds, zone => zone.DragonLegendWeekMail.SettleNow());
         if (worlds.TryResolveZoneRegistry() is { } reg)
         {
-            if (reg.CrossDragonLegend.IsActivated)
-                StoreWriteRetry.Tick(logger, nameof(DragonLegendWeekMailWorker), () => reg.CrossDragonLegend.SettleDueWeekMail());
+            if (!reg.CrossDragonLegend.IsActivated) return;
+            try { StoreWriteRetry.Tick(logger, nameof(DragonLegendWeekMailWorker), () => reg.CrossDragonLegend.SettleDueWeekMail()); }
+            catch (DurableClockBehindException error)
+            {
+                logger.LogError(error, "Cross Dragon Legend weekly settlement deferred until the committed clock; will retry next tick");
+            }
         }
     }
 }

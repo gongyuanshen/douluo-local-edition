@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using DLHH.Protocol.Arena.V1;
@@ -10,14 +9,38 @@ using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
+internal sealed class CrossPushQueueFullException(long token)
+    : IOException($"Cross-zone push outbox for session {token} exceeded its capacity.");
+
 public sealed class CrossSessionHub
 {
+    private const int MaxPendingFrames = 256;
+    private const int MaxPendingBytes = 1024 * 1024;
+
     private sealed class SessionEntry(uint zoneId, ulong crossPlayerId, uint level)
     {
         public uint ZoneId { get; } = zoneId;
         public ulong CrossPlayerId { get; } = crossPlayerId;
         public uint Level { get; } = level;
-        public ConcurrentQueue<(ushort CommandId, byte[] Payload, Action? AfterWrite)> Outbox { get; } = new();
+        public Queue<(ushort CommandId, byte[] Payload, Action? AfterWrite)> Outbox { get; } = new();
+        public int PendingBytes { get; set; }
+        public bool Overflowed { get; private set; }
+
+        public bool Enqueue(ushort commandId, byte[] payload, Action? afterWrite)
+        {
+            if (Overflowed) return false;
+            if (Outbox.Count == MaxPendingFrames || payload.Length > MaxPendingBytes - PendingBytes)
+            {
+                // End the connection on its next drain rather than keep it live with a skipped push.
+                Overflowed = true;
+                Outbox.Clear();
+                PendingBytes = 0;
+                return false;
+            }
+            Outbox.Enqueue((commandId, payload, afterWrite));
+            PendingBytes += payload.Length;
+            return true;
+        }
     }
 
     private readonly object _gate = new();
@@ -71,11 +94,8 @@ public sealed class CrossSessionHub
             var count = 0;
             foreach (var token in tokens)
             {
-                if (_byToken.TryGetValue(token, out var entry) && entry.Level >= minimumLevel)
-                {
-                    entry.Outbox.Enqueue((commandId, payload, afterWrite));
+                if (_byToken.TryGetValue(token, out var entry) && entry.Level >= minimumLevel && entry.Enqueue(commandId, payload, afterWrite))
                     count++;
-                }
             }
             return count;
         }
@@ -95,8 +115,7 @@ public sealed class CrossSessionHub
             foreach (var entry in _byToken.Values)
             {
                 if ((onlyZoneId is { } z && entry.ZoneId != z) || entry.Level < minimumLevel) continue;
-                entry.Outbox.Enqueue((commandId, payload, null));
-                count++;
+                if (entry.Enqueue(commandId, payload, null)) count++;
             }
             return count;
         }
@@ -105,16 +124,16 @@ public sealed class CrossSessionHub
     internal IReadOnlyList<(ushort CommandId, byte[] Payload, Action? AfterWrite)> DrainPendingPushes(long token)
     {
         if (token == 0) return [];
-        SessionEntry? entry;
         lock (_gate)
         {
-            if (!_byToken.TryGetValue(token, out entry)) return [];
+            if (!_byToken.TryGetValue(token, out var entry)) return [];
+            if (entry.Overflowed) throw new CrossPushQueueFullException(token);
+            if (entry.Outbox.Count == 0) return [];
+            var batch = entry.Outbox.ToArray();
+            entry.Outbox.Clear();
+            entry.PendingBytes = 0;
+            return batch;
         }
-        if (entry.Outbox.IsEmpty) return [];
-        var list = new List<(ushort, byte[], Action?)>();
-        while (entry.Outbox.TryDequeue(out var item))
-            list.Add(item);
-        return list;
     }
 }
 
@@ -488,28 +507,28 @@ public sealed class ZoneRegistry
         var roleAccountId = CrossRoleKey.Encode(zoneId, baseAccountId);
         if (zoneId == 1u) return roleAccountId;
 
-        var primaryAccount = WorldService.RequireAccount(_primaryStore.Read(), baseAccountId);
+        var primaryUsername = _primaryStore.ReadUnsettledProjection(data => WorldService.RequireAccount(data, baseAccountId).Username);
         var zone = RequireZone(zoneId);
-        var snap = zone.Store.Read();
-        if (snap.Accounts.Any(a => a.AccountId == roleAccountId))
+        if (zone.Store.ReadUnsettledProjection(data => data.Accounts.Any(a => a.AccountId == roleAccountId)))
             return roleAccountId;
 
         zone.Store.Commit(data =>
         {
             if (data.Accounts.Any(a => a.AccountId == roleAccountId))
                 return false;
-            var username = data.Accounts.Any(a => string.Equals(a.Username, primaryAccount.Username, StringComparison.Ordinal))
-                ? $"{primaryAccount.Username}@z{zoneId}"
-                : primaryAccount.Username;
+            var username = data.Accounts.Any(a => string.Equals(a.Username, primaryUsername, StringComparison.Ordinal))
+                ? $"{primaryUsername}@z{zoneId}"
+                : primaryUsername;
             data.Accounts.Add(new AccountRecord
             {
                 AccountId = roleAccountId,
                 Username = username,
-                PasswordSalt = primaryAccount.PasswordSalt.ToArray(),
-                PasswordHash = primaryAccount.PasswordHash.ToArray(),
-                ResumeCredential = primaryAccount.ResumeCredential.ToArray(),
-                RegistrationId = primaryAccount.RegistrationId.ToArray(),
-                RegistrationRequestHash = primaryAccount.RegistrationRequestHash
+                // Secondary homes own gameplay roles, not the primary authentication material.
+                PasswordSalt = [],
+                PasswordHash = [],
+                ResumeCredential = [],
+                RegistrationId = [],
+                RegistrationRequestHash = string.Empty
             });
             if (data.NextAccountId <= roleAccountId)
                 data.NextAccountId = checked(roleAccountId + 1);
@@ -817,6 +836,7 @@ public sealed class CrossFoundationService(LocalStore store, TimeProvider clock,
                     Path.Combine(catalogRoot, "partner-development-catalog.json")), zWorlds.Forbidden);
             zDungeon.FieldFight.ValidateSourceReceipts(zData);
             zDungeon.GroupDup.ValidateSourceReceipts(zData);
+            zWorlds.SoulCore.ValidateSecondaryGroupDupCarryovers(zData);
             GroupDupWeekMailService.ValidateSourceReceipts(zData);
             GroupDupTitleService.ValidateSourceReceipts(zData);
             zDungeon.DragonLegend.ValidateSourceReceipts(zData);

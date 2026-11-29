@@ -14,7 +14,7 @@ public sealed record SoulCoreBattleBase(string Version,string SourceSha256,ulong
     }
     public void Validate()
     {
-        var expected=BaseId switch{1001=>0u,1002=>70002u,1003=>70003u,1004=>70004u,_=>throw new InvalidDataException("Unknown exact source Core battle base.")};
+        var expected=SoulCoreCatalog.FrozenBattleBaseResource(BaseId)??throw new InvalidDataException("Unknown exact source Core battle base.");
         if(Version!=CurrentVersion||SourceSha256!=SoulCoreCatalog.SourceSha256||AccountId==0||ResourceId!=expected)
             throw new InvalidDataException("Core actor base source, account, version or resource differs.");
     }

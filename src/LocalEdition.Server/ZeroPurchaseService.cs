@@ -38,11 +38,11 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
             RequireClock(data, observedAt);
             var account = WorldService.RequireAccount(data, owner);
             _ = WorldService.ReadSavedWorld(account);
-            return Due(data, observedAt).Any() ? null : new GetFeatureViewResponse { ProjectionJson = Bytes(Projection(account, WorldService.ReadSavedWorld(account), observedAt)) };
+            return Due(data, observedAt, owner).Any() ? null : new GetFeatureViewResponse { ProjectionJson = Bytes(Projection(account, WorldService.ReadSavedWorld(account), observedAt)) };
         }, data =>
         {
             // Resolve and commit share the same store lock; no second clock can cross due/window boundaries.
-            SettleDue(data, observedAt);
+            SettleDue(data, observedAt, owner);
             var account = WorldService.RequireAccount(data, owner);
             return new GetFeatureViewResponse { ProjectionJson = Bytes(Projection(account, WorldService.ReadSavedWorld(account), observedAt)) };
         });
@@ -71,7 +71,7 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
             RequireClock(data, now);
             var account = WorldService.RequireAccount(data, owner);
             var world = WorldService.ReadSavedWorld(account);
-            ResourceRecovery.Settle(world, now);
+            ResourceRecovery.SettleCurrent(world, now);
             var before = Snapshot(account, world);
             var audit = data.FormationReceiptAudit!;
             var fact = new ZeroPurchaseTransaction(ZeroPurchaseCatalog.SourceSha256, before, wire, audit.CurrentReceipts.Length,
@@ -118,26 +118,26 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
             if (data.FormationReceiptAudit?.ZeroPurchase is null) return new object();
             observedAt = clock.GetUtcNow();
             RequireClock(data, observedAt);
-            return Due(data, observedAt).Any() ? null : new object();
-        }, data => { SettleDue(data, observedAt); return new object(); });
+            return Due(data, observedAt, null).Any() ? null : new object();
+        }, data => { SettleDue(data, observedAt, null); return new object(); });
     }
 
-    internal static bool HasDue(SaveData data, DateTimeOffset now)
+    internal static bool HasDue(SaveData data, DateTimeOffset now, ulong owner)
     {
         if (data.FormationReceiptAudit?.ZeroPurchase is null) return false;
         RequireClock(data, now);
-        return Due(data, now).Any();
+        return Due(data, now, owner).Any();
     }
 
-    internal static void SettleDue(SaveData data, DateTimeOffset now)
+    internal static void SettleDue(SaveData data, DateTimeOffset now, ulong? owner)
     {
         if (data.FormationReceiptAudit?.ZeroPurchase is null) return;
         RequireClock(data, now);
-        foreach (var (owner, debt) in Due(data, now).OrderBy(row => row.Debt.DueAtMs).ThenBy(row => row.Owner).ThenBy(row => row.Debt.TierId).ToArray())
+        foreach (var (dueOwner, debt) in Due(data, now, owner).OrderBy(row => row.Debt.DueAtMs).ThenBy(row => row.Owner).ThenBy(row => row.Debt.TierId).ToArray())
         {
-            var account = WorldService.RequireAccount(data, owner);
+            var account = WorldService.RequireAccount(data, dueOwner);
             var world = WorldService.ReadSavedWorld(account);
-            var mail = BuildMail(owner, debt);
+            var mail = BuildMail(dueOwner, debt);
             if (world.Mailbox.Baseline.Mails.Any(row => row.MailId == mail.MailId)) throw new InvalidDataException("Zero-purchase principal mail identity collision.");
             var before = Snapshot(account, world);
             world.Mailbox.Baseline.Mails.Add(mail);
@@ -174,10 +174,10 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
         else FormationReceiptPolicy.AddCurrent(data, key, record);
     }
 
-    private static IEnumerable<(ulong Owner, ZeroPurchaseDebt Debt)> Due(SaveData data, DateTimeOffset now)
+    private static IEnumerable<(ulong Owner, ZeroPurchaseDebt Debt)> Due(SaveData data, DateTimeOffset now, ulong? owner)
     {
         var at = now.ToUnixTimeMilliseconds();
-        return data.Accounts.Where(row => row.ZeroPurchase is not null).SelectMany(account => account.ZeroPurchase!.Purchases
+        return data.Accounts.Where(row => (owner is null || row.AccountId == owner) && row.ZeroPurchase is not null).SelectMany(account => account.ZeroPurchase!.Purchases
             .Where(debt => debt.DueAtMs <= at && !HasMatured(data, account.AccountId, debt)).Select(debt => (account.AccountId, debt)));
     }
 
@@ -279,15 +279,15 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
         if (ActivityReceiptReadIndex.ZeroPurchase(data) is { } verified)
         {
             // Replay proved every current role opening and all purchase/maturity/claim clocks against this exact audit.
-            if (at >= verified.LastAt) return;
+            DurableClockBehindException.ThrowIfBehind("Zero purchase", at, verified.LastAt);
+            return;
         }
-        else
-        {
-            var activation = ZeroPurchaseMigration.RequireCurrent(data);
-            if (at >= activation.AtMs && !data.Accounts.Any(row => row.ZeroPurchase?.WindowOpenedAtMs > at) &&
-                !data.Operations.Values.Any(row => IsReceipt(row) && row.CommittedAtMs > at)) return;
-        }
-        throw new InvalidDataException("Zero-purchase clock moved behind signed real opening/purchase/mail history.");
+        var activation = ZeroPurchaseMigration.RequireCurrent(data);
+        DurableClockBehindException.ThrowIfBehind("Zero-purchase activation", at, activation.AtMs);
+        if (data.Accounts.FirstOrDefault(row => row.ZeroPurchase?.WindowOpenedAtMs > at)?.ZeroPurchase is { } opening)
+            throw new DurableClockBehindException("Zero-purchase role opening", at, opening.WindowOpenedAtMs);
+        if (data.Operations.Values.FirstOrDefault(row => IsReceipt(row) && row.CommittedAtMs > at) is { } ahead)
+            throw new DurableClockBehindException("Zero-purchase history", at, ahead.CommittedAtMs);
     }
     private static MailEntry BuildMail(ulong owner, ZeroPurchaseDebt debt)
     {
@@ -381,7 +381,8 @@ public sealed class ZeroPurchaseService(LocalStore store, TimeProvider clock, st
             else if (ev?.Kind == "open")
             {
                 var request = DLHH.Protocol.Profile.V1.CreateRoleRequest.Parser.ParseFrom(ev.Cause);
-                var current = data.Accounts.Single(row => row.AccountId == entry.AccountId);
+                var current = data.Accounts.SingleOrDefault(row => row.AccountId == entry.AccountId)
+                    ?? throw new InvalidDataException($"Zero-purchase opening receipt has no saved role {entry.AccountId}.");
                 if (before.ZeroPurchase is not null || states.ContainsKey(entry.AccountId) || request.CreationId.Length != 16 || before.CreationId is null ||
                     !before.CreationId.AsSpan().SequenceEqual(request.CreationId.Span) || current.CreationRequestHash != FormationReceiptPolicy.Hash(ev.Cause) ||
                     before.CreationRequestHash != current.CreationRequestHash || !current.CreationId!.AsSpan().SequenceEqual(before.CreationId))

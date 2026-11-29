@@ -87,7 +87,7 @@ public sealed partial class SeaTrialService
             }
             var before=Copy(account.SeaTrial!);var beforeWorld=world.ToByteArray();var beforePartners=account.PartnerState!.ToArray();
             var heart=account.HeartMethods is null?null:Copy(account.HeartMethods);var inputs=SoulCoreBattleRoleInputs.Capture(data,account);
-            var prepared=Play(account,world,request,now,null,null);
+            var prepared=Play(data,account,world,request,now,null,null,_store.ReadBattleEquipmentKeysInDraft(data, accountId));
             account.World=world.ToByteArray();
             var response=Envelope(prepared.Evidence,prepared.Commit);
             var receipt=new SeaTrialReceipt(SeaTrialCatalog.Version,SeaTrialCatalog.ManifestSha256,accountId,33,now.ToUnixTimeMilliseconds(),
@@ -98,8 +98,9 @@ public sealed partial class SeaTrialService
         return BattleResult.Parser.ParseFrom(captured.Payload.Span);
     }
 
-    private (SeaTrialBattleEvidence Evidence,DungeonBattleCommit Commit,ulong Power,string Name) Play(AccountRecord account,EnterWorldResponse world,
-        StartDungeonBattleRequest request,DateTimeOffset now,SeaTrialBattleEvidence? frozen,SoulCoreBattleRoleInputs.HistorySelection? history)
+    private (SeaTrialBattleEvidence Evidence,DungeonBattleCommit Commit,ulong Power,string Name) Play(SaveData source,AccountRecord account,EnterWorldResponse world,
+        StartDungeonBattleRequest request,DateTimeOffset now,SeaTrialBattleEvidence? frozen,SoulCoreBattleRoleInputs.HistorySelection? history,
+        IReadOnlyList<string>? equipmentKeys = null, FormationReceiptPolicy.StartupAudit? startupAudit = null)
     {
         var stage=Catalog.Stages.Single(row=>row.Id==request.StageId);var checkpoint=Checkpoint(world,stage.Id);
         if(checkpoint.PassedStarMask==7)throw Reject(ResultCode.ActivityUnavailable,"本轮三项目标已经全部达成，不能继续挑战。");
@@ -108,7 +109,9 @@ public sealed partial class SeaTrialService
             throw Reject(ResultCode.ActivityUnavailable,"试炼前关或前章尚未实际通过。");
         var stamina=world.Wallet.Baseline.Currencies.Single(row=>row.CurrencyId==5);
         if(stamina.Balance<10)throw Reject(ResultCode.ShopCurrencyNotEnough,"Trial real challenge requires10 stamina.");
-        var players=_battle.PrepareCurrentBattlePlayers(account,world,now,history);
+        var players=equipmentKeys is null
+            ? _battle.PrepareCurrentBattlePlayers(source,account,world,now,history,startupAudit:startupAudit)
+            : _battle.PrepareCurrentBattlePlayersWithEquipmentKeys(source,account,world,now,equipmentKeys);
         var power=world.Formation.Baseline.CombatPower;var name=world.Profile.Baseline.Role.Name;
         stamina.Balance-=10;
         var cursor=0;

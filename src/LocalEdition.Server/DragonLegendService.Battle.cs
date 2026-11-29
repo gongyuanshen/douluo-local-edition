@@ -345,7 +345,7 @@ public sealed partial class DragonLegendService
             counters["purchase_day"] = DayText(day);
             counters["bought_attempts"] = bought;
             counters["maximum_daily_purchases"] = limit;
-            counters["next_purchase_cost"] = bought < limit ? PurchasePrices[bought] : 0;
+            counters["next_purchase_cost"] = bought < limit ? PurchasePrices[checked((int)bought)] : 0;
             counters["purchase_costs"] = PurchasePrices;
         }
         return counters;

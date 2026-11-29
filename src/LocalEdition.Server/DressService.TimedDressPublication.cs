@@ -11,25 +11,12 @@ public sealed partial class DressService
 
     public OperateDressResponse ReadTimedState(ulong accountId) => PublishTimed(accountId, new OperateDressResponse { Mutation = new() }, 0);
     internal OperateDressResponse PublishTimed(ulong accountId, OperateDressResponse response, uint target) =>
-        store.ReadPublishedAccount(accountId, (account, stamp, _) => ProjectTimed(account, stamp, CaptureTime(), response, target));
+        store.ReadPublishedTimedDress(accountId, response, target).Response!;
 
     internal (object Version, OperateDressResponse? Response) PollTimedState(ulong accountId, object? checkedVersion) =>
-        store.ReadPublishedAccount(accountId, (account, stamp, version) =>
-        {
-            var at = CaptureTime();
-            // Store preparation runs first, so a due expiry commits a new version before this comparison.
-            var response = ReferenceEquals(version, checkedVersion)
-                ? null : ProjectTimed(account, stamp, at, new OperateDressResponse { Mutation = new() }, 0);
-            return (version, response);
-        });
+        store.ReadPublishedTimedDress(accountId, checkedVersion: checkedVersion);
 
-    private ulong CaptureTime()
-    {
-        var at = checked((ulong)store.TimedDressPublicationTime().ToUnixTimeMilliseconds());
-        return at > 0 ? at : throw new InvalidDataException("Dress publication requires a positive capture time.");
-    }
-
-    private static OperateDressResponse ProjectTimed(AccountRecord account, WorldPublicationStamp stamp, ulong at,
+    internal static OperateDressResponse ProjectTimed(AccountRecord account, WorldPublicationStamp stamp, ulong at,
         OperateDressResponse response, uint target)
     {
         var world = WorldService.ReadSavedWorld(account);

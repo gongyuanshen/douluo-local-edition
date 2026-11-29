@@ -1,0 +1,2017 @@
+{
+  "schema": 1,
+  "vendor": [
+    {
+      "path": "ancient-ruins-v1/AncientRuinsRules.json",
+      "bytes": 14347,
+      "sha256": "34D42C678F529E60E68FE702A2E57E2143E262813B762640D00CB6EC3F2A8842"
+    },
+    {
+      "path": "ancient-ruins-v1/manifest.json",
+      "bytes": 1147,
+      "sha256": "E17B3677C5CE979B1FDFB22640E273E6F40276F4FC3E784D2B187EBA4C3EE03C"
+    },
+    {
+      "path": "arena-ruler-v1/manifest.json",
+      "bytes": 959,
+      "sha256": "FA3C191E8B2D24F51D5F857D56847A314BAD333419B5903DB19444CB95F594EF"
+    },
+    {
+      "path": "arena-ruler-v1/SourceRules.json",
+      "bytes": 5937,
+      "sha256": "C7271D4B62D8E3F46A5339C83AF6687EF7B65698B1C569D7283CAE940050791F"
+    },
+    {
+      "path": "arena-v1/ArenaRules.json",
+      "bytes": 239312,
+      "sha256": "2F3821F8E55B93C04B2D49E55E2B0C650172D764B6AEA807614ECB3CC58A9ED8"
+    },
+    {
+      "path": "arena-v1/manifest.json",
+      "bytes": 362,
+      "sha256": "0B5BC9F6B22F50E2D5291BA053AE59F981010D35375856999F036F2D47387897"
+    },
+    {
+      "path": "arena-v1/source-audit.json",
+      "bytes": 7305,
+      "sha256": "61F916E4886A3996D6740C0739F9D733060DE9A6D5046D2D765724408DFBC994"
+    },
+    {
+      "path": "banxia-inventory/InventoryRules.json",
+      "bytes": 57352,
+      "sha256": "E6E8A90081B40668AE085D31EEC0BD38EC590A502FA9403CF04AFCAAF292FFC5"
+    },
+    {
+      "path": "banxia-inventory/ItemCatalog.bytes",
+      "bytes": 314850,
+      "sha256": "79EC2D4E303057C7833CF9F44B86805C69D984467737EA1DAA704203BDAA7A06"
+    },
+    {
+      "path": "banxia-inventory/manifest.json",
+      "bytes": 62147,
+      "sha256": "FA455A2EAA2A3340B72C791277D28A15EBD4DD048FDEC597ACBFE3A651DA126F"
+    },
+    {
+      "path": "banxia-level-gifts/LevelGiftRules.json",
+      "bytes": 3184,
+      "sha256": "1C19582103F02FDF5B0F03EABFEAFA446D50C935C200E17D8111DB378C9956FC"
+    },
+    {
+      "path": "banxia-level-gifts/manifest.json",
+      "bytes": 509,
+      "sha256": "9B625BF11A45E3AD954F296B550A982606B8784068363A80066AAB1094C3C2A9"
+    },
+    {
+      "path": "banxia-level-gifts/source-audit.json",
+      "bytes": 27109,
+      "sha256": "848B778DCA6CC784CF08EACD0DBA1338A62D9BA8D1A3D2CA8B5B990FC123C0D0"
+    },
+    {
+      "path": "banxia-map-boxes/manifest.json",
+      "bytes": 233641,
+      "sha256": "F0EDAA245D71D6602C35B9D71EC6A30856AF5242B2CF6CEF69E4A9116389A35D"
+    },
+    {
+      "path": "banxia-map-boxes/MapBoxes.json",
+      "bytes": 146409,
+      "sha256": "9DC80F245F8B4366FC27AA1E879482299935E5AF11A255059C2A37812D119AA7"
+    },
+    {
+      "path": "banxia-normal-drops/manifest.json",
+      "bytes": 3143,
+      "sha256": "6324D68795C6891DA2EA5EB7E7599B3E9E4B81FE37E2DF7367470D8365B04621"
+    },
+    {
+      "path": "banxia-normal-drops/NormalDrops.json",
+      "bytes": 2808014,
+      "sha256": "2018B2036AA9453805A15A2138F915BA2C8396F49230108E519496767BA7BD40"
+    },
+    {
+      "path": "banxia-normal-drops/WhitePartners.json",
+      "bytes": 3162,
+      "sha256": "E624E8DD8EB403AFCC249618526E8EDC956C8BDA82E0B754B288787125191E3D"
+    },
+    {
+      "path": "banxia-normal-shops/manifest.json",
+      "bytes": 467,
+      "sha256": "31744053E38D12449A958262F04F1930BD69FF32CEA539199E6583560A51B966"
+    },
+    {
+      "path": "banxia-normal-shops/NormalShopRules.json",
+      "bytes": 11039,
+      "sha256": "6D9A40C5EAC1933452E9D0DFE816167EB19105EF1647EB39A11507B0D4BF340F"
+    },
+    {
+      "path": "banxia-normal-shops/source-audit.json",
+      "bytes": 60803,
+      "sha256": "84ACC8097EA0335F55D5BE98FB7CA9899C85DAD0B0DD9A4C8E505331D3EDEFC0"
+    },
+    {
+      "path": "banxia-random-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "banxia-random-boxes/manifest.json",
+      "bytes": 4382,
+      "sha256": "9C6B163D7BA464D7061E7175BBEC1977878A3A5ED6A3C92E802203EC729EAEEC"
+    },
+    {
+      "path": "banxia-random-boxes/RandomBoxRules.json",
+      "bytes": 153386,
+      "sha256": "4CFC0E1C273B1592B18EDD8EA738FB44F713242BB2E741D22C487E6D833F4B84"
+    },
+    {
+      "path": "banxia-random-boxes/source-audit.json",
+      "bytes": 1536291,
+      "sha256": "C13C97AD6AA98858DB4B315D4B15C56713592D88B00235DC98196632A5D95543"
+    },
+    {
+      "path": "banxia-recruit/manifest.json",
+      "bytes": 40035,
+      "sha256": "B17CEC4C5A44D57D386E0CA382B8F5BE398E407610E6225BB638C9D56A74B706"
+    },
+    {
+      "path": "banxia-shop/manifest.json",
+      "bytes": 3288,
+      "sha256": "2183A881D5E4F5E031518A9C28B88222DBA5217F56414384EA6D03E081FF43DC"
+    },
+    {
+      "path": "banxia-signin/manifest.json",
+      "bytes": 519,
+      "sha256": "C65D7C53CB0DEC0A6844CA716B17815430958934F4AC8CDF4212AB3C76C74FF8"
+    },
+    {
+      "path": "banxia-signin/SignInRules.json",
+      "bytes": 41123,
+      "sha256": "DBDE54734220B36A6A59C82474E395E45EB09CCAC7C4FC43DAC2826C82749DC0"
+    },
+    {
+      "path": "banxia-signin/source-audit.json",
+      "bytes": 51192,
+      "sha256": "E11181DAA96B9159DB15793B8B865AB49E5BB65A2D0B53453E3867EF9881E6D1"
+    },
+    {
+      "path": "banxia-task-arena-events/manifest.json",
+      "bytes": 358,
+      "sha256": "7624534024DA260E7FC2F8FC4DBC4169D7C4CEE825DACD96053D9F2044048052"
+    },
+    {
+      "path": "banxia-task-arena-events/source-audit.json",
+      "bytes": 430,
+      "sha256": "56765029921BED174D247D7D35FD96C3055580915F2C434B4CEE20C53E51E88D"
+    },
+    {
+      "path": "banxia-task-arena-events/TaskRules.json",
+      "bytes": 53431,
+      "sha256": "7C8AECAD38EAE73B5CB1FCEED349335EC895DC5541568C2E93C1E0DC90F4A2F4"
+    },
+    {
+      "path": "banxia-task-combat-events/manifest.json",
+      "bytes": 903,
+      "sha256": "EBF6C35B5C7C2603F25DC8923E065E22A88EB3BE636B4858D8E9DD7A40C32BF2"
+    },
+    {
+      "path": "banxia-task-combat-events/source-audit.json",
+      "bytes": 56063,
+      "sha256": "765D3E6264980708C914A455D298286B3440893736636C3283535AC8432D78BC"
+    },
+    {
+      "path": "banxia-task-combat-events/TaskRules.json",
+      "bytes": 53136,
+      "sha256": "340CD9F2D427D8E56C5C914AE1E34F5CA7FB0A530D40136DD96224378D21532E"
+    },
+    {
+      "path": "banxia-task-events/manifest.json",
+      "bytes": 695,
+      "sha256": "6CB684E8F15D7D7B88AE939B38AD116C47E2D94F0598346AA038608B6F14BFE5"
+    },
+    {
+      "path": "banxia-task-events/source-audit.json",
+      "bytes": 8756,
+      "sha256": "5E1F6571FBBBA5138CEBFA1C88DFFEE354C24B71DE3BFC1E9F3CAA900AB37A94"
+    },
+    {
+      "path": "banxia-task-events/TaskRules.json",
+      "bytes": 52062,
+      "sha256": "F31FF636687991999F57B16D5A8B095BD7DE4B323C7FB8F1BA1EBA95B9416DCF"
+    },
+    {
+      "path": "banxia-task-growth-events/manifest.json",
+      "bytes": 738,
+      "sha256": "ACC5B8EFC7E62DC53AE11985948897EA40514730A90583E9ADB1A065242B3D7A"
+    },
+    {
+      "path": "banxia-task-growth-events/source-audit.json",
+      "bytes": 9501,
+      "sha256": "C83E257098E32A4633DCBFA7E1335A11FD5100600BF8F9B6DE2D57D34474CE63"
+    },
+    {
+      "path": "banxia-task-growth-events/TaskRules.json",
+      "bytes": 52702,
+      "sha256": "66E4C627CA37C75257391F59B34975A7B9BBFA0AFA592951F4E2C7C0B24970E1"
+    },
+    {
+      "path": "banxia-task-memory-events/manifest.json",
+      "bytes": 844,
+      "sha256": "D0AB24BFA4D7B4FD4326086E765DEAEDAF02CD04C594AF49D0EB1D9F68B178E0"
+    },
+    {
+      "path": "banxia-task-memory-events/source-audit.json",
+      "bytes": 58495,
+      "sha256": "9087399EF1B135A0D5ABDE58BD7F7F4A761FDE09120970DAF4CFAAE488166AD5"
+    },
+    {
+      "path": "banxia-task-memory-events/TaskRules.json",
+      "bytes": 53432,
+      "sha256": "AE3EAE31F5E2A02194EEFBFF347678C2844E6BB354635FC13F56E35BB18805CF"
+    },
+    {
+      "path": "banxia-task-midas-events/manifest.json",
+      "bytes": 787,
+      "sha256": "5159F2A3065305CD4544D4A095AC86F3A3CEF0DAF83FE77D481F451167819470"
+    },
+    {
+      "path": "banxia-task-midas-events/source-audit.json",
+      "bytes": 60690,
+      "sha256": "E281DBC8BBEFD2EB840BDF008B390D197B0A24E109B1C3916AF2EC5035801E7F"
+    },
+    {
+      "path": "banxia-task-midas-events/TaskRules.json",
+      "bytes": 53431,
+      "sha256": "1C5B80F40187827139ED46E1ACB8666DADD0EB602BBB4DEE5734C0CB0BEE713B"
+    },
+    {
+      "path": "banxia-task-patrol-events/manifest.json",
+      "bytes": 367,
+      "sha256": "02F33562F817E3AB3E07776404233157998775884A6E32DDD542AC424BCE953C"
+    },
+    {
+      "path": "banxia-task-patrol-events/source-audit.json",
+      "bytes": 5540,
+      "sha256": "49C64CED3483C87F261D27DB1FD965B0C327E3FDE793C8F9548ABC5785A1B57D"
+    },
+    {
+      "path": "banxia-task-patrol-events/TaskRules.json",
+      "bytes": 28639,
+      "sha256": "346D7B07B712F90162A114D06CABF68311CB8E9319D59D862F1C709EAC7C97D8"
+    },
+    {
+      "path": "banxia-task-shenyu-events/manifest.json",
+      "bytes": 824,
+      "sha256": "D661FB08496AAA2E4D3B6012A7E3826EB44CB2191465C738284684F23AC9906B"
+    },
+    {
+      "path": "banxia-task-shenyu-events/source-audit.json",
+      "bytes": 5540,
+      "sha256": "49C64CED3483C87F261D27DB1FD965B0C327E3FDE793C8F9548ABC5785A1B57D"
+    },
+    {
+      "path": "banxia-task-shenyu-events/TaskRules.json",
+      "bytes": 28639,
+      "sha256": "346D7B07B712F90162A114D06CABF68311CB8E9319D59D862F1C709EAC7C97D8"
+    },
+    {
+      "path": "banxia-tasks/manifest.json",
+      "bytes": 449,
+      "sha256": "7112108AD3C1226021908AED1915C1D0AD857082F11002B9208E607A65A08B4F"
+    },
+    {
+      "path": "banxia-tasks/source-audit.json",
+      "bytes": 8068,
+      "sha256": "61FCAA03B6D294BE20BD0766E32E472772050684E7C2621377B6FBFD2C1B702B"
+    },
+    {
+      "path": "banxia-tasks/TaskRules.json",
+      "bytes": 51475,
+      "sha256": "11EC570D53F564DC10AA0F3DA918E65D2951CAED888170B0F02501EF73F5747A"
+    },
+    {
+      "path": "banxia/DungeonStarBoxes.json",
+      "bytes": 135078,
+      "sha256": "A7B7A92262B4341026203E98783F199AFB9D6935E608CF4BF469B5CF19A321E6"
+    },
+    {
+      "path": "banxia/GameCatalog.bytes",
+      "bytes": 4438194,
+      "sha256": "45DC7A9AD8377ECC564951974668637F6D32FB15C23DF4B5E59C6849A3711455"
+    },
+    {
+      "path": "banxia/manifest.json",
+      "bytes": 8566,
+      "sha256": "DC8EB64E07D9657F00C6C47D8A4E7E76DA33425B88F38C8E7A501AAA41E6C45F"
+    },
+    {
+      "path": "banxia/PlayerExperienceCatalog.bytes",
+      "bytes": 4185,
+      "sha256": "FE24DE9DF3F121A60BE81CC4D799E42C0D846E484985C552C9CFB38442DD85C5"
+    },
+    {
+      "path": "banxia/ShopCatalog.bytes",
+      "bytes": 33489,
+      "sha256": "32457FE9809F85B518DE28DE68176136E1DF38A90C7AD15B32F8A2A4000C780F"
+    },
+    {
+      "path": "BanxiaDungeonEnemies.first-stages.json",
+      "bytes": 120615,
+      "sha256": "BD279B468EB0F34B1591065DE1012E788F580D00429FE144DC1F00143C0E03B7"
+    },
+    {
+      "path": "BanxiaDungeonEnemies.json",
+      "bytes": 26067478,
+      "sha256": "66632739F2EFA5EC11E742DDB71E62CE3F157E323786DF77B64104508EC621E8"
+    },
+    {
+      "path": "beast-invasion/BeastRules.json",
+      "bytes": 2362,
+      "sha256": "05C67B6655873FA419A2D1EDA779BDD57343CB3AF94DAC02ABE0ACC7CC52FA4B"
+    },
+    {
+      "path": "beast-invasion/BeastSource.json",
+      "bytes": 140329,
+      "sha256": "EDF73A9142B945827ADFDFA948748A76F1D9257C8087322DEAA2AF145705BF05"
+    },
+    {
+      "path": "beast-invasion/ItemCatalog.bytes",
+      "bytes": 332385,
+      "sha256": "1E19CEE1B16045C23B436F97EAA9CC7DFDAF2770396B9080D5068CD10E79C5DE"
+    },
+    {
+      "path": "beast-invasion/manifest.json",
+      "bytes": 624,
+      "sha256": "D1AA58E23591991948C1582BEA08C1DA4A03D693382CFA4B2D6A6BEFCA40F56D"
+    },
+    {
+      "path": "catalog-manifest.json",
+      "bytes": 582,
+      "sha256": "ABF638863817A48E4C1A923C2A3A4AF9FFB763A38B4A38012B1EE390E0503A12"
+    },
+    {
+      "path": "daily-dungeon-v1/actor-bindings.json",
+      "bytes": 6238,
+      "sha256": "EA8706572A5B04F4A11B0F8BD81C24AF469C81DE35D0D207235CADF2E4D22C1B"
+    },
+    {
+      "path": "daily-dungeon-v1/actors-and-directory.json",
+      "bytes": 470568,
+      "sha256": "7DF4EC84A52FD230A0E548A7D0BA03D45E1E89CA569CD60AFC3976EAFFD707B1"
+    },
+    {
+      "path": "divine-wing-source-v1/DivineWingCatalog.bytes",
+      "bytes": 62972,
+      "sha256": "48BEC08F8E7A36FC898EC7549734175E3E3DD661E8B67FB83084443402DAAC9B"
+    },
+    {
+      "path": "divine-wing-source-v1/ExecutionPolicy.json",
+      "bytes": 1572,
+      "sha256": "60A45BD9A9EAF3F8761314420606C56D2087D5B0CEFB94439C10FE80C1DAA7CE"
+    },
+    {
+      "path": "divine-wing-source-v1/InventoryBoxRules.json",
+      "bytes": 4779,
+      "sha256": "D1D790ED489B82A1618ED55DD8613A2F11D18C5A72A810F3F2390F6E4FC4DD34"
+    },
+    {
+      "path": "divine-wing-source-v1/ItemDefinitions.json",
+      "bytes": 2179,
+      "sha256": "A319F2F6566CFDC6871F4067E2C64A4F1231846ECF66FD3F3C8F93BD9BA4B2B5"
+    },
+    {
+      "path": "divine-wing-source-v1/manifest.json",
+      "bytes": 2497,
+      "sha256": "791D27737C0DD265DF876D732B2C298B396B7C10EE2C3FCC696E49D99BE5ABEB"
+    },
+    {
+      "path": "divine-wing-source-v1/SourceRules.json",
+      "bytes": 10709,
+      "sha256": "4C474AA00CEEAA529A7B4923E08C5584F643316ECA4FF6922B7990324FAE3DA5"
+    },
+    {
+      "path": "divine-wing-source-v1/VisualDefinitions.json",
+      "bytes": 1470,
+      "sha256": "009E20ACEC5F025123FADF0CD46DDD7F4EE0746804C9073F2697C2946B6E2ACD"
+    },
+    {
+      "path": "divinity-source-v1/DivinityCatalog.bytes",
+      "bytes": 3926,
+      "sha256": "5BAF88D6DB66769F58CC4C0441A155AD8B9FD39A77024F97E7243C50F7004E8F"
+    },
+    {
+      "path": "divinity-source-v1/manifest.json",
+      "bytes": 1156,
+      "sha256": "AD9EA77464695891F3B6C6188F33ECD54F34C186199CEAB803441A4C23306D1C"
+    },
+    {
+      "path": "divinity-source-v1/ProtagonistDefinitions.json",
+      "bytes": 367026,
+      "sha256": "099F553D74394EB1FA1E76CBD98049AAEDD93CB0DB51D6AF0A3B81472897B1B2"
+    },
+    {
+      "path": "Douluo.Reborn.Network.dll",
+      "bytes": 44544,
+      "sha256": "59FBAD4696F51434DF2B97A3C53A949ADEBE98BFC1DE2F1AD8E41865AC9E5896"
+    },
+    {
+      "path": "Douluo.Reborn.Protocol.dll",
+      "bytes": 5696000,
+      "sha256": "2BD827AFA78878ED2F918BCC714854D99B26643FE6D596086E09B1E0C575EE98"
+    },
+    {
+      "path": "dragon-treasure-v1/SourceRules.json",
+      "bytes": 17552,
+      "sha256": "6ABEC0B5C5B39CDB4946034DC88BDB577F7A02614FD7788512ABA2806C4CF2C2"
+    },
+    {
+      "path": "dress-source-v1/BattleSource.json",
+      "bytes": 1481016,
+      "sha256": "674796864D3B7D5838C69ABA760AB2EF3229D00EC3EB1864170FF86088D31DA0"
+    },
+    {
+      "path": "dress-source-v1/DressCatalog.bytes",
+      "bytes": 111854,
+      "sha256": "9FB60F7D7681F41A14402C2EC1BBF7CDB100BFFEFF9061E0409616DD285CAFC4"
+    },
+    {
+      "path": "dress-source-v1/ExecutionPolicy.json",
+      "bytes": 947,
+      "sha256": "39B0DBF0262BED36D46EB3256AFCCDEF739BF8E2AF965458EE54764D3AD99095"
+    },
+    {
+      "path": "dress-source-v1/InventoryBoxRules.json",
+      "bytes": 7814,
+      "sha256": "5DB3942382B2D1B0CF8F11BF2564AB592760183142DF6B6B74D5E96E85AB1C92"
+    },
+    {
+      "path": "dress-source-v1/manifest.json",
+      "bytes": 2552,
+      "sha256": "BD5E2946096705947DAAC248623C82A09B11BE5AF18A84786F2B31B2038A6911"
+    },
+    {
+      "path": "dress-source-v1/SourceRules.json",
+      "bytes": 19620,
+      "sha256": "3E267D76E9F62C52E708BD65F17035B4F90B1C029A3FEAAAAA40E71D54939EA6"
+    },
+    {
+      "path": "dungeon-catalog-manifest.json",
+      "bytes": 1203,
+      "sha256": "DE745ED33CD59451035DA2D323ABAC685DC00D29FF8576BE6D30273AC2802D41"
+    },
+    {
+      "path": "DungeonStarBoxes.json",
+      "bytes": 136852,
+      "sha256": "C00387B0C7C3EE3D9B43F730F8E0A11BBB9465515566542956882260C990D4DA"
+    },
+    {
+      "path": "elite-dungeons/client-catalog.json",
+      "bytes": 572,
+      "sha256": "69FA611738532BAFD369FBFFE15AF61065F72995116FBB9F8A16C7D86EFC88D4"
+    },
+    {
+      "path": "elite-dungeons/EliteDungeon.json",
+      "bytes": 2500551,
+      "sha256": "E5C6B89CB4B59E268E12479A953914E43470630B9AB39A3EA606BBE0851AFFBE"
+    },
+    {
+      "path": "elite-dungeons/GameCatalog.bytes",
+      "bytes": 4653785,
+      "sha256": "18AAF587A31E6D12C6E489FE7D50E2255DEF59318B7DBED272EC2746D9334149"
+    },
+    {
+      "path": "elite-dungeons/manifest.json",
+      "bytes": 4062,
+      "sha256": "FB946454A4D61A0D1F1391A0F5852EF06A28C8C5AB19E60B7BC8179E708ECA14"
+    },
+    {
+      "path": "equipment-late-v2/manifest.json",
+      "bytes": 380,
+      "sha256": "5C75B47DC9BEB3C3EFBD1ECC59F253911EF15273CAE501CE43D63A4CF7D05217"
+    },
+    {
+      "path": "equipment-late-v2/Policy.json",
+      "bytes": 33925,
+      "sha256": "81362EAB8882F17B9FC83D220E5E8D3C0793DA579693EDA10340A176D0FF5D9F"
+    },
+    {
+      "path": "equipment-paid-history-v3/policy.json",
+      "bytes": 703,
+      "sha256": "0D7AE51473079E8F40BC2D37C38630B54483310245060C9F981E654B2E37385D"
+    },
+    {
+      "path": "equipment-refinement-crystal-v1/assets/icon/item/40027.png",
+      "bytes": 9162,
+      "sha256": "527D057B40933F3362F2D9C863E3AB5B541AC243EE1893BD7F36C027FF05EF26"
+    },
+    {
+      "path": "equipment-refinement-crystal-v1/bag-shop-catalog.json",
+      "bytes": 852138,
+      "sha256": "36DECC9687873397AF45E69CC1EF86AED3A989EC1ABCE84A3F1C873FA0250EC0"
+    },
+    {
+      "path": "equipment-refinement-crystal-v1/CrystalDefinition.json",
+      "bytes": 341,
+      "sha256": "766AFF460FA23533A79FB59F4861165D995844AD8195002C40B67D91B1FA8235"
+    },
+    {
+      "path": "equipment-refinement-crystal-v1/GameCatalog.bytes",
+      "bytes": 4654323,
+      "sha256": "93FEE4FCCD35D72E7B3814A4B68DD54C40D58D4ED1D30F3766CDE17B2BBFA84B"
+    },
+    {
+      "path": "equipment-refinement-crystal-v1/ItemCatalog.bytes",
+      "bytes": 332502,
+      "sha256": "CCABD3D462AF71B16E7D122E363B7DE819C9FB70C14613FFFBEE4B93D340F6E7"
+    },
+    {
+      "path": "equipment-refinement-crystal-v1/manifest.json",
+      "bytes": 2297,
+      "sha256": "ED07E4CF280E153B3A7739074D774DB69E250EA26B722080EDF991D71EF55680"
+    },
+    {
+      "path": "equipment-refinement-crystal-v1/RefineMaterial.json",
+      "bytes": 46,
+      "sha256": "0697D1320616E8F70AA57AC761D85C440E6D535F2E9C7E1D40F3E221B40DF233"
+    },
+    {
+      "path": "f02-dress-sources-v1/SourceRules.json",
+      "bytes": 3457,
+      "sha256": "CCE4B0BAFA68ED440F81C37F361E6E8C4AB6CDBCD85EA8F801E78A249A2241BA"
+    },
+    {
+      "path": "f25-reward-source.json",
+      "bytes": 95627,
+      "sha256": "CE6B0F6B05F16A773828BD8A4C0400F4BA57A2A8708B4B5C7C965B38E8F3C707"
+    },
+    {
+      "path": "festival-activity-v1/SourceRules.json",
+      "bytes": 93663,
+      "sha256": "57D5F4A52BE517D0C32F3E8E8D8B80FBF66D5E13ABC5B55E753F0F217A0EE500"
+    },
+    {
+      "path": "festival-player-send-v1/SourceRules.json",
+      "bytes": 3372,
+      "sha256": "EBAAA0CB91D8F4B49C5471CCBB5AC669E92496E865853847C054AAC8E7A14D3B"
+    },
+    {
+      "path": "field-fight-v1/SourceRules.json",
+      "bytes": 7268,
+      "sha256": "9BC66A4CE8453A5AAD6B100756DBE25DC1AD757089D7A2A9BB46D35B6C217CC7"
+    },
+    {
+      "path": "foe-invasion-combat-v1/bindings.json",
+      "bytes": 17967,
+      "sha256": "C2A76049F1C75A7E9ECE3F504093CE015E49CC3B0125CF5DAD8DF82E1853C25B"
+    },
+    {
+      "path": "foe-invasion-v1/foes.json",
+      "bytes": 412073,
+      "sha256": "37C4C5D5443E77BE1243E60F5E8455E138F85ABB109A1B7AA2258824F696BAC2"
+    },
+    {
+      "path": "forbidden-land-publication/ForbiddenNativeCatalog.json",
+      "bytes": 788574,
+      "sha256": "ABEA7C9C657176D2E2DE35D36A3B99AC25AFD8943E940B92CCB9A62D46ABB67F"
+    },
+    {
+      "path": "forbidden-land-publication/manifest.json",
+      "bytes": 685,
+      "sha256": "52D6413C2F6DA54B5FD2CFBC7BAEB64A945C986904FFBF761F9BA7E9360AB9ED"
+    },
+    {
+      "path": "forbidden-land/ForbiddenFriendRules.json",
+      "bytes": 974,
+      "sha256": "32D8131A7FA06240056D397941A3B01130A1B9854D906352B4560102E5E374B5"
+    },
+    {
+      "path": "forbidden-land/ForbiddenNativeCatalog.json",
+      "bytes": 788569,
+      "sha256": "A7D29FAA294466BC0F7C82D54044BC28CA1ABC1A8F5D3109BE382446A29FB338"
+    },
+    {
+      "path": "forbidden-land/ForbiddenRules.json",
+      "bytes": 56072,
+      "sha256": "4005353C5CBD43A7E8CD27A0D8A2A5FE59AC7C87FFF8462599B5A2C1864EF99F"
+    },
+    {
+      "path": "forbidden-land/ForbiddenSecretPools.json",
+      "bytes": 6306,
+      "sha256": "414F8AA8231F50E40E29FF467969B74EA09B5433A27204CC0482B2DBA2E768B6"
+    },
+    {
+      "path": "forbidden-land/ForbiddenSource.json",
+      "bytes": 5673390,
+      "sha256": "99049041645AB1DEA7E669F95958C5AAD9501FEA4FB810FA39D71410BF3D4C56"
+    },
+    {
+      "path": "forbidden-land/manifest.json",
+      "bytes": 959,
+      "sha256": "5B474FABCE5462D259FD292007320A01A1B68BF31B5A7C51A619D7803A9CB81E"
+    },
+    {
+      "path": "formation-catalog.json",
+      "bytes": 5376666,
+      "sha256": "5AB72898C14C304E0234AE624A5DB244CB2F3A272E48B31FDE17CE3001DDB1BD"
+    },
+    {
+      "path": "FrameCodec.cs",
+      "bytes": 3130,
+      "sha256": "A39723E91C6F073931269DBAFA51E3CDD153E97CE0F7F32A2AB95CF9EF8DA6DE"
+    },
+    {
+      "path": "FrameHeader.cs",
+      "bytes": 590,
+      "sha256": "8CF5993943D56A48B69DF4F6073039DD6615CDE3F9C4B14B78EEE9B07EE3BFC1"
+    },
+    {
+      "path": "fun-answer-v1/SourceRules.json",
+      "bytes": 46285,
+      "sha256": "52AA9181F71458F2B0C2DD270247F169E8DD1BED7373D1B21C21490110C6792A"
+    },
+    {
+      "path": "GameCatalog.bytes",
+      "bytes": 4356747,
+      "sha256": "292646EA24DF080EF5B8F281A6A10DB8A7D33EE7FF2A4A1B2A9C9947244CF8F1"
+    },
+    {
+      "path": "god-king-v1/manifest.json",
+      "bytes": 2385,
+      "sha256": "DDF685757B71DE0B226A2B496666E315F94B3E97390BE544A99104BE6584489A"
+    },
+    {
+      "path": "god-king-v1/SourceRules.json",
+      "bytes": 16255,
+      "sha256": "996A541D45E11FDE648FAF4CCDB41F875A0A7815D2B883CDAB1F73FA19C50A79"
+    },
+    {
+      "path": "group-dup-v1/export-source.py",
+      "bytes": 7977,
+      "sha256": "BD76B8C564875F31F0D376C9D18328A5A82DF7C071A5A116B55A408A89E8185A"
+    },
+    {
+      "path": "group-dup-v1/GroupDupSource.json",
+      "bytes": 337788,
+      "sha256": "699971C8B9FB4D7E136D5808FB8BE5C81792D898F66821CFDE8BD23B5E38F59E"
+    },
+    {
+      "path": "group-dup-v1/manifest.json",
+      "bytes": 2155,
+      "sha256": "C591F5329D1F1DC390AE1AF2684CA4A09F3B2D6648D9A899DAC3E01FF62A5760"
+    },
+    {
+      "path": "guild-boss-v1/ExecutionPolicy.json",
+      "bytes": 1814,
+      "sha256": "7A7F58F3DA419007FD44C3CA9B47DE37F443258B4899B366F229E0BC8316B58B"
+    },
+    {
+      "path": "guild-boss-v1/SourceCatalog.json",
+      "bytes": 59564,
+      "sha256": "FF6B362141FDA8739319689C3A063585F0755B54C15C147844ACCA9024A2450D"
+    },
+    {
+      "path": "guild-boss-v1/SourceManifest.json",
+      "bytes": 3718,
+      "sha256": "7652394742C3F030C4863AE19B381E30C9E24B03E78E0189CBF6A6CF1E1FBF5B"
+    },
+    {
+      "path": "guild-dungeon-v1/GuildDungeonSource.json",
+      "bytes": 2099312,
+      "sha256": "CCC9B58DD51D631C414C0DCE1681710723591169736480ADE51B3304B51B81C2"
+    },
+    {
+      "path": "guild-dungeon-v1/manifest.json",
+      "bytes": 6253,
+      "sha256": "7746BFA852CB6A9CE505F4612A4621028F58C683837A4F004E23B694CE43EED4"
+    },
+    {
+      "path": "guild-economy-v1/manifest.json",
+      "bytes": 876,
+      "sha256": "29E74F7266B464CA4AD387F9F286E6E545F65176F8C9F09492DC3D16B416CC14"
+    },
+    {
+      "path": "guild-economy-v1/SourceRules.json",
+      "bytes": 59563,
+      "sha256": "4273D002E490F992885BF891A97AA534F243545E6A2549D28387CA285F52DDD5"
+    },
+    {
+      "path": "guild-source-v1/SourceRules.json",
+      "bytes": 163809,
+      "sha256": "C77B0547313428D79B3AE10E3BE2DFC8A70662F80AF13008DEFEF224063C127D"
+    },
+    {
+      "path": "guild-timed-shop-v1/manifest.json",
+      "bytes": 2230,
+      "sha256": "DFC7CFBBB00B7EA4FF8262003CE53FD0C38820F9FF9F35F02CF1FB8D12E34D87"
+    },
+    {
+      "path": "guild-timed-shop-v1/SourceRules.json",
+      "bytes": 79188,
+      "sha256": "EED01530C63561E13978329E3ADE271D749FDC60EA186D9BB55ABACF8087DB66"
+    },
+    {
+      "path": "guild-war-v1/ExecutionPolicy.json",
+      "bytes": 2046,
+      "sha256": "A8AE165A5D18318AEF8E9B8FDDE45332D51CC6EC74A7A51026F0C1A44129DC15"
+    },
+    {
+      "path": "guild-war-v1/SourceCatalog.json",
+      "bytes": 33210,
+      "sha256": "FEEF021F02711FE471FCA88A5EBE283F76D099C69B0B009D933EF582AFB4EF0C"
+    },
+    {
+      "path": "guild-war-v1/SourceManifest.json",
+      "bytes": 3990,
+      "sha256": "5CFB31C02B647894CDC47E65671D6D951A6D6F57F2F8BE3FD5D6E021965378B1"
+    },
+    {
+      "path": "heart-method-shop/manifest.json",
+      "bytes": 159,
+      "sha256": "B8585F20FAAF20710712AB1F2174FF25ACC1ACD6E7A4EDD5C563BC980B55A1EF"
+    },
+    {
+      "path": "heart-method-shop/source-audit.json",
+      "bytes": 954,
+      "sha256": "6A9DA19C1BD745CDDCE38F82582BAF3CF953218D191565CDBEBED5CE2477DE73"
+    },
+    {
+      "path": "heart-method/HeartMethodCatalog.json",
+      "bytes": 54208,
+      "sha256": "FDAEE4E77B79BDA4143EB35BF6B5076F0F650C80ECDEABFE030A7B9E33B54C4B"
+    },
+    {
+      "path": "heart-method/manifest.json",
+      "bytes": 1611,
+      "sha256": "AACAFAA81BC8DEAEF0ABC0C6024B184018EEA1D375D3CE35FBC18464C22267B6"
+    },
+    {
+      "path": "heart-method/OriginalHeartMethodCatalog.json",
+      "bytes": 35369,
+      "sha256": "34E506020FD1CCA975F548906D95376C9419F0D0550949B697579EC9EB39ADAD"
+    },
+    {
+      "path": "heart-method/policy.json",
+      "bytes": 1845,
+      "sha256": "146A2B8A6B22600E15E52C4488EC22083F304B525AF976EA7D4FAE0D9584EEDC"
+    },
+    {
+      "path": "heart-method/source-audit.json",
+      "bytes": 41854,
+      "sha256": "938AC9BFBABCC1D003C4A4E160F3ABE6CB4F1BD3AED808C5EF6E0333E7DA3503"
+    },
+    {
+      "path": "hero-catalog-manifest.json",
+      "bytes": 440,
+      "sha256": "B20B79007F554C8D3F73CB1AA890D6F271A0B9C8AE8EFABA8AD76AAF5884C17F"
+    },
+    {
+      "path": "hidden-weapon-source-v1/BattleSource.json",
+      "bytes": 293139,
+      "sha256": "18FD7F56A562409FAF9B3F3024175BC415FD7ACA0B69C1A8F5FC5584B84322D7"
+    },
+    {
+      "path": "hidden-weapon-source-v1/ExecutionPolicy.json",
+      "bytes": 1558,
+      "sha256": "1A356189CFC35660654C61F3EE706F60AF6D21C15FD46A926A95ADA1CA8C2376"
+    },
+    {
+      "path": "hidden-weapon-source-v1/HiddenWeaponCatalog.bytes",
+      "bytes": 247587,
+      "sha256": "EEB308FB2599E62C1E8AFDD20FA4486489989271F9597C010637A8B35137CF26"
+    },
+    {
+      "path": "hidden-weapon-source-v1/manifest.json",
+      "bytes": 1122,
+      "sha256": "71C201856BA3AD00EE9902821C258ACC97F4B80ECB398C04BE7969D021DDA93C"
+    },
+    {
+      "path": "historical-awakening-boxes/identity-audit.json",
+      "bytes": 18710,
+      "sha256": "2C91C72FC0CA2E2E5E5FCC72BD8E03C1CD5BB4B9B411E661DFB0145A12D150B4"
+    },
+    {
+      "path": "historical-awakening-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "historical-awakening-boxes/manifest.json",
+      "bytes": 802,
+      "sha256": "BF0BE35BBC59BF718401FB038A55E2276638BFA5363FD2E0A8169DEE58D241DB"
+    },
+    {
+      "path": "historical-awakening-boxes/RandomBoxRules.json",
+      "bytes": 4226,
+      "sha256": "41B72352AC767718CF80F12B759AAA4E1828D96CDA0731486B621BFDAB0C4F05"
+    },
+    {
+      "path": "historical-currency-boxes/identity-audit.json",
+      "bytes": 6717,
+      "sha256": "4B51B2250B9A51E47F8D2B2FA9512CF538F0BF716EB7386553173786D1D56EEF"
+    },
+    {
+      "path": "historical-currency-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "historical-currency-boxes/manifest.json",
+      "bytes": 785,
+      "sha256": "70728C216D9D3AA582BDD20E762DD369C6A252B2A9B73011F6D09DDFD048E2EC"
+    },
+    {
+      "path": "historical-currency-boxes/RandomBoxRules.json",
+      "bytes": 3425,
+      "sha256": "267F946092FF51DD475700EA574017A6C1C5CC5D24399005F325C496BF33414E"
+    },
+    {
+      "path": "historical-equipment-recovery/GameCatalog.bytes",
+      "bytes": 4646635,
+      "sha256": "4ED5E7492A3120A47111938E6D64E5C8C13A945EACF182321B793EB5698895AE"
+    },
+    {
+      "path": "historical-equipment-recovery/manifest.json",
+      "bytes": 2274,
+      "sha256": "FE4BA9514172A2BC790A3BBEC54D85AFAE85AD3B302827623739F9DBF4B01432"
+    },
+    {
+      "path": "historical-equipment-recovery/source-audit.json",
+      "bytes": 2314,
+      "sha256": "AFFC05BE99625F7208DFFA35C845F42E504AEFD1FC4E076AEFE4062E982F4D8E"
+    },
+    {
+      "path": "historical-normal-shops/manifest.json",
+      "bytes": 477,
+      "sha256": "1E9F4D6321E1C746F3E9D429EB2E21070B208F0657AEFFA2971652DAA11AFA27"
+    },
+    {
+      "path": "historical-normal-shops/NormalShopRules.json",
+      "bytes": 11667,
+      "sha256": "97A73D817D8A74FCD95FFA516D3E9F3E162FB48E164EA5D67D3FB23ADD35EEF3"
+    },
+    {
+      "path": "historical-normal-shops/source-audit.json",
+      "bytes": 4596,
+      "sha256": "F4B561B7189B5D2B82F3ED071E14DBB36AB91F02AB1E0CD578926BCBC325AA50"
+    },
+    {
+      "path": "historical-partner-boxes/identity-audit.json",
+      "bytes": 15669,
+      "sha256": "5A988575C02296A320932486B5700021CA21B768F6110572FA1DA96856C69AAF"
+    },
+    {
+      "path": "historical-partner-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "historical-partner-boxes/manifest.json",
+      "bytes": 808,
+      "sha256": "BD803EA7639C5D578D0C5B5B972243060AB2F1C92DFE3B5C4ED29D3A0BF9D50A"
+    },
+    {
+      "path": "historical-partner-boxes/RandomBoxRules.json",
+      "bytes": 11682,
+      "sha256": "DC6D8A87BDCD64E9448D79183F6A54595CE13375707A416D4A83232A0DB0ED72"
+    },
+    {
+      "path": "historical-supply-boxes/identity-audit.json",
+      "bytes": 39940,
+      "sha256": "76017FA1F5DF727C2FC76731228C1DB947904E73FBD252F77181D4686D3F0E53"
+    },
+    {
+      "path": "historical-supply-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "historical-supply-boxes/manifest.json",
+      "bytes": 832,
+      "sha256": "02684204901F64D5D63585312F7352314B0BC23465400363B3CECC6A5970D58E"
+    },
+    {
+      "path": "historical-supply-boxes/RandomBoxRules.json",
+      "bytes": 37797,
+      "sha256": "B601A973C9995624BAF6884B44B8FC5FDFA8FE560AEC6929C3E4F756C1D772D6"
+    },
+    {
+      "path": "horse-racing-v1/SourceRules.json",
+      "bytes": 189471,
+      "sha256": "DC77E7436101424EA8F44376815E2B4DF37C2CA4F59E9DDD5B047F8CD7A25B37"
+    },
+    {
+      "path": "horse-racing-v2/SourceProof.json",
+      "bytes": 24128,
+      "sha256": "4E6AB11AF60BA4FC539DE022D38CABB13643208B0B1A00026C01E36D2F2A0FC6"
+    },
+    {
+      "path": "ItemCatalog.bytes",
+      "bytes": 314733,
+      "sha256": "B3781DFC29DACDE1F9D2429D7D8DE9301633D2CBE1E76221F3635B6FA22B1D88"
+    },
+    {
+      "path": "level-gift-diamond-v1/SourceTiers.json",
+      "bytes": 4388,
+      "sha256": "99950DE56118FCC5DB1A6AA7B1DAF5135362E31F9629155F256C5F64ED7766A5"
+    },
+    {
+      "path": "level-gift-exchange-v1/SourceTiers.json",
+      "bytes": 17271,
+      "sha256": "96F26DED411E75D73C1C1FB64B108237F402A4A597333C3718B8679DD080C9D7"
+    },
+    {
+      "path": "lucky-draw-v1/SourceRules.json",
+      "bytes": 6186,
+      "sha256": "BA71B56CB5817F8BF5603B24DA5C232363F073395741734F9DAE051159CC9CC6"
+    },
+    {
+      "path": "manifest.json",
+      "bytes": 615,
+      "sha256": "2853490878EF56FF7D4087FD4FC2EF90C74455D3EF99414D0F81D0C7146CA62A"
+    },
+    {
+      "path": "memory-dungeon-client-v1/GameCatalog.bytes",
+      "bytes": 4654313,
+      "sha256": "CEC9859FA631728CCBA00ECF38F3058E42343C0441429A56741CA76C201CE609"
+    },
+    {
+      "path": "memory-dungeon-client-v1/manifest.json",
+      "bytes": 739,
+      "sha256": "B983601D44B793028762FA18C24E066956453F1D722180089B602C85814A1B52"
+    },
+    {
+      "path": "memory-dungeon-client-v1/source-audit.json",
+      "bytes": 262136,
+      "sha256": "063D8FE0C6045545E04CFF775A605BD3124ECA5F04C416F4C13A0AFDFB70FE3D"
+    },
+    {
+      "path": "memory-dungeon-execution-v1/fusion-source-bindings.json",
+      "bytes": 49797,
+      "sha256": "ECB72E239133A8B569D48E1AD5B12A86AF18324F112B806C7258F855328F38FD"
+    },
+    {
+      "path": "memory-dungeon-execution-v1/manifest.json",
+      "bytes": 3268,
+      "sha256": "921095F16AEAC48F1E3D7579FF32234D133059DAD463BEEB7EA8035D5163FA43"
+    },
+    {
+      "path": "memory-dungeon-source-v1/manifest.json",
+      "bytes": 6053,
+      "sha256": "CD6D738C41B6A88A1E42222040DB8FE72BC44663BC1B8D280ECF8054CB018E86"
+    },
+    {
+      "path": "memory-dungeon-source-v1/MemoryDungeonSource.json",
+      "bytes": 7802056,
+      "sha256": "440777A7865C2E870E12555BA42F805C6E170BBE87AB4C9DC2F42DD1E93219AA"
+    },
+    {
+      "path": "midas/manifest.json",
+      "bytes": 353,
+      "sha256": "1884B5CB8C500B54C2EE47663318C2241A1E6574A6128FD41D06DE039408ED1B"
+    },
+    {
+      "path": "midas/MidasRules.json",
+      "bytes": 43255,
+      "sha256": "7C5B12AD3E2DABF89986C87CC6C206C1883384CBB79BCF10326072546EE16A97"
+    },
+    {
+      "path": "midas/source-audit.json",
+      "bytes": 496,
+      "sha256": "ECE337200CA551D16E39F3F08CCBE163813B0F566777A7DCC6029BAD4E50D269"
+    },
+    {
+      "path": "mine-local-rules/actor-bindings.json",
+      "bytes": 17219925,
+      "sha256": "6A0962F57292C037DEC8DF5A9D0BD1C7028C968DB53BFFFBC120281759042223"
+    },
+    {
+      "path": "mine-local-rules/formations.json",
+      "bytes": 926405,
+      "sha256": "6CB5355B85A64C9AC3F8E9C30BA6C9AC78F298CE657038FF7882A78043335C07"
+    },
+    {
+      "path": "mine-local-rules/fusion-audit.json",
+      "bytes": 1033378,
+      "sha256": "2FD9E95CDFBC39AF1937916BD178CE1154492D8434637DEFEAC4ABAAC912D109"
+    },
+    {
+      "path": "mine-local-rules/manifest.json",
+      "bytes": 2472,
+      "sha256": "B44A67A8AA7BB8A22B5A1B8607FE08ADA868A1EC2F057889049B8F1F22729C93"
+    },
+    {
+      "path": "mine-local-rules/monsters.json",
+      "bytes": 3745904,
+      "sha256": "E304873270456021935A7AC5E4FE5A2ACAFF7248ADC91A80200123D765B22481"
+    },
+    {
+      "path": "mine-local-rules/parsed-tables.json",
+      "bytes": 3729170,
+      "sha256": "934AA09B7065A7A3B60E50178D1AA8141A3BABA0FF902699561A78D081C77737"
+    },
+    {
+      "path": "mine-local-rules/skill-bindings.json",
+      "bytes": 674993,
+      "sha256": "2C311E730F50368CB4DAE88085AB0862C23AB65A3A3F4C9BEA78454A1C52ACDE"
+    },
+    {
+      "path": "mine-local-rules/skill-effects.json",
+      "bytes": 154921,
+      "sha256": "19ED000AFF52708F547DE041B3EE73A6DD32D84C78A5438DBCF3EB3ADEC5B50A"
+    },
+    {
+      "path": "mine-local-rules/skills.json",
+      "bytes": 299266,
+      "sha256": "FC48799CE337F90C4C4C68065A4FF715A05225B3BF51465CBE7953A7FF8CEDA4"
+    },
+    {
+      "path": "month-card-v1/SourceRules.json",
+      "bytes": 809,
+      "sha256": "BBA9C61FF292F45C221B6B6EA56BE6A946B4F8B5314A2DDB81B496FFB7B3040C"
+    },
+    {
+      "path": "Newtonsoft.Json.dll",
+      "bytes": 688128,
+      "sha256": "2B261A173ED80B6FCF8976D16A4D95F32B5743A0FAA0015D7C3F4F7FE6A4A129"
+    },
+    {
+      "path": "night-market-buffs-v1/SourceRules.json",
+      "bytes": 12395,
+      "sha256": "A16D5CC66DD7723342ACA62CE236FE5A30CF82F245B3EBA59420D76821D711E6"
+    },
+    {
+      "path": "night-market-v1/SourceRules.json",
+      "bytes": 85845,
+      "sha256": "4D25905DC28B70489E2F3B5388B1C239D5C8187814A7BB2AF7FD916C6173D818"
+    },
+    {
+      "path": "night-market-vouchers-v1/SourceRules.json",
+      "bytes": 1030,
+      "sha256": "1010C6EB41B6001B2C685E1E6F7A08BB625508F80AB2830E4C81682841E39DE0"
+    },
+    {
+      "path": "normal-acquisition-client/GameCatalog.bytes",
+      "bytes": 4646623,
+      "sha256": "C2D95AFF23EB13EB61E54D9C25DB6C911716E9D78CF1379751AAFBE8F56DF573"
+    },
+    {
+      "path": "normal-acquisition-client/manifest.json",
+      "bytes": 918,
+      "sha256": "A4788E7C50AAA6DCC374F145DABF7AFC5DA519046A07AC59A00BC2D15DAB05A7"
+    },
+    {
+      "path": "normal-acquisition-client/source-audit.json",
+      "bytes": 3438703,
+      "sha256": "1C8D824A360CE91F071051C5EE99C432ABE19D9C255B6CB9642C6E632C145C1B"
+    },
+    {
+      "path": "opening-fund-v1/SourceRules.json",
+      "bytes": 3538,
+      "sha256": "2705AF833D157C562FC3D74F0DF2A6D5D1EF22F707D2C009BF6116B102C314FC"
+    },
+    {
+      "path": "partner-choice-remainder-v1/InventoryBoxRules.json",
+      "bytes": 22854,
+      "sha256": "0EE656A03754B0CCA435DCB3C9F19338E35DDCA36D5BD47828D788FD4F56FC23"
+    },
+    {
+      "path": "partner-choice-remainder-v1/manifest.json",
+      "bytes": 2061,
+      "sha256": "324428C7E6DDE3943E6DF8759A91DDC8FBEEAC2C5A93DA86703EA76C2F24035D"
+    },
+    {
+      "path": "partner-development-catalog.json",
+      "bytes": 2481796,
+      "sha256": "07AA8F8EFD7B94337315EDA93D4C2EC16356ADBADC35BA88913C19D199EAB430"
+    },
+    {
+      "path": "partner-recovery-v1/RecoveryRules.json",
+      "bytes": 1383,
+      "sha256": "B64C1578FDF0D50296736508D19E45414C56DC9018C62DA1BC99C0C1256434BE"
+    },
+    {
+      "path": "peak-road-v1/SourceRules.json",
+      "bytes": 28676,
+      "sha256": "19B2B023C0E80347E6D2613A0E080B23E29AE6DBC3FA2EDCACC89D1ED3DF37E1"
+    },
+    {
+      "path": "player-levelup-catalog.json",
+      "bytes": 147148,
+      "sha256": "EEF4AE8BF8B66594355126C345627B1EF4DF8F37B8A69EC5F9654A5744BC6292"
+    },
+    {
+      "path": "PlayerExperienceCatalog.bytes",
+      "bytes": 4408,
+      "sha256": "CA7B8D6778385E5A3479B0A0CB27CF6740DE3DB094DFE7542F795CE0D0A757F8"
+    },
+    {
+      "path": "premium-roulette-v1/RoulettePools.json",
+      "bytes": 4513,
+      "sha256": "A74C068B1670AD18A290F12AA92CB3F7F4A1496C898AB470BBEFA53FDFF74B8F"
+    },
+    {
+      "path": "private-shops/manifest.json",
+      "bytes": 474,
+      "sha256": "0F53781FE1F3C922855ADEA04B71A7A1E5E1C9850F95EDD9AA19145173EF981D"
+    },
+    {
+      "path": "private-shops/PrivateShopRules.json",
+      "bytes": 90403,
+      "sha256": "6C07DCE0EC24E058CF4A56A933FA75A4B32F3B1AB90C19D7BB506B1E03A73B3C"
+    },
+    {
+      "path": "private-shops/source-audit.json",
+      "bytes": 258699,
+      "sha256": "9E29AA60AB275040760EA09D9331A0D787A004E16D495A9FCFE73C74CFB79579"
+    },
+    {
+      "path": "privilege-investment-v1/SourceRules.json",
+      "bytes": 4389,
+      "sha256": "3D67F2A5013F94B12C63B1B5E46586191905745C03200F201B040D7FA884AB1C"
+    },
+    {
+      "path": "promotion-shop-v1/manifest.json",
+      "bytes": 3423,
+      "sha256": "3299B621CD141219C1EDC874195EEBAD64D88EFB914F199E2388178A012CA944"
+    },
+    {
+      "path": "promotion-shop-v1/SourceRules.json",
+      "bytes": 1911,
+      "sha256": "0EE4148F40508BC82EC79C5B0CD51FB1F7052C25CBD082BD99BE5BA57AC10F58"
+    },
+    {
+      "path": "recruit-u06-v1/Rules.json",
+      "bytes": 109411,
+      "sha256": "149FF73CFC154587EC676826A60FCA6E6AABAFC3F1FD99C71CADD46F6C0CB27E"
+    },
+    {
+      "path": "red-partner-choice-v1/InventoryBoxRules.json",
+      "bytes": 1757,
+      "sha256": "17E72901CF561EB6DD3D5A6A619BD9A3C5EC02AC344D075C27F6D880E6DD5AB9"
+    },
+    {
+      "path": "red-partner-choice-v1/manifest.json",
+      "bytes": 837,
+      "sha256": "0493DC8F912D2B211ACC7BEF9591450B799CFEBC898C77EB7274DEF39D51E760"
+    },
+    {
+      "path": "remaining-inventory-activity-boxes/identity-audit.json",
+      "bytes": 39042,
+      "sha256": "7ABD5FDE2BB0669A9583EE9792C031F7971CFF9946D62A1623647BDC01270523"
+    },
+    {
+      "path": "remaining-inventory-activity-boxes/InventoryBoxRules.json",
+      "bytes": 65672,
+      "sha256": "21266F3A3012C506EBDA408AB4F23667DFE1C27C03C5FC48CD0E718CFB574A3B"
+    },
+    {
+      "path": "remaining-inventory-activity-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "remaining-inventory-activity-boxes/manifest.json",
+      "bytes": 747,
+      "sha256": "D855A38C9422D3E56801D7D5D7FCFA9D5D7480E67ED263607B79C79AB7E03501"
+    },
+    {
+      "path": "remaining-inventory-b03-boxes/identity-audit.json",
+      "bytes": 42849,
+      "sha256": "00D9D58355CE430D367961511727EAAA298AD512D82BBE41D7FE12ACE5902AB1"
+    },
+    {
+      "path": "remaining-inventory-b03-boxes/InventoryBoxRules.json",
+      "bytes": 21376,
+      "sha256": "4731E888B2924A1B41E324F4B5BE4071F05B036182A9AB9670838FA399D4FBA0"
+    },
+    {
+      "path": "remaining-inventory-b03-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "remaining-inventory-b03-boxes/manifest.json",
+      "bytes": 733,
+      "sha256": "CAA08BB0568BDB4CDAAFECA64FCB966223E2B476074341470F9F72DE9996A8F1"
+    },
+    {
+      "path": "remaining-inventory-identity-boxes/identity-audit.json",
+      "bytes": 31723,
+      "sha256": "899768588AC7627C812C1189EF2FD08B806CAE65CAE0A9058930B483ED583D0E"
+    },
+    {
+      "path": "remaining-inventory-identity-boxes/InventoryBoxRules.json",
+      "bytes": 36473,
+      "sha256": "285C44B728FB6DED1E0F0319035BD3207E8C489901BCF7015B6E5BD22D915127"
+    },
+    {
+      "path": "remaining-inventory-identity-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "remaining-inventory-identity-boxes/manifest.json",
+      "bytes": 740,
+      "sha256": "20C2535D60E5A4C08E88110E372D62EEA12A2B146B3D6E2BC715851E3E4F4964"
+    },
+    {
+      "path": "remaining-inventory-source-boxes/identity-audit.json",
+      "bytes": 275453,
+      "sha256": "11CC93CA95FC5486ED6D44A4C7EAB9BF7394411BF21FB2174A23BAE2114AB1AB"
+    },
+    {
+      "path": "remaining-inventory-source-boxes/InventoryBoxRules.json",
+      "bytes": 380187,
+      "sha256": "E3248CBFD5139D6EE7EDAED8118E26DEBECC1C2D856153680D95F20D2E3B0E71"
+    },
+    {
+      "path": "remaining-inventory-source-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "remaining-inventory-source-boxes/manifest.json",
+      "bytes": 740,
+      "sha256": "32FCDAED7C90112B856B5A6A50122274A5619B29514A1A14E43D4C17D2337087"
+    },
+    {
+      "path": "remaining-inventory-weight-boxes/identity-audit.json",
+      "bytes": 13191,
+      "sha256": "BB458CB77F23AD1CAFABFC3B7841E53A547AC965A452838CE499A1F14152FCED"
+    },
+    {
+      "path": "remaining-inventory-weight-boxes/InventoryBoxRules.json",
+      "bytes": 25948,
+      "sha256": "E01FB8E5B209CB98794D6D20C478526473A621A60037EEE6E920ECBA1AA1CAA7"
+    },
+    {
+      "path": "remaining-inventory-weight-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "remaining-inventory-weight-boxes/manifest.json",
+      "bytes": 743,
+      "sha256": "11F2FAAEAA79E3E8E8408F3BD7A21D7C8E640B486EB21DB0C34107016FDB2958"
+    },
+    {
+      "path": "sausage-feast-v1/Source.json",
+      "bytes": 887,
+      "sha256": "602CF3C04FBC643C1F565AB8606DCAAAFE0C7778CCBB35055FF568035676D110"
+    },
+    {
+      "path": "sea-trial-round1-v1/achievement-task-definitions.json",
+      "bytes": 3985,
+      "sha256": "AAF211CC1828ABB0A594853B4410FA57F18B8C91356BB2FFD36366C02EF5CB56"
+    },
+    {
+      "path": "sea-trial-round1-v1/achievements-all8.json",
+      "bytes": 15072,
+      "sha256": "708C7E2CB2FF26543E473CCA48733FC5A8FF7880A2FFFEE56FC5AA7CDEF2BD5F"
+    },
+    {
+      "path": "sea-trial-round1-v1/business-contract.json",
+      "bytes": 4712,
+      "sha256": "1681DCDEB6BFC4F86658B7C557693AA5E2FACAC8DEC3546BB7CC845789F34194"
+    },
+    {
+      "path": "sea-trial-round1-v1/checkpoint-boxes-all8.json",
+      "bytes": 4789,
+      "sha256": "0C7C0A6F8640185EC9EE0C05087F3F57196BD716DADFBB6FDCFD953741F0BE99"
+    },
+    {
+      "path": "sea-trial-round1-v1/enemy-formations-all64.json",
+      "bytes": 12357,
+      "sha256": "9CD777FCBA1F02205E385D2B2905381D51F216670732E0266C63D4442FACCBB1"
+    },
+    {
+      "path": "sea-trial-round1-v1/enemy-monsters-all192.json",
+      "bytes": 138776,
+      "sha256": "13B1A749A96EF4284FE1ECF3CEA751F90FB822F996FF288889BE257EF15415E7"
+    },
+    {
+      "path": "sea-trial-round1-v1/enemy-skills-all118.json",
+      "bytes": 143258,
+      "sha256": "3333229A1ED98504F491381783D33244547448B987BCDE293EFFB0C55FB84F2F"
+    },
+    {
+      "path": "sea-trial-round1-v1/goal-rewards-all192.json",
+      "bytes": 68341,
+      "sha256": "81F15E32AA12D66471314C49E2680BD902A698D40C6266FCC15A2F6D4A0C7B45"
+    },
+    {
+      "path": "sea-trial-round1-v1/initial-anger-source-all192.json",
+      "bytes": 23207,
+      "sha256": "E9F2B4C30BFF64ADF743EEAE8D2B5ECF5598FC8986FAAFE5D250218738594F18"
+    },
+    {
+      "path": "sea-trial-round1-v1/manifest.json",
+      "bytes": 2078,
+      "sha256": "3169D9E8469A024476453D2645176B44D04A411149BB9C90AB64C586E540BF63"
+    },
+    {
+      "path": "sea-trial-round1-v1/shop-offers-all22.json",
+      "bytes": 19579,
+      "sha256": "6194784A2C23E1070232AF3EAAFCD1045EF109B02F1AB73D137E6403CA1DDC49"
+    },
+    {
+      "path": "sea-trial-round1-v1/source-selected-growth-bindings.json",
+      "bytes": 3349,
+      "sha256": "B4521A4C5C998DE90A28C52D23B69E648BECFE3CFBBD53E9FD40A6E8205892D7"
+    },
+    {
+      "path": "sea-trial-round1-v1/source-skill-effects-complete-table.json",
+      "bytes": 604259,
+      "sha256": "B53C0CCA44A77DE70562421F400ED99A964B0372BCD66091C091B061C7BDF4FE"
+    },
+    {
+      "path": "sea-trial-round1-v1/stages-all64.json",
+      "bytes": 127560,
+      "sha256": "8E5B4C63801D91195E96E5FFD616277F7E6C47D6FBF9C6B67647F038EF3BEA49"
+    },
+    {
+      "path": "seven-day-rebate-v1/SourceRules.json",
+      "bytes": 908,
+      "sha256": "148905570FC9F5719E3D3568E92EE7C851497A8183308EC4B58D8F60A16E62D8"
+    },
+    {
+      "path": "ShopCatalog.bytes",
+      "bytes": 33448,
+      "sha256": "DC6397D1431C81576F422433272FDA2BA7ADE783B91F3D7DA6D466A75C90A468"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/basic/178.png",
+      "bytes": 9004,
+      "sha256": "68A8673AF425714E82F0E5B1D61939503AA393BAF93AE69CD94B81F28A949EBC"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/basic/179.png",
+      "bytes": 8635,
+      "sha256": "9E8EB3CCE0624E4F18ADE30A36AAB05A466FDC1D7CC7E6556A16EF328ABA22FD"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/basic/180.png",
+      "bytes": 8121,
+      "sha256": "41A4F5A843AAB6428ED1DB6889D53FEFA04764108CD0BF62486EDB4C33330C67"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/40057.png",
+      "bytes": 6342,
+      "sha256": "17807D77DE2161F3C1E52F8531D6000884CB06C143DE2C739694F13A07D4EBC7"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/40180.png",
+      "bytes": 5597,
+      "sha256": "2B62361B081324F65D50253A2FB32317AB87AAF86A3D4225C262235C8148750E"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/40228.png",
+      "bytes": 7252,
+      "sha256": "368751987DF1DEC47E9BFD60EFEF208D106D8B7AEC0C778F44AB9C7E8F1739E8"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/40240.png",
+      "bytes": 4831,
+      "sha256": "FC480B5F56D562EAFED3BDC429F1AD3E51A96622CC0CB577F17E18C071E47731"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/40252.png",
+      "bytes": 5114,
+      "sha256": "2A3B4F1D132222848C5B46B07117B7EE6C5825FB5407FAEAC09F9E4D04F196B9"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/40369.png",
+      "bytes": 3699,
+      "sha256": "596A029763E450EB65FA0B8F972FF8F8EBBA17D14CDBCE51A7CD1086A468502D"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/40526.png",
+      "bytes": 9344,
+      "sha256": "A350F30A13AB39518CA6CD53F3D790BDC1D4BCC11AA05E6F17805A70777B8B5B"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/40630.png",
+      "bytes": 13780,
+      "sha256": "64B77CE52A60E7858FA0D6A3C77BF72EFE71FC44A87A4F417F0A46C41537A58C"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/40631.png",
+      "bytes": 3872,
+      "sha256": "748E7F3C6586B76D23731D1B8705B50D58655B7FA66A857F6B6AE4F2F3FC5412"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/60001.png",
+      "bytes": 6141,
+      "sha256": "195E777923DB3E17321D33310B2127BE8C83694E333B9306E67BF38280445624"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/60002.png",
+      "bytes": 8081,
+      "sha256": "54BEBF758F52F913626E14D7D090D379077DF676C9876356E71C7F345B5DB3B0"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/banxia/item/60003.png",
+      "bytes": 9479,
+      "sha256": "EADE691A6FEA2D498A1B048618CB52D5E7388C9E2F54019F6E46088DD0C35358"
+    },
+    {
+      "path": "six-box-client-v1/assets/icon/item/40027.png",
+      "bytes": 9162,
+      "sha256": "527D057B40933F3362F2D9C863E3AB5B541AC243EE1893BD7F36C027FF05EF26"
+    },
+    {
+      "path": "six-box-client-v1/bag-shop-catalog.json",
+      "bytes": 861839,
+      "sha256": "DD6F076D8EC61B4877922C6D26629C8C3503F058613A281A112330EF91AE5614"
+    },
+    {
+      "path": "six-box-client-v1/GameCatalog.bytes",
+      "bytes": 4654323,
+      "sha256": "93FEE4FCCD35D72E7B3814A4B68DD54C40D58D4ED1D30F3766CDE17B2BBFA84B"
+    },
+    {
+      "path": "six-box-client-v1/ItemCatalog.bytes",
+      "bytes": 335040,
+      "sha256": "7B0754034D276B546D72F8C2332648F8A83DCFF009976AA709CE02A1FF522C4E"
+    },
+    {
+      "path": "six-box-client-v1/manifest.json",
+      "bytes": 2789,
+      "sha256": "11FAABAA93A71305E60A03F42FF700B5F28177DE5B47BA92F7C4497B7CDBE7C5"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/basic/178.png",
+      "bytes": 9004,
+      "sha256": "68A8673AF425714E82F0E5B1D61939503AA393BAF93AE69CD94B81F28A949EBC"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/basic/179.png",
+      "bytes": 8635,
+      "sha256": "9E8EB3CCE0624E4F18ADE30A36AAB05A466FDC1D7CC7E6556A16EF328ABA22FD"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/basic/180.png",
+      "bytes": 8121,
+      "sha256": "41A4F5A843AAB6428ED1DB6889D53FEFA04764108CD0BF62486EDB4C33330C67"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/40057.png",
+      "bytes": 6342,
+      "sha256": "17807D77DE2161F3C1E52F8531D6000884CB06C143DE2C739694F13A07D4EBC7"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/40180.png",
+      "bytes": 5597,
+      "sha256": "2B62361B081324F65D50253A2FB32317AB87AAF86A3D4225C262235C8148750E"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/40228.png",
+      "bytes": 7252,
+      "sha256": "368751987DF1DEC47E9BFD60EFEF208D106D8B7AEC0C778F44AB9C7E8F1739E8"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/40240.png",
+      "bytes": 4831,
+      "sha256": "FC480B5F56D562EAFED3BDC429F1AD3E51A96622CC0CB577F17E18C071E47731"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/40252.png",
+      "bytes": 5114,
+      "sha256": "2A3B4F1D132222848C5B46B07117B7EE6C5825FB5407FAEAC09F9E4D04F196B9"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/40369.png",
+      "bytes": 3699,
+      "sha256": "596A029763E450EB65FA0B8F972FF8F8EBBA17D14CDBCE51A7CD1086A468502D"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/40526.png",
+      "bytes": 9344,
+      "sha256": "A350F30A13AB39518CA6CD53F3D790BDC1D4BCC11AA05E6F17805A70777B8B5B"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/40630.png",
+      "bytes": 13780,
+      "sha256": "64B77CE52A60E7858FA0D6A3C77BF72EFE71FC44A87A4F417F0A46C41537A58C"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/40631.png",
+      "bytes": 3872,
+      "sha256": "748E7F3C6586B76D23731D1B8705B50D58655B7FA66A857F6B6AE4F2F3FC5412"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/60001.png",
+      "bytes": 6141,
+      "sha256": "195E777923DB3E17321D33310B2127BE8C83694E333B9306E67BF38280445624"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/60002.png",
+      "bytes": 8081,
+      "sha256": "54BEBF758F52F913626E14D7D090D379077DF676C9876356E71C7F345B5DB3B0"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/banxia/item/60003.png",
+      "bytes": 9479,
+      "sha256": "EADE691A6FEA2D498A1B048618CB52D5E7388C9E2F54019F6E46088DD0C35358"
+    },
+    {
+      "path": "six-box-dependencies-v1/assets/icon/item/40027.png",
+      "bytes": 9162,
+      "sha256": "527D057B40933F3362F2D9C863E3AB5B541AC243EE1893BD7F36C027FF05EF26"
+    },
+    {
+      "path": "six-box-dependencies-v1/DependencyBoxRules.json",
+      "bytes": 7611,
+      "sha256": "A38A48F9FB1854873B1AFADAB163477AE830A6EF77FC9B6AB1104EE00744FEB3"
+    },
+    {
+      "path": "six-box-dependencies-v1/DependencyEconomy.json",
+      "bytes": 20192,
+      "sha256": "46194C8D6460F7EF790F61AB12C4094FF328E58E70155CE6D41684097CF1FE06"
+    },
+    {
+      "path": "six-box-dependencies-v1/identity-audit.json",
+      "bytes": 17502,
+      "sha256": "15649EA0C9283CCD25C1447792FCC0FD6F50D51C1D03EB4B340D359B322F5601"
+    },
+    {
+      "path": "six-box-dependencies-v1/InventoryBoxRules.json",
+      "bytes": 25183,
+      "sha256": "75A60DC47696872F7F526E6A26DD15FEFB0B3ADFFD11EF05D182E512EFE49B33"
+    },
+    {
+      "path": "six-box-dependencies-v1/ItemDefinitions.json",
+      "bytes": 7267,
+      "sha256": "A359FE570D3BD1F9791EFA73816643281C8734F0D59BC73C0D6F8FE9C466747D"
+    },
+    {
+      "path": "six-box-dependencies-v1/manifest.json",
+      "bytes": 3611,
+      "sha256": "808FF5EB4A1EA653F48B050376302616E7313645F1C471BA62AEDAE659831FA4"
+    },
+    {
+      "path": "six-box-dependencies-v1/source-images/icon/item/40057.pvr.ccz",
+      "bytes": 5025,
+      "sha256": "9299A0252E15D874C670BE0F86A3D38788245F9BB90D63611B4618995DA41CB8"
+    },
+    {
+      "path": "six-box-dependencies-v1/source-images/icon/item/40180.pvr.ccz",
+      "bytes": 4528,
+      "sha256": "FD2AD77A5902E057895F91B0E73B89A5C42329F6CD8AD598D129E88E0527CA4C"
+    },
+    {
+      "path": "six-box-dependencies-v1/source-images/icon/item/40228.pvr.ccz",
+      "bytes": 5397,
+      "sha256": "D59E1AA2484D3C95B57D616EB6C52C00F85BD17102E80E069B20DA3EF4998013"
+    },
+    {
+      "path": "six-box-dependencies-v1/source-images/icon/item/40240.pvr.ccz",
+      "bytes": 3752,
+      "sha256": "E06B5117AC1780F8CF9D1AF7FE2DBA5CDDFACAD78B6C2364FE1EE6FD13D253C4"
+    },
+    {
+      "path": "six-box-dependencies-v1/source-images/icon/item/40252.pvr.ccz",
+      "bytes": 3901,
+      "sha256": "50DE0788AF6552A50E293DD881869042BF3957B25F411AC3E8995C9FDDB56FA9"
+    },
+    {
+      "path": "six-box-dependencies-v1/source-images/icon/item/40526.pvr.ccz",
+      "bytes": 7181,
+      "sha256": "4987AD93E76BF10A0D0828E1E5B551CEF0BF0999D367A575525AC66CF425845B"
+    },
+    {
+      "path": "six-box-dependencies-v1/VisualDefinitions.json",
+      "bytes": 9134,
+      "sha256": "84483289A0C7F2D87DFAB76A3A30EF859EC326C27F62D849D73BCD1ECEB5FECE"
+    },
+    {
+      "path": "soul-bone-fragment-boxes/FragmentBoxRules.json",
+      "bytes": 11867,
+      "sha256": "1C0D74C084F399D4D0F8D42AB230966E2473764687BA976A18C1FBE053E87002"
+    },
+    {
+      "path": "soul-bone-fragment-boxes/identity-audit.json",
+      "bytes": 41126,
+      "sha256": "4FB8601393BECA585ECD127C9230C7FED462A3C8A8B63BE955EF4EEF75D5E5BF"
+    },
+    {
+      "path": "soul-bone-fragment-boxes/ItemCatalog.bytes",
+      "bytes": 332380,
+      "sha256": "BAB7BD3E7F8CE9E39A32D938ED50A4EEC0CB4AF7564F74DE349A5770B73B3A38"
+    },
+    {
+      "path": "soul-bone-fragment-boxes/manifest.json",
+      "bytes": 911,
+      "sha256": "C645B81D8E62D2B9E4BB5020E66576B4FEB78F48A56305F2D82C3A0088C9B6D4"
+    },
+    {
+      "path": "soul-bone-rob/manifest.json",
+      "bytes": 378,
+      "sha256": "B71A0DE821675067F8BA8E9313B777B895071F2CA19224B962D34175D6AA434F"
+    },
+    {
+      "path": "soul-bone-rob/SoulBoneRobRules.json",
+      "bytes": 194631,
+      "sha256": "BAC00600B3D304137B4B34757E38C2F7ED636C2DB0C1A4F22D6B5692C4E30887"
+    },
+    {
+      "path": "soul-bone-rob/source-audit.json",
+      "bytes": 83668,
+      "sha256": "CC33A2227EC14A0A9B08A28FF0006FAD012FE1A0342F1051B90CD4EE63326915"
+    },
+    {
+      "path": "soul-bone/manifest.json",
+      "bytes": 658,
+      "sha256": "5FADAEA7C949AAED918C147693EA366C4AEB4D4C1E57E1BC8CB6214AA57F7316"
+    },
+    {
+      "path": "soul-bone/SoulBoneBoxRules.json",
+      "bytes": 5952,
+      "sha256": "3118C912E3A9C76396FC3D7EAD04D3358C8FFEF09CF194900F4B0B071C32E4DB"
+    },
+    {
+      "path": "soul-bone/SoulBoneCatalog.bytes",
+      "bytes": 25488,
+      "sha256": "34B5104BCEE18775B3F63D0F43939CCAB4EC6A985E5E06584E3C08EF7934EDD8"
+    },
+    {
+      "path": "soul-bone/source-audit.json",
+      "bytes": 5796,
+      "sha256": "B28CD86FF1710475C361CE31AE968B7D4B10A36DB210EF26768E3E198DD75CB3"
+    },
+    {
+      "path": "soul-core-a2-v1/catalog.json",
+      "bytes": 936051,
+      "sha256": "7BAB0B5431C3A03067192A662CA7B565BB9FD62AF99B977B53C88FB78F1CB07D"
+    },
+    {
+      "path": "soul-core-a2-v1/manifest.json",
+      "bytes": 181,
+      "sha256": "9CDC094438E64A3B84FBCD1D0D2219EA2830B3050FC68B5E1F894F431385C67C"
+    },
+    {
+      "path": "soul-core-a2-v1/source-inputs.json",
+      "bytes": 4427,
+      "sha256": "5356040A46D41E90CDBBF5279B6990C632413B25F8339AFCCBF3D0325ADA82A1"
+    },
+    {
+      "path": "soul-spirit-gold-v1/banxia-jinjiangchengzhang.lua.json",
+      "bytes": 51643,
+      "sha256": "D84D324BD8F9BD2F79E1D0EAB5BEB72277335F19F0BD7C244A1E68562B96AE99"
+    },
+    {
+      "path": "soul-spirit-gold-v1/eligible-partners-44.json",
+      "bytes": 164448,
+      "sha256": "F257FFD6876C5884115EBF2274E82CAD2771953587E48C6AE3781A8E2B3D4092"
+    },
+    {
+      "path": "soul-spirit-gold-v1/gold-talents-233-source.json",
+      "bytes": 157138,
+      "sha256": "55F638F6D93B1B48C051B7EAB5AF31D6EA4E1BEB1BFAF6EA9BE37A1EEE25429A"
+    },
+    {
+      "path": "soul-spirit-gold-v1/manifest.json",
+      "bytes": 409,
+      "sha256": "47515A49796685F98E4EB131CB49B6FAB7D3283C37D7DE29F4796C2FC71B2F77"
+    },
+    {
+      "path": "soul-spirit-gold-v1/soul-levels-36.json",
+      "bytes": 29802,
+      "sha256": "5B3BBB2D8F0389EC4FF12244B7206F52335A94AD2C3451C781BC9D69DD472C36"
+    },
+    {
+      "path": "soul-tool-source-v1/policy.json",
+      "bytes": 1472,
+      "sha256": "DB9BFE2CCD6B42F5AAD21C2DB3D3F917F10C548729C7B241249407AFD442785E"
+    },
+    {
+      "path": "soul-tool-source-v1/SoulToolCatalog.bytes",
+      "bytes": 6832,
+      "sha256": "777983C7C66BBC77B1841FA41B1DEA8C69DAAA322C1AE670C42393D7EB0CC80E"
+    },
+    {
+      "path": "soul-tool-source-v1/SoulToolCatalogSource.json",
+      "bytes": 28692,
+      "sha256": "F0234EBF98BFC535CA86FE5E2E6976A7BB157AE974A05220158A86F11154AF58"
+    },
+    {
+      "path": "soul-weapon-source-v1/ExecutionPolicy.json",
+      "bytes": 2506,
+      "sha256": "C89F4283556BDE925AE41C2073CF6EF23A55C86442BB1CAAD8950B0DCB8556EB"
+    },
+    {
+      "path": "soul-weapon-source-v1/manifest.json",
+      "bytes": 1696,
+      "sha256": "CD9EE1E84081AB806B3EC1EE99FE53448B2F37C612E1D2B7FCC269C87F3C60AB"
+    },
+    {
+      "path": "soul-weapon-source-v1/SoulWeaponCatalog.json",
+      "bytes": 180095,
+      "sha256": "B719C50C9E42F7ED15B22BBDD0985D98B18F71B2028BD9F217DAA71FE76E007C"
+    },
+    {
+      "path": "soul-weapon-source-v1/SourceRules.json",
+      "bytes": 496795,
+      "sha256": "4DC104D0A115D9D074A826369E67DE8276F581EC0FB671E6D755CEFF4433BF35"
+    },
+    {
+      "path": "source-mine-v1/SourceRules.json",
+      "bytes": 10074,
+      "sha256": "9A9D38B377F07EDC8D9BB35538D176227898411AD5B8EED789F16722F04D9B11"
+    },
+    {
+      "path": "source-specific-sales-v1/SaleRules.json",
+      "bytes": 7062,
+      "sha256": "F9DE6E832E3365814418BADC64258F47694C6E990875F842B2AA0AA65D39AEE3"
+    },
+    {
+      "path": "temporary-vip-supply-v1/SourceRules.json",
+      "bytes": 2301,
+      "sha256": "0728E3F4B369B7D40587FC5B708700D991D4ACA586592B73FBDDAE22F9FABBC7"
+    },
+    {
+      "path": "temporary-vip-v1/SourceRules.json",
+      "bytes": 1310,
+      "sha256": "8D123BD74F579C9D1E881AE0966B08DE65E54BFF2EDADE0C2FD682DFB74C3658"
+    },
+    {
+      "path": "timed-dress-v1/SourceRules.json",
+      "bytes": 6801,
+      "sha256": "6E9E4B57328134184551BCA8141799958FF94E833A01A7FABB808B602CAAD063"
+    },
+    {
+      "path": "title-local-rules/acquisition-sources-approved.json",
+      "bytes": 28943,
+      "sha256": "E677A90F17EA26856B08CBF9FC53091894FE4BD6B721593B4CA1FCA931F4FCB9"
+    },
+    {
+      "path": "title-local-rules/approval-v2.md",
+      "bytes": 8310,
+      "sha256": "0CEE7B4CE4DA73D76AFEED2F0C6F1ABCF8BC7653D665B14BB967EB52A39EF804"
+    },
+    {
+      "path": "title-local-rules/approved-input.json",
+      "bytes": 130326,
+      "sha256": "C79A686B924B29CDE15BE78D3E42035A560887B2066B7176E54E88A2096B7288"
+    },
+    {
+      "path": "title-local-rules/manifest.json",
+      "bytes": 732,
+      "sha256": "AAF1A44DF21443B7EC6FA66237BCBE474A43CEA706EA1C42FC097F221D4FF47B"
+    },
+    {
+      "path": "title-local-rules/original-TitleCatalog.json",
+      "bytes": 65053,
+      "sha256": "9267C8678C31A99B0382EE9A92F27D57FBB65B748D1FFED9895339FA9B5BE885"
+    },
+    {
+      "path": "title-local-rules/policy.json",
+      "bytes": 652,
+      "sha256": "DE73A457D7A787915D1ECE32B08E70362B4362A200B769569C4424AB72EDBA53"
+    },
+    {
+      "path": "title-local-rules/scope-and-gaps.md",
+      "bytes": 11463,
+      "sha256": "424B2F5EE0EC7F7B39FEE2A61F5D59B2C2BC5734A63A292C29C0FFCD5407E2E4"
+    },
+    {
+      "path": "title-local-rules/source157.json",
+      "bytes": 2573,
+      "sha256": "81ACAF51246A9AE4C5149B906EEC0C756F69DAB145AD838DF728C5993060EDB5"
+    },
+    {
+      "path": "title-local-rules/title.lua",
+      "bytes": 45088,
+      "sha256": "C5B3839BF60D2749D5721D942C411B79AF2ABE8AD7991EDD127C91831D2A4761"
+    },
+    {
+      "path": "title-local-rules/TitleCatalog.json",
+      "bytes": 141501,
+      "sha256": "F15562F69E126F0B37652A4B67976A99AAEDF149474954C8D869CE2C182C32AD"
+    },
+    {
+      "path": "title-source-gifts-v2/gifts.json",
+      "bytes": 6156,
+      "sha256": "881A047055B34B37CE0C9274AE0AEE357412CC8358BB27D1AA90F32CB664864F"
+    },
+    {
+      "path": "title-source-gifts-v2/InventoryBoxRules.json",
+      "bytes": 4497,
+      "sha256": "B8B3F86C7DB748B88EEEC20DDEE761CC76175A306CE768CE933ECB8F6977EADC"
+    },
+    {
+      "path": "title-source-gifts-v2/ItemDefinitions.json",
+      "bytes": 2353,
+      "sha256": "489A3B34E4E00643C98255063790CFF01FD625016E3A9E10643548C13F073C89"
+    },
+    {
+      "path": "title-source-gifts-v2/items.json",
+      "bytes": 4856,
+      "sha256": "7906D7E558B7082BAA2C9C9C8999D492DA2B6ED98B08953C7FD000B61F5A395D"
+    },
+    {
+      "path": "title-source-gifts-v2/manifest.json",
+      "bytes": 873,
+      "sha256": "FEE41371D9C1141F3832FB0F5CC7502C686308CB6E5F32CDC880A5465CC3DCEA"
+    },
+    {
+      "path": "title-source-gifts/gifts.json",
+      "bytes": 6579,
+      "sha256": "D035F7821055EEA56B0E96B48958E27DA4FC9ABB401B42D90989A18B007872D6"
+    },
+    {
+      "path": "title-source-gifts/InventoryBoxRules.json",
+      "bytes": 4992,
+      "sha256": "9478A65FD57CC96AB6458239BD96F887B75C26B4544998B0A0F9D09B1E658E7B"
+    },
+    {
+      "path": "title-source-gifts/ItemDefinitions.json",
+      "bytes": 2353,
+      "sha256": "489A3B34E4E00643C98255063790CFF01FD625016E3A9E10643548C13F073C89"
+    },
+    {
+      "path": "title-source-gifts/items.json",
+      "bytes": 4856,
+      "sha256": "7906D7E558B7082BAA2C9C9C8999D492DA2B6ED98B08953C7FD000B61F5A395D"
+    },
+    {
+      "path": "title-source-gifts/manifest.json",
+      "bytes": 637,
+      "sha256": "90CE4AC605AC8936A3AD99E94A340E57CD28CE284B71BFAF4108ACFB8B2CC730"
+    },
+    {
+      "path": "weekend-roulette-v1/WeekendPools.json",
+      "bytes": 8249,
+      "sha256": "A0849FA1FF431BFAA9BCBEA4048302990E9A911A56CE45A906B37D89A55DB821"
+    },
+    {
+      "path": "wonderland-checkpoints-v1/SourceRules.json",
+      "bytes": 75956,
+      "sha256": "6981D05E7C3875BAAAE2466912009AFEB109DF9263D11FA5009785A653EDE3E5"
+    },
+    {
+      "path": "wonderland-checkpoints-v2/CheckpointExpansion.json",
+      "bytes": 68997,
+      "sha256": "1883AFF7B0305AFF3262F2CD4EC81FB79F7331EA6943622B5FFB7CBA8C5754A3"
+    },
+    {
+      "path": "wonderland-checkpoints-v3/CheckpointContinuation.json",
+      "bytes": 74376,
+      "sha256": "09A542BF120E21640F9B6F960E80CB91ED1D0D8A1BD4FF7982015ACA72D23A38"
+    },
+    {
+      "path": "wonderland-checkpoints-v4/medium-resource-pack-v1/MediumResourcePack.json",
+      "bytes": 9114,
+      "sha256": "5D4BF11F7864C88F11D593A378698B7D5E96E1FF7CB17551C725AEEDA4B99DA9"
+    },
+    {
+      "path": "wonderland-checkpoints-v4/Region1Completion.json",
+      "bytes": 133763,
+      "sha256": "DE29D8ADD49B8890494B9CE7751C7BB9F02B0096B50B98A0EF4DF4C559AB4008"
+    },
+    {
+      "path": "wonderland-exploration-v1/ExplorationSource.json",
+      "bytes": 142194,
+      "sha256": "57C27441F9393279BA0A3BF3F97FB9EA8AB9BA5F29450D010327D1D9F545F578"
+    },
+    {
+      "path": "wonderland-protection-items-v1/ProtectionItemDefinitions.json",
+      "bytes": 9783,
+      "sha256": "7EE1BE28244288037AB47D9896EF6043915D08138B249BBB5D5DA4AC0DFA96EC"
+    },
+    {
+      "path": "wonderland-regions-v1/RegionsSource.json",
+      "bytes": 639500,
+      "sha256": "8908E5B777C3ACE314F626721C7C9ACE8C040F5D51C0C3B904D14672D9DC9070"
+    },
+    {
+      "path": "world-boss-v1/ExecutionPolicy.json",
+      "bytes": 2711,
+      "sha256": "8086DB6611118452B7E0AFFC0C2DAA5C860A1344771FD0677EE444F62D827D99"
+    },
+    {
+      "path": "world-boss-v1/manifest.json",
+      "bytes": 725,
+      "sha256": "85011B398056DA8F23DB3BF6F14E1367E742AB569B0B9AC5CF6E479C0DB55185"
+    },
+    {
+      "path": "world-boss-v1/SourceRules.json",
+      "bytes": 52305,
+      "sha256": "C1AF4A7CD906CAC955D5EE40D04FE83D7EC4D37ECDF3487D9B67E6140B769D0E"
+    },
+    {
+      "path": "zero-purchase-v1/SourceRules.json",
+      "bytes": 2019,
+      "sha256": "9E5DD3883C5022E712DF0425F51C40EDC81CDC296277D780D2B1B12BA6088E82"
+    }
+  ],
+  "content": [
+    {
+      "path": "content/title-images/006a8c2b9665b99e65c5da9cd562cb74b9ce17c89b2c662b90228631d29e5db8.png",
+      "bytes": 52421,
+      "sha256": "006A8C2B9665B99E65C5DA9CD562CB74B9CE17C89B2C662B90228631D29E5DB8"
+    },
+    {
+      "path": "content/title-images/01acd3a7855b8535a2d0ceba3a56e589d03ed43cfaebd585e82d927552ab19ad.png",
+      "bytes": 49469,
+      "sha256": "01ACD3A7855B8535A2D0CEBA3A56E589D03ED43CFAEBD585E82D927552AB19AD"
+    },
+    {
+      "path": "content/title-images/01c4f4981883f58c5a4af1eaaf85af0ec114d9683a47f76097e29ac257057ed3.png",
+      "bytes": 31085,
+      "sha256": "01C4F4981883F58C5A4AF1EAAF85AF0EC114D9683A47F76097E29AC257057ED3"
+    },
+    {
+      "path": "content/title-images/050ae0a5b072f9fec3d768f78cb6482ee4bd19c5c127695a3b1af6913d17050f.png",
+      "bytes": 47669,
+      "sha256": "050AE0A5B072F9FEC3D768F78CB6482EE4BD19C5C127695A3B1AF6913D17050F"
+    },
+    {
+      "path": "content/title-images/0faa13f3c37ea346ce4b6a3d8a6394b95cb918e6960ddc129963ed8077ca7264.png",
+      "bytes": 44048,
+      "sha256": "0FAA13F3C37EA346CE4B6A3D8A6394B95CB918E6960DDC129963ED8077CA7264"
+    },
+    {
+      "path": "content/title-images/24920317ec7b828c2573bb820e176089193d89ec07ee85ddc1407154a9e3ed98.png",
+      "bytes": 27436,
+      "sha256": "24920317EC7B828C2573BB820E176089193D89EC07EE85DDC1407154A9E3ED98"
+    },
+    {
+      "path": "content/title-images/2cb720cf43901045f0a3ae5c7d541011237167f9e0759ce50eab397aef72ef1c.png",
+      "bytes": 45779,
+      "sha256": "2CB720CF43901045F0A3AE5C7D541011237167F9E0759CE50EAB397AEF72EF1C"
+    },
+    {
+      "path": "content/title-images/3394736ab0b914fc88e23caab536c21c91320435b394953eca9b28627b440c41.png",
+      "bytes": 41415,
+      "sha256": "3394736AB0B914FC88E23CAAB536C21C91320435B394953ECA9B28627B440C41"
+    },
+    {
+      "path": "content/title-images/361fc9f83c910fd5bd5a7fe9851960559eeca9ec00d5c8c38a0f611b904b0f6e.png",
+      "bytes": 62590,
+      "sha256": "361FC9F83C910FD5BD5A7FE9851960559EECA9EC00D5C8C38A0F611B904B0F6E"
+    },
+    {
+      "path": "content/title-images/3b21933ab131da67a74ce8604a245cff7bb0f4ddaf77c9ac53b8aba7948aa0bb.png",
+      "bytes": 46711,
+      "sha256": "3B21933AB131DA67A74CE8604A245CFF7BB0F4DDAF77C9AC53B8ABA7948AA0BB"
+    },
+    {
+      "path": "content/title-images/616eff8aff11b2070898e0feb4178c32e83df17c86e7ff36fd32db12add1b6a2.png",
+      "bytes": 52049,
+      "sha256": "616EFF8AFF11B2070898E0FEB4178C32E83DF17C86E7FF36FD32DB12ADD1B6A2"
+    },
+    {
+      "path": "content/title-images/64e4149035a1dc1595c3682a7cc8a050e7ed41c243b2e27203b7730f82f38c3a.png",
+      "bytes": 41386,
+      "sha256": "64E4149035A1DC1595C3682A7CC8A050E7ED41C243B2E27203B7730F82F38C3A"
+    },
+    {
+      "path": "content/title-images/6d11b9f411993d0d4d632d149c44b2e56989bbfe3e44ef9cf68664282056d7d2.png",
+      "bytes": 44137,
+      "sha256": "6D11B9F411993D0D4D632D149C44B2E56989BBFE3E44EF9CF68664282056D7D2"
+    },
+    {
+      "path": "content/title-images/8b4f6426e34a3d96abd1c0a3217a4dd3de1c87f72afb0f56905cc2bb8511a171.png",
+      "bytes": 60544,
+      "sha256": "8B4F6426E34A3D96ABD1C0A3217A4DD3DE1C87F72AFB0F56905CC2BB8511A171"
+    },
+    {
+      "path": "content/title-images/9da0933bbb85358fd72995979565e5f1c9026d67c6f0911090521cf3baa728dd.png",
+      "bytes": 44138,
+      "sha256": "9DA0933BBB85358FD72995979565E5F1C9026D67C6F0911090521CF3BAA728DD"
+    },
+    {
+      "path": "content/title-images/aff29e7b1ae4093afb89454283312b361ba8d4e1114728c09596d897cb22d792.png",
+      "bytes": 42941,
+      "sha256": "AFF29E7B1AE4093AFB89454283312B361BA8D4E1114728C09596D897CB22D792"
+    },
+    {
+      "path": "content/title-images/c04fdf3d3938128cc73a5b2e6b79796b7793327fd19dec0e54bee716b0a17c5a.png",
+      "bytes": 43592,
+      "sha256": "C04FDF3D3938128CC73A5B2E6B79796B7793327FD19DEC0E54BEE716B0A17C5A"
+    },
+    {
+      "path": "content/title-images/d08175b24245d82cdfcad4c6e59b90e48fcf48b708b4d6d23a818c40695b9a2c.png",
+      "bytes": 64620,
+      "sha256": "D08175B24245D82CDFCAD4C6E59B90E48FCF48B708B4D6D23A818C40695B9A2C"
+    },
+    {
+      "path": "content/title-images/d1dea4e15d2af53c850b559a9c82ef694041199587fb1cb21496bdf7042e6243.png",
+      "bytes": 52353,
+      "sha256": "D1DEA4E15D2AF53C850B559A9C82EF694041199587FB1CB21496BDF7042E6243"
+    },
+    {
+      "path": "content/title-images/d2d042d4bb5c2891b2e29c5afec3cc0ccf19052d0f3aa973ef73b5e600113531.png",
+      "bytes": 54973,
+      "sha256": "D2D042D4BB5C2891B2E29C5AFEC3CC0CCF19052D0F3AA973EF73B5E600113531"
+    },
+    {
+      "path": "content/title-images/d37bfff8fe20a2592340037a6f334cfc498fe28a298b0532dc3590a38c812b20.png",
+      "bytes": 39445,
+      "sha256": "D37BFFF8FE20A2592340037A6F334CFC498FE28A298B0532DC3590A38C812B20"
+    },
+    {
+      "path": "content/title-images/e6f9aee5617c26dfa14f2134dc0a8dcc27a5ab7dc61d8d3221198f7432536f40.png",
+      "bytes": 50877,
+      "sha256": "E6F9AEE5617C26DFA14F2134DC0A8DCC27A5AB7DC61D8D3221198F7432536F40"
+    }
+  ]
+}

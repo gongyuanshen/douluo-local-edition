@@ -17,10 +17,19 @@ public static class MineTitleTiming
  }
  // Only owning store callbacks or source replay that has already validated this same root may use the core.
  internal static MineTitleTimingCapture CaptureInTransaction(SaveData data,AccountRecord account,long fromMs,long toMs,string? beforeOperationKey=null)
+  =>CaptureCore(data,account,fromMs,toMs,beforeOperationKey,liveState:null);
+
+ internal static MineTitleTimingCapture CaptureCurrentInTransaction(SaveData data,AccountRecord account,DateTimeOffset now)
+ {
+  var state=account.Mine??throw new InvalidDataException("Activated Mine role state is absent.");
+  return CaptureCore(data,account,state.Meters.Values.Min(x=>x.SettledAtMs),now.ToUnixTimeMilliseconds(),beforeOperationKey:null,liveState:state);
+ }
+
+ private static MineTitleTimingCapture CaptureCore(SaveData data,AccountRecord account,long fromMs,long toMs,string? beforeOperationKey,MineAccountState? liveState)
  {
   TitleService.ValidateState(data);
   var activation=data.FormationReceiptAudit!.Titles??throw new InvalidDataException("Mine timing requires explicitly activated real title history.");
-  if(account.Titles is null||fromMs<activation.AtMs||toMs<fromMs)throw new InvalidDataException("Mine title interval is before activation or reverses the actual clock.");
+  if(account.Titles is null||fromMs<activation.AtMs||(liveState is null&&toMs<fromMs))throw new InvalidDataException("Mine title interval is before activation or reverses the actual clock.");
   var audit=data.FormationReceiptAudit.CurrentReceipts;
   var cutoff=beforeOperationKey is null?audit.Length:Array.FindIndex(audit,x=>x.OperationKey==beforeOperationKey);
   if(cutoff<0)throw new InvalidDataException("Historical mine timing cutoff is absent from the protected operation registry.");
@@ -38,7 +47,19 @@ public static class MineTitleTiming
    states.Add((transition.AtMs,transition.After));
   }
   TitleState At(long time)=>states.Last(x=>x.At<=time).State;
-  if(states[^1].At>toMs)throw new InvalidDataException("Mine capture clock precedes the actual latest title operation.");
+  var titleAt=states[^1].At;
+  if(liveState is not null)
+  {
+   var meterAt=liveState.Meters.Values.Max(x=>x.SettledAtMs);
+   var durableAt=Math.Max(meterAt,titleAt);
+   if(toMs<durableAt)
+   {
+    MineStorage.ValidateState(data);
+    foreach(var (kind,meter) in liveState.Meters)MineRules.ValidateMeter(kind,meter);
+    throw new DurableClockBehindException(meterAt>=titleAt?"Mine meter recovery":"Mine title history",toMs,durableAt);
+   }
+  }
+  if(titleAt>toMs)throw new InvalidDataException("Mine capture clock precedes the actual latest title operation.");
   var boundaries=new SortedSet<long>{fromMs,toMs};
   for(var index=0;index<states.Count;index++)
   {

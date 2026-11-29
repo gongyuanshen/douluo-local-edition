@@ -19,6 +19,14 @@ public sealed class PeakArenaService
     private const string AutomaticSignupKeyPrefix = "peakarena/auto-signup/";
     private const string AutomaticSignupSource = "server-arena-top10-v1";
 
+    // The single-winner bracket awards a simulated draw to the second player.
+    internal static bool PlayerOneWins(BattleCompletionReason outcome) => outcome switch
+    {
+        BattleCompletionReason.Victory => true,
+        BattleCompletionReason.Defeat or BattleCompletionReason.Draw => false,
+        _ => throw new InvalidDataException($"Peak Arena battle did not finish with a result: {outcome}.")
+    };
+
     private sealed record AutomaticSignupEntrant(ulong CrossPlayerId, uint ZoneId, uint Rank, string SnapshotSha256);
     private sealed record AutomaticSignupBatch(string Source, string SeasonId, long ObservedAtMs, AutomaticSignupEntrant[] Entrants);
 
@@ -117,18 +125,17 @@ public sealed class PeakArenaService
 
         string homeKey = FormattableString.Invariant($"{callerRoleAccountId}/213/{Convert.ToHexString(request.OperationId.Span)}");
         var zone = _host.RequireZone(callerZoneId);
-        var prior = zone.Store.ReadUnsettledProjection(zData =>
+        // A cross batch publishes under cross -> home locks; borrow both committed snapshots in that order.
+        var state = _host.ProjectCross(cross => zone.Store.ReadUnsettledProjection(zData =>
         {
             var account = WorldService.RequireAccount(zData, callerRoleAccountId);
             if (account.World is null)
                 throw new CommandRejectedException(ResultCode.RoleRequired, "角色尚未创建。");
-            ResourceRecovery.Settle(WorldService.ReadSavedWorld(account), now);
-            return zData.Operations.TryGetValue(homeKey, out var row)
+            var world = WorldService.ReadSavedWorld(account);
+            ResourceRecovery.Settle(world, now); // detached for compatibility; no home publication
+            var prior = zData.Operations.TryGetValue(homeKey, out var row)
                 ? (row.RequestSha256, Valid: row.PeakArenaHomeTx is { Command: 213, Action: "register" })
                 : ((string RequestSha256, bool Valid)?)null;
-        });
-        var state = _host.ProjectCross(cross =>
-        {
             RequireActivated(cross);
             var window = ResolveWindow(cross, now);
             if (prior is { } original)
@@ -146,9 +153,9 @@ public sealed class PeakArenaService
                     throw new CommandRejectedException(ResultCode.ActivityUnavailable, "报名阶段按各服斗魂场真实前十名及等级条件自动报名。");
             }
 
-            return BuildProjection(cross, window, callerZoneId, callerRoleAccountId, now);
-        });
-        state.Player ??= ReadLivePlayer(zone, callerRoleAccountId, now, settle: true);
+            return BuildProjection(cross, window, callerZoneId, callerRoleAccountId, now,
+                () => LivePlayer(zone, zData, account, world, now));
+        }));
         return new RegisterPeakArenaResponse { Commit = new PeakArenaCommit { State = state } };
     }
 
@@ -688,7 +695,7 @@ public sealed class PeakArenaService
                 seed,
                 p1.FrozenSnapshot.BattleActors,
                 p2.FrozenSnapshot.BattleActors);
-            bool p1Won = run.Script.Completion == BattleCompletionReason.Victory;
+            bool p1Won = PlayerOneWins(run.Script.Completion);
             (season.AuditionBattles ??= []).Add(new PeakArenaAuditionFight(
                 roundNumber, p1.CrossPlayerId, p2.CrossPlayerId,
                 BattleId(seed), p1Won, FormationReceiptPolicy.Hash(run.Script.ToByteArray())));
@@ -792,7 +799,7 @@ public sealed class PeakArenaService
                 r1.FrozenSnapshot.BattleActors,
                 r2.FrozenSnapshot.BattleActors);
 
-            bool p1Won = run.Script.Completion == BattleCompletionReason.Victory;
+            bool p1Won = PlayerOneWins(run.Script.Completion);
             m.PlayerOneWon = p1Won;
             m.WinnerCrossId = p1Won ? m.PlayerOneCrossId : m.PlayerTwoCrossId;
             ulong loserId = p1Won ? m.PlayerTwoCrossId : m.PlayerOneCrossId;
@@ -1198,12 +1205,11 @@ public sealed class PeakArenaService
     }
 
     // Assemble the unregistered viewer's live formation without holding the shared cross-store lock.
-    private static ArenaPlayer ReadLivePlayer(P3cZoneEntry zone, ulong accountId, DateTimeOffset now, bool settle = false) =>
+    private static ArenaPlayer ReadLivePlayer(P3cZoneEntry zone, ulong accountId, DateTimeOffset now) =>
         zone.Store.ReadUnsettledProjection(data =>
         {
             var account = WorldService.RequireAccount(data, accountId);
             var world = WorldService.ReadSavedWorld(account);
-            if (settle) ResourceRecovery.Settle(world, now);
             return LivePlayer(zone, data, account, world, now);
         });
 
@@ -1673,7 +1679,7 @@ public sealed class PeakArenaService
             var first = season.Registrants[match.PlayerOneCrossId].FrozenSnapshot;
             var second = season.Registrants[match.PlayerTwoCrossId].FrozenSnapshot;
             var run = battles.Simulate(KnockoutSeed(season.SeasonId, match.MatchId), first.BattleActors, second.BattleActors);
-            bool firstWon = run.Script.Completion == BattleCompletionReason.Victory;
+            bool firstWon = PlayerOneWins(run.Script.Completion);
             var expected = ArenaService.BuildStandaloneBattleEnvelope(run).ToByteArray();
             if (match.FrozenBattleResultBytes is null || !expected.AsSpan().SequenceEqual(match.FrozenBattleResultBytes) ||
                 match.PlayerOneWon != firstWon || match.WinnerCrossId != (firstWon ? match.PlayerOneCrossId : match.PlayerTwoCrossId))

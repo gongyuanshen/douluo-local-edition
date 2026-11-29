@@ -68,26 +68,32 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
     {
         if (!request.Equals(new GetGrowthStateRequest { HeroInstanceId = request.HeroInstanceId }))
             throw Reject(ResultCode.BadPayload, "Heart-method read includes fields outside the native selected-hero request.");
-        return store.Commit(data =>
+        DateTimeOffset? observedAt = null;
+        return store.ResolveNoOpOrCommit(data => ReadCore(data, commit: false), data => ReadCore(data, commit: true)!);
+
+        GetGrowthStateResponse? ReadCore(SaveData data, bool commit)
         {
-            var capturedAt=clock.GetUtcNow();
+            var capturedAt = observedAt ??= clock.GetUtcNow();
             var (account, world, hero, partners, _) = heroes.ReadRole(data, accountId, request.HeroInstanceId == 0 ? 1 : request.HeroInstanceId,projectionTime:capturedAt);
             var before = account.HeartMethods is null ? null : Clone(account.HeartMethods);
             var next = before is null ? NewProgress() : Clone(before);
             var state = GrowthState.Parser.ParseFrom(next.State); var at = capturedAt.ToUnixTimeSeconds();
             growth.ApplyFormation(world, partners, Context(account, capturedAt));
             Normalize(state, at);
+            var opens = hero.Level >= 120 && state.HeartMethods.All(row => row.HeroInstanceId != hero.HeroInstanceId);
+            if (!opens && (before is not null ? state.ToByteArray().SequenceEqual(before.State) : state.HeartMethods.Count == 0))
+                return Publish(data,account,StampReceipt(data,account,new GetGrowthStateResponse { State = Project(account, world, hero.HeroInstanceId, at) }, world),world,capturedAt);
+            if (!commit) return null;
+
             var draws = new List<HeartMethodDraw>();
             int Sample(int upper) { var value = draw(upper); CheckDraw(upper, value); draws.Add(new(upper, value)); return value; }
-            if (hero.Level >= 120 && state.HeartMethods.All(row => row.HeroInstanceId != hero.HeroInstanceId))
+            if (opens)
             {
                 var method = new DLHH.Protocol.Growth.V1.HeartMethod { HeroInstanceId = hero.HeroInstanceId };
                 method.Attributes.Add(new HeartMethodAttribute { Row = 1, AttributeId = checked((uint)Sample(148) + 1), Using = true });
                 state.HeartMethods.Add(method);
             }
             next.State = state.ToByteArray();
-            if (before is not null && next.State.SequenceEqual(before.State) || before is null && state.HeartMethods.Count == 0)
-                return Publish(data,account,StampReceipt(data,account,new GetGrowthStateResponse { State = Project(account, world, hero.HeroInstanceId, at) }, world),world,capturedAt);
             next.Sequence++;
             var worldBefore = world.ToByteArray();
             var investmentCapture=PartnerInvestmentLedger.Capture(account,hero.HeroInstanceId,world,partners);
@@ -101,7 +107,7 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
             if(hero.HeroInstanceId>1)
                 PartnerInvestmentLedger.Seal(data,$"{accountId}/223/{Convert.ToHexString(operationId.Span)}",investmentCapture,"HeartMethodOpen",HeartMethodCatalog.SourceSha256);
             return Publish(data,account,response,world,capturedAt);
-        });
+        }
     }
 
     public ExecuteGrowthActionResponse Execute(ulong accountId, ExecuteGrowthActionRequest request)
@@ -322,11 +328,12 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
                 method.Attributes.Count != method.BreakthroughLevel + 1 ||
                 !method.Attributes.Select(row => row.Row).SequenceEqual(Enumerable.Range(1, method.Attributes.Count).Select(row => (uint)row)) ||
                 method.Attributes.Any(row => row.AttributeId is < 1 or > 148) || !method.Attributes[0].Using ||
-                method.WashPreview.Count != 0 && (method.WashPreview.Count != method.Attributes.Count || !progress.PreviewRetainedRows.ContainsKey(method.HeroInstanceId)))
+                method.WashPreview.Count != 0 && !progress.PreviewRetainedRows.ContainsKey(method.HeroInstanceId))
                 throw new InvalidDataException("Heart-method saved level, breakthrough rows, source attributes or persistent wash preview is inconsistent.");
-            foreach (var preview in method.WashPreview)
-                if (preview.Row is < 1 or > 3 || preview.AttributeId is < 1 or > 148 || preview.Using != method.Attributes.Single(row => row.Row == preview.Row).Using)
-                    throw new InvalidDataException("Heart-method preview is not the exact unlocked row identity and activation set.");
+            if (method.WashPreview.Count != 0 &&
+                (!method.WashPreview.Select(row => row.Row).SequenceEqual(method.Attributes.Select(row => row.Row)) ||
+                 method.WashPreview.Where((row, index) => row.AttributeId is < 1 or > 148 || row.Using != method.Attributes[index].Using).Any()))
+                throw new InvalidDataException($"Heart-method preview for hero {method.HeroInstanceId} differs from the unlocked rows or their activation set.");
         }
     }
     public static void ValidateCommitted(OperationRecord operation, ulong accountId, ushort command, ByteString operationId)

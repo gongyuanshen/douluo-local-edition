@@ -167,7 +167,7 @@ public sealed partial class WorldBossService
             { var world = WorldService.ReadSavedWorld(account); foreach (var award in period.MailAwards.Where(x => x.AccountId == account.AccountId))
                     world.Mailbox.Baseline.Mails.Remove(world.Mailbox.Baseline.Mails.Single(x => x.MailId == award.MailId)); account.World = world.ToByteArray(); }
             scratch.WorldBosses.Periods.Add(expected.Id,expected);
-            SettleDue(scratch,DateTimeOffset.FromUnixTimeMilliseconds(period.ClosesAtMs),Catalog);
+            SettleDue(scratch, DateTimeOffset.FromUnixTimeMilliseconds(period.ClosesAtMs), Catalog, currentClock: false);
             if (!expected.MailAwards.Select(x => (x.AccountId,x.Kind,x.Rank,Rewards:JsonSerializer.Serialize(x.Rewards)))
                 .SequenceEqual(period.MailAwards.Select(x => (x.AccountId,x.Kind,x.Rank,Rewards:JsonSerializer.Serialize(x.Rewards)))))
                 throw new InvalidDataException("World-Boss exact rank/progress source rewards differ from its settlement anchors.");

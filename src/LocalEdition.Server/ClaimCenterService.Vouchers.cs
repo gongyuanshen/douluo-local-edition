@@ -43,7 +43,7 @@ public sealed partial class ClaimCenterService
         if (format == FieldFightVersion) return ApplyFieldFight(data, account, world, selected, now);
 
         var (diamonds, vouchers) = Amounts(selected);
-        if (vouchers > VoucherRedemptionService.BalanceLimit - account.VoucherBalance)
+        if (vouchers > VoucherRedemptionService.BalanceLimit || account.VoucherBalance > VoucherRedemptionService.BalanceLimit - vouchers)
             throw Reject(ResultCode.ItemResourceAtLimit, "代金券余额达到上限，本次奖励未领取。");
         var rows = ClaimResources(data, selected);
         var result = new ExecuteRedPacketActionResponse { ClaimedAmount = diamonds };

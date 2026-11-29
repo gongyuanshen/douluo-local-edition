@@ -20,7 +20,7 @@ public sealed partial class MineService
    var week=MineStorage.Calendar(_clock.GetUtcNow()).Week;
    return data.Accounts.Any(x=>x.Mine is not null&&x.Mine.WeekId!=week);
   }))return;
-  _store.Commit(data=>{SettleDueInTransaction(data,_clock.GetUtcNow());return true;});
+  _store.Commit(data=>{SettleDueInTransaction(data,_clock.GetUtcNow(),currentClock:true);return true;});
  }
  public void SettleDue(SaveData data,DateTimeOffset now)
  {
@@ -28,22 +28,30 @@ public sealed partial class MineService
   SettleDueInTransaction(data,now);
  }
  // Owning LocalStore pending callbacks still pass the original complete validation before commit returns.
- internal void SettleDueInTransaction(SaveData data,DateTimeOffset now)
+ internal void SettleDueInTransaction(SaveData data,DateTimeOffset now,bool currentClock=false)
  {
   if(data.FormationReceiptAudit?.Mine is null)throw Reject("矿洞尚未显式备份启用。");
   var week=MineStorage.Calendar(now).Week;var frozen=data.Accounts.Where(x=>x.Mine is not null).Select(Point).OrderBy(x=>x.AccountId).ToArray();
   foreach(var account in data.Accounts.Where(x=>x.Mine is not null&&x.Mine.WeekId!=week).OrderBy(x=>x.AccountId))
   {
-   var before=Copy(account.Mine!);var cutoff=MineRankingPolicy.WeekStart(before.WeekId).AddDays(7).ToUnixTimeMilliseconds();
-   if(now.ToUnixTimeMilliseconds()<cutoff)throw new InvalidDataException("Mine clock moved behind its committed business week.");
+   var before=Copy(account.Mine!);var start=MineRankingPolicy.WeekStart(before.WeekId);
+   var cutoff=start.AddDays(7).ToUnixTimeMilliseconds();var at=now.ToUnixTimeMilliseconds();
+   if(!currentClock&&at<cutoff)throw new InvalidDataException("Mine clock moved behind its committed business week.");
    var key=WeeklyKey(account.AccountId,before.WeekId);if(data.Operations.ContainsKey(key))throw new InvalidDataException("Mine completed weekly state was rolled back behind its protected receipt.");
-   var timing=MineTitleTiming.CaptureInTransaction(data,account,before.Meters.Values.Min(x=>x.SettledAtMs),now.ToUnixTimeMilliseconds());
+   if(currentClock&&now<start)
+   {
+    MineStorage.ValidateState(data);
+    throw new DurableClockBehindException("Mine committed business week",at,start.ToUnixTimeMilliseconds());
+   }
+   var timing=currentClock?MineTitleTiming.CaptureCurrentInTransaction(data,account,now)
+    :MineTitleTiming.CaptureInTransaction(data,account,before.Meters.Values.Min(x=>x.SettledAtMs),at);
    var points=frozen.Where(x=>x.WeekId==before.WeekId).ToArray();
    ResetWeek(account.Mine!,now,timing);var world=WorldService.ReadSavedWorld(account);
    var mail=WeeklyMail(account.AccountId,before,points,cutoff);
    if(mail is not null)
    {if(world.Mailbox.Baseline.Mails.Any(x=>x.MailId==mail.MailId))throw new InvalidDataException("Mine deterministic mail ID collides with an existing mail; refusing overwrite.");world.Mailbox.Baseline.Mails.Add(mail);MailService.ValidateMailbox(world.Mailbox);}
-   ResourceRecovery.Settle(world,now);Project(new MineCommandCommit{Mode=MineMode.Normal},account.Mine!,world,timing);account.World=world.ToByteArray();
+   if(currentClock)ResourceRecovery.SettleCurrent(world,now);else ResourceRecovery.Settle(world,now);
+   Project(new MineCommandCommit{Mode=MineMode.Normal},account.Mine!,world,timing);account.World=world.ToByteArray();
    var receipt=new MineWeeklyReceipt(WeeklyFormat,Catalog.SourceSha256,account.AccountId,now.ToUnixTimeMilliseconds(),cutoff,before,Copy(account.Mine!),timing,points,mail?.ToByteArray());
    var operation=new OperationRecord{ReceiptFormat=WeeklyFormat,RequestSha256=FormationReceiptPolicy.Hash(Encoding.UTF8.GetBytes(key)),CommittedAtMs=receipt.AtMs,Response=Bytes(receipt.After),MineWeeklyReceipt=receipt};
    data.Operations.Add(key,operation);FormationReceiptPolicy.AddCurrent(data,key,operation);

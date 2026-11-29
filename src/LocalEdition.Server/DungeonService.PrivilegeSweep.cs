@@ -29,6 +29,8 @@ public sealed class ForbiddenPrivilegeSweepAudit
     public required ForbiddenPrivilegeSweepRunAudit[] Runs { get; init; }
     public required long[] AttemptTimes { get; init; }
     public required string StopCause { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RoundPrivilegeExperienceUp { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]public TitleCombatContext? TitleContext {get;init;}
 }
 
@@ -63,11 +65,14 @@ public sealed partial class DungeonService
             account.World = world.ToByteArray(); var before = SweepCopy(account);
             var beforeBeasts = SweepCopy(data.Beasts ?? throw new InvalidDataException("Privilege sweep requires explicitly activated beast discovery state."));
             var titleContext=TitleEffects.Capture(account,world,DateTimeOffset.FromUnixTimeMilliseconds(checked((long)world.Ready.ServerTimeMs)));
-            var (response, audits, times, stop) = ReducePrivilegeSweep(data, account, world, request, DailyTaskService.CurrentCounterVersion(account),titleContext);
+            IReadOnlyList<string>? gearKeys = null;
+            var (response, audits, times, stop) = ReducePrivilegeSweep(data, account, world, request, DailyTaskService.CurrentCounterVersion(account),titleContext,
+                at => PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world, at,
+                    gearKeys ??= _store.ReadBattleEquipmentKeysInDraft(data, accountId), frozenTitle:titleContext), roundPrivilegeExperienceUp:true);
             var audit = new ForbiddenPrivilegeSweepAudit { Version = PrivilegeSweepFormat, SourceSha256 = ForbiddenCatalog.ManifestSha256,
                 DropSourceSha256 = NormalDropCatalog.ManifestSha256, SalePolicy = "source-white-net-coin-no-instances-v1", AccountId = accountId, Request = bytes,
                 BeforeAccount = before, AfterAccount = SweepCopy(account), BeforeBeasts = beforeBeasts, AfterBeasts = SweepCopy(data.Beasts!),
-                Runs = audits, AttemptTimes = times, StopCause = stop,TitleContext=titleContext };
+                Runs = audits, AttemptTimes = times, StopCause = stop,TitleContext=titleContext,RoundPrivilegeExperienceUp=true };
             var operation = new OperationRecord { ReceiptFormat = PrivilegeSweepFormat, PrivilegeSweepAudit = audit,
                 ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256,
                 TaskRuleVersion = TaskCatalog.Version, TaskSourceSha256 = TaskCatalog.ManifestSha256,
@@ -98,7 +103,9 @@ public sealed partial class DungeonService
     }
 
     private (AdvanceDungeonSweepResponse Response, ForbiddenPrivilegeSweepRunAudit[] Audits, long[] Times, string StopCause)
-        ReducePrivilegeSweep(SaveData data, AccountRecord account, EnterWorldResponse world, AdvanceDungeonSweepRequest request, string taskCounterVersion,TitleCombatContext? titleContext, FestivalActivityService.HomeReplay? festivalReplay = null)
+        ReducePrivilegeSweep(SaveData data, AccountRecord account, EnterWorldResponse world, AdvanceDungeonSweepRequest request, string taskCounterVersion,
+            TitleCombatContext? titleContext, Func<DateTimeOffset,IReadOnlyList<BattleCombatant>> prepareBeastPlayers,
+            bool roundPrivilegeExperienceUp, FestivalActivityService.HomeReplay? festivalReplay = null)
     {
         var plan = request.PrivilegePlan; var stages = plan.StageIds.OrderByDescending(id => id).Select(RequireStage).ToArray();
         foreach (var stage in stages)
@@ -156,7 +163,7 @@ public sealed partial class DungeonService
             experience=checked((ulong)decimal.Floor(GuildResearchEffects.Experience(researchContext,experience,stage.StageType)));
             var titleIncome=titleContext is null?null:TitleEffects.Economy(titleContext,stage.StageType,level,stage.StaminaCost,true,researchContext);
             if(titleIncome is not null){experience=titleIncome.Experience;coins=titleIncome.SoulCoins;}
-            var expBonus = titleIncome is null?checked(experience*(ulong)rate/100):checked((ulong)decimal.Ceiling(experience*(decimal)rate/100m));
+            var expBonus = PrivilegeExperienceBonus(experience, rate, roundPrivilegeExperienceUp || titleIncome is not null);
             var coinBonus = titleIncome is null?checked(coins*(ulong)rate/100):checked((ulong)decimal.Ceiling(coins*(decimal)rate/100m));
             world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 2).Balance = checked(Balance(2) + coins + coinBonus);
             PlayerProgression.AddExperience(world, partners, _catalog, _growth, checked(experience + expBonus), HeartMethodService.Context(account.HeartMethods,now,SoulCoreService.CombatContext(account.SoulCore),titleContext));
@@ -178,7 +185,8 @@ public sealed partial class DungeonService
             response.Commit.HeroUpserts.Add(granted.HeroUpserts); response.Commit.EquipmentUpserts.Add(granted.EquipmentUpserts);
             var discovery = Beasts.DiscoverAt(data, account, world, true, _beastDraw, now);
             account.PartnerState = partners.ToByteArray();
-            var strong = Beasts.AttackOwnedOnce(data, account, world, now, plan.AutoStrongEnemy, request.ActionId, checked(response.AppliedTotal + 1), _beastDraw,titleContext);
+            var strong = Beasts.AttackOwnedOnce(data, account, world, now, plan.AutoStrongEnemy, request.ActionId, checked(response.AppliedTotal + 1),
+                _beastDraw, () => prepareBeastPlayers(now));
             var run = new DungeonSweepRunResult { Index = checked(response.AppliedTotal + 1), StageId = stage.StageId, PlanRun = turn,
                 BaseExperience = experience, PrivilegeExperienceBonus = expBonus, BaseSoulCoins = coins, PrivilegeSoulCoinBonus = coinBonus,
                 StaminaItemsUsed = food, StaminaItemsRemaining = checked((uint)(world.Inventory.Baseline.Items.SingleOrDefault(row => row.ItemId == 40003)?.Quantity ?? 0)),
@@ -215,6 +223,9 @@ public sealed partial class DungeonService
         return (ForbiddenProtocol.WithSweep(response, account.AccountId, world, stop), audits.ToArray(), times.ToArray(), stop);
         ulong Balance(uint id) => world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == id).Balance;
     }
+
+    private static ulong PrivilegeExperienceBonus(ulong experience, int rate, bool roundUp) =>
+        roundUp ? checked((ulong)decimal.Ceiling(experience*(decimal)rate/100m)) : checked(experience*(ulong)rate/100);
 
     private void PublishSweepChapters(DungeonBattleCommit commit, EnterWorldResponse world)
     {
@@ -311,7 +322,11 @@ public sealed partial class DungeonService
         var detached = new SaveData { SchemaVersion = data.SchemaVersion, NextAccountId = data.NextAccountId, TicketSigningKey = data.TicketSigningKey,
             Accounts = [account], Operations = hasFestival ? data.Operations : [], Beasts = SweepCopy(audit.BeforeBeasts), FormationReceiptAudit = detachedAudit, FormationReceiptAuthority = data.FormationReceiptAuthority };
         var festivalReplay = hasFestival ? new FestivalActivityService.HomeReplay(detached, account.AccountId, opKey) : null;
-        var result = replay.ReducePrivilegeSweep(detached, account, world, request, DailyTaskService.ReplayCounterVersion(audit.AfterAccount.DailyTasks),audit.TitleContext, festivalReplay);
+        SoulCoreBattleRoleInputs.HistorySelection? battleHistory = null;
+        var result = replay.ReducePrivilegeSweep(detached, account, world, request, DailyTaskService.ReplayCounterVersion(audit.AfterAccount.DailyTasks),audit.TitleContext,
+            at => replay.PrepareCurrentBattlePlayers(data, account, world, at,
+                battleHistory ??= SoulCoreBattleRoleInputs.HistorySelection.BeforeCompleteSnapshot(data, account, opKey, operation), frozenTitle:audit.TitleContext),
+            audit.RoundPrivilegeExperienceUp, festivalReplay);
         if (!clock.Exhausted || draws.Count != 0 || beasts.Count != 0 || luckyDrops.Count != 0 || result.StopCause != audit.StopCause ||
             !result.Response.Equals(ReadPrivilegeResponse(operation)) || !JsonSerializer.SerializeToUtf8Bytes(result.Audits).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(audit.Runs)) ||
             !JsonSerializer.SerializeToUtf8Bytes(account).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(audit.AfterAccount)) ||

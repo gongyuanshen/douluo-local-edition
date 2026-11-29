@@ -20,6 +20,7 @@ public sealed class BanxiaShopCatalog
         _maximumByVip = source.RootElement.GetProperty("maximumByVip").EnumerateArray().Select(row => row.GetUInt32()).ToArray();
     }
 
+    internal ReadOnlySpan<uint> MaximumByVip => _maximumByVip;
     public uint MaximumPurchases(uint vip) => _maximumByVip[vip];
 
     public static void ValidateOperationSource(string? version, string? sourceSha256)

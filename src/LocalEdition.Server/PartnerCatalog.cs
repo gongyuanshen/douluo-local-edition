@@ -13,6 +13,8 @@ public sealed record PartnerFengshenRow(uint Level, ulong CoinCost, uint ItemId,
 public sealed class PartnerCatalog
 {
     public const int MaximumOwnedCount = 99_999;
+    // The source and the already-signed V1 response must both keep this item when adding a future catalog.
+    internal const uint FrozenFengshenV1ItemId = 40352;
 
     private readonly Dictionary<uint, PartnerDefinition> _definitions;
     private readonly Dictionary<uint, PartnerDefinition> _fragments;
@@ -103,8 +105,8 @@ public sealed class PartnerCatalog
         _fengshen = development.GetProperty("fengshenConsumes").EnumerateArray().Select(row =>
         {
             var item = row.GetProperty("itemCosts").EnumerateArray().Single();
-            if (item.GetProperty("rewardType").GetUInt32() != 4 || item.GetProperty("definitionId").GetUInt32() != 40352)
-                throw new InvalidDataException("Verified fengshen source cost is not the expected item 40352.");
+            if (item.GetProperty("rewardType").GetUInt32() != 4 || item.GetProperty("definitionId").GetUInt32() != FrozenFengshenV1ItemId)
+                throw new InvalidDataException($"Verified fengshen V1 source cost is not the expected item {FrozenFengshenV1ItemId}.");
             return new PartnerFengshenRow(row.GetProperty("level").GetUInt32(), row.GetProperty("boundCoinCost").GetUInt64(),
                 item.GetProperty("definitionId").GetUInt32(), item.GetProperty("quantity").GetUInt64(),
                 row.GetProperty("fragmentCost").GetUInt64());

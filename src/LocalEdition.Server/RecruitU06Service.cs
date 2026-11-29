@@ -56,10 +56,23 @@ public sealed partial class RecruitU06Service
         if(account.RecruitU06 is not null||world.Shop.Baseline.RecruitPools.Any(x=>x.PoolId is 3 or 10))throw new InvalidDataException("Unknown existing U06 state cannot be inferred or overwritten.");
         account.RecruitU06=new(){BusinessDay=Day(now)};world.Shop.Baseline.RecruitPools.Add(new ShopRecruitPoolState{PoolId=3});world.Shop.Baseline.RecruitPools.Add(new ShopRecruitPoolState{PoolId=10});
     }
-    public static void Settle(AccountRecord account,EnterWorldResponse world,DateTimeOffset now)
+    public static void Settle(AccountRecord account,EnterWorldResponse world,DateTimeOffset now) =>
+        Settle(account,world,now,currentClock:false);
+
+    internal static void SettleCurrent(AccountRecord account,EnterWorldResponse world,DateTimeOffset now) =>
+        Settle(account,world,now,currentClock:true);
+
+    private static void Settle(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,bool currentClock)
     {
         if(account.RecruitU06 is not{} state)return;
-        var day=Day(now);var compare=string.CompareOrdinal(day,state.BusinessDay);if(compare<0)throw new InvalidDataException("U06 business clock moved backwards.");
+        var day=Day(now);var compare=string.CompareOrdinal(day,state.BusinessDay);
+        if(compare<0)
+        {
+            if(!currentClock||!DateOnly.TryParseExact(state.BusinessDay,"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var durableDay))
+                throw new InvalidDataException("U06 source business day is invalid or moved backwards.");
+            var durableAt=new DateTimeOffset(durableDay.ToDateTime(TimeOnly.MinValue),TimeSpan.FromHours(8));
+            throw new DurableClockBehindException("U06 business day",now.ToUnixTimeMilliseconds(),durableAt.ToUnixTimeMilliseconds());
+        }
         if(compare>0){state.BusinessDay=day;state.PaidCount=0;state.FreeUsed=0;}
         var prayer=world.Shop.Baseline.RecruitPools.Single(x=>x.PoolId==3);prayer.FreeUsed=state.FreeUsed;prayer.FreeReadyAtMs=state.FreeReadyAtMs;prayer.DrawCount=state.PrayerCount;prayer.ShenyuLucky=state.Lucky;
         world.Shop.Baseline.RecruitPools.Single(x=>x.PoolId==10).DrawCount=state.TwentyCount;
@@ -149,7 +162,7 @@ public sealed partial class RecruitU06Service
     {var state=account.RecruitU06!;var period=RecruitU06Catalog.Period(now);return new(){PoolId=3,Faction=period.Faction,RotationEndsAtMs=period.EndsAtMs,SinglePrice=488,TenPrice=4880,DailyPaidLimit=50,PaidCount=state.PaidCount,FreeAvailable=Free(state,now),Lucky=state.Lucky,LuckyTarget=1000,RedPartnerDefinitionIds={Catalog.Reds[period.Faction]}};}
     private static (AccountRecord Account,EnterWorldResponse World) Read(SaveData data,ulong accountId)
     {RecruitU06Migration.RequireActive(data);var account=WorldService.RequireAccount(data,accountId);if(account.World is null)throw Reject(ResultCode.RoleRequired,"U06 requires an actual role.");if(account.RecruitU06 is null)throw new InvalidDataException("This role lacks its explicit zero U06 activation.");return(account,EnterWorldResponse.Parser.ParseFrom(account.World));}
-    private static void PrepareTime(AccountRecord account,EnterWorldResponse world,DateTimeOffset now){ResourceRecovery.Settle(world,now);RecruitService.Settle(world.Shop.Baseline,now);Settle(account,world,now);DailyTaskService.EnsureDay(account,world,now);}
+    private static void PrepareTime(AccountRecord account,EnterWorldResponse world,DateTimeOffset now){ResourceRecovery.SettleCurrent(world,now);RecruitService.Settle(world.Shop.Baseline,now);SettleCurrent(account,world,now);DailyTaskService.EnsureDay(account,world,now);}
     private static RecruitU06Candidate Pick(RecruitU06Candidate[] pool,Func<int,int> random,List<RecruitU06Draw> draws){var upper=pool.Sum(x=>x.Weight);var value=random(upper);var row=RecruitU06Catalog.Select(pool,value);draws.Add(new(upper,value,row.DefinitionId,row.FragmentId));return row;}
     private static void ValidateRequest(uint command,IMessage request)
     {

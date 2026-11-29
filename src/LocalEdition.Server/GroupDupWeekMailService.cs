@@ -89,8 +89,7 @@ public sealed class GroupDupWeekMailService(LocalStore store, TimeProvider clock
     {
         if (data.GroupDupWeekMail is not { } state) return false;
         var at = now.ToUnixTimeMilliseconds();
-        if (at < state.ObservedAtMs || at < data.GroupDup!.ObservedAtMs)
-            throw new InvalidDataException("GroupDup week mail clock moved behind a durable observation.");
+        DurableClockBehindException.ThrowIfBehind("GroupDup week mail", at, Math.Max(state.ObservedAtMs, data.GroupDup!.ObservedAtMs));
         return state.NextWeek < GroupDupService.BusinessWeek(now);
     }
 

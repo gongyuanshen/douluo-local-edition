@@ -40,7 +40,7 @@ public sealed partial class DragonTreasureService
         var world = WorldService.ReadSavedWorld(account);
         var now = _clock.GetUtcNow();
         var window = _catalog.ResolveWindow(now);
-        var homeZoneId = _ownerWorlds?.ZoneId ?? CrossRoleKey.Decode(accountId).ZoneId;
+        var homeZoneId = HomeZoneId(data, accountId);
         var frozen = IsRankActivated(data) && window.SettlementOpen && account.DragonTreasure?.Current.Points > 0
             ? EnsureWindowFrozen(window, now) : null;
         var (normalClaimable, highClaimable) = ResolveClaimableFlags(data, homeZoneId, accountId, account.DragonTreasure, window, frozen);
@@ -57,14 +57,17 @@ public sealed partial class DragonTreasureService
 
         // Pre-seal frozen settlement outside _store lock when executing View/ClaimChest during SettlementOpen
         // under DT-rank-local-v1, preserving strict CrossWorldStore -> LocalStore lock ordering.
-        var preData = _store.ReadBusiness();
+        var (rankActivated, replayExists) = _store.ReadActivityProjection(data =>
+            (IsRankActivated(data), data.Operations.ContainsKey(key)));
         var preNow = _clock.GetUtcNow();
         var preWindow = _catalog.ResolveWindow(preNow);
         DragonTreasureFrozenWindow? preFrozen = null;
-        if (IsRankActivated(preData) && preWindow.SettlementOpen)
+        if (rankActivated)
         {
-            preFrozen = preData.Operations.ContainsKey(key) ? ReadExistingFrozenWindow(preWindow.WindowId)
-                : EnsureWindowFrozen(preWindow, preNow);
+            _ = RequireOwnerWorlds();
+            if (preWindow.SettlementOpen)
+                preFrozen = replayExists ? ReadExistingFrozenWindow(preWindow.WindowId)
+                    : EnsureWindowFrozen(preWindow, preNow);
         }
 
         return _store.ResolveOrCommit(data =>
@@ -80,7 +83,7 @@ public sealed partial class DragonTreasureService
             var account = RequireRoleAccount(data, accountId);
             var currentWorld = WorldService.ReadSavedWorld(account);
             var recorded = ExecuteDragonTreasureResponse.Parser.ParseFrom(saved.Response).Mutation;
-            var homeZoneId = _ownerWorlds?.ZoneId ?? CrossRoleKey.Decode(accountId).ZoneId;
+            var homeZoneId = HomeZoneId(data, accountId);
             var (normClaim, highClaim) = ResolveClaimableFlags(data, homeZoneId, accountId, account.DragonTreasure, _catalog.ResolveWindow(now), preFrozen);
 
             var replayed = new DragonTreasureMutation
@@ -125,7 +128,7 @@ public sealed partial class DragonTreasureService
             var beforeReceiptSha = FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts);
 
             var rankActive = IsRankActivated(data);
-            var homeZoneId = _ownerWorlds?.ZoneId ?? CrossRoleKey.Decode(accountId).ZoneId;
+            var homeZoneId = HomeZoneId(data, accountId);
             var curWindow = _catalog.ResolveWindow(now);
             var (retNormalClaimable, retHighClaimable) = rankActive
                 ? ResolveClaimableFlags(data, homeZoneId, accountId, account.DragonTreasure, curWindow, preFrozen)
@@ -223,7 +226,8 @@ public sealed partial class DragonTreasureService
             if (string.Equals(state.Current.WindowId, window.WindowId, StringComparison.Ordinal))
             {
                 activeWindow = CloneWindowState(state.Current);
-                archivedWindows = state.ArchivedWindows.Select(CloneArchived).ToArray();
+                // Closed windows are read-only within this already detached account transition.
+                archivedWindows = state.ArchivedWindows;
             }
             else
             {
@@ -246,20 +250,14 @@ public sealed partial class DragonTreasureService
                     state.Current.NormalRankClaimed,
                     state.Current.HighRankClaimed,
                     state.Current.RankClaimAtMs);
-                archivedWindows = [.. state.ArchivedWindows.Select(CloneArchived), archived];
+                archivedWindows = [.. state.ArchivedWindows, archived];
                 activeWindow = NewWindowState(catalog, window, nowMs);
             }
         }
 
         // Pre-entropy eligibility & affordability gates: no RNG or state mutation happens before these pass.
-        diamondCost = request.Action switch
-        {
-            DragonTreasureAction.View => 0UL,
-            DragonTreasureAction.DrawOne => catalog.Draws[0].DiamondCost,
-            DragonTreasureAction.DrawTen => catalog.Draws[1].DiamondCost,
-            DragonTreasureAction.ClaimChest => 0UL,
-            _ => throw Reject(ResultCode.BadPayload, "Unsupported dragon-treasure action.")
-        };
+        diamondCost = catalog.ActionDiamondCost(request.Action)
+            ?? throw Reject(ResultCode.BadPayload, "Unsupported dragon-treasure action.");
 
         if (request.Action is DragonTreasureAction.DrawOne or DragonTreasureAction.DrawTen)
         {
@@ -541,13 +539,13 @@ public sealed partial class DragonTreasureService
                 throw new InvalidDataException("Dragon-treasure receipt format is set without its canonical receipt payload.");
             return;
         }
-        if (operation.ReceiptFormat != Version || receipt.Version != Version ||
-            receipt.SourceSha256 != DragonTreasureCatalog.SourceSha256 ||
+        if (operation.ReceiptFormat != receipt.Version ||
             receipt.Request is not { Length: > 0 } || receipt.Response is not { Length: > 0 } ||
             receipt.BeforeAccount is not { Length: > 0 } || receipt.AfterAccount is not { Length: > 0 } ||
             receipt.Samples is null || receipt.BeforeReceiptCount < 0 ||
             receipt.BeforeReceiptSha256 is not { Length: 64 })
             throw new InvalidDataException("Dragon-treasure receipt source, version, or structural fields are invalid.");
+        _ = DragonTreasureCatalog.ForFrozenReceipt(receipt.Version, receipt.SourceSha256);
     }
 
     public static void ValidateCommitted(OperationRecord operation, ByteString operationId, uint command) =>
@@ -572,14 +570,8 @@ public sealed partial class DragonTreasureService
         var before = DeserializeAccount(receipt.BeforeAccount);
         var after = CommittedSuccessor(receipt.AfterAccount,checkedAfter);
 
-        var expectedCost = parsed.Action switch
-        {
-            DragonTreasureAction.View => 0UL,
-            DragonTreasureAction.DrawOne => 100UL,
-            DragonTreasureAction.DrawTen => 1000UL,
-            DragonTreasureAction.ClaimChest => 0UL,
-            _ => throw new InvalidDataException("Invalid dragon-treasure committed action.")
-        };
+        var expectedCost = DragonTreasureCatalog.ForFrozenReceipt(receipt.Version, receipt.SourceSha256).ActionDiamondCost(parsed.Action)
+            ?? throw new InvalidDataException("Invalid dragon-treasure committed action.");
         var expectedSamples = parsed.Action switch
         {
             DragonTreasureAction.View => 0,
@@ -631,14 +623,8 @@ public sealed partial class DragonTreasureService
 
     public void ValidateSourceReceipts(SaveData data)
     {
-        var zoneId = _ownerWorlds?.ZoneId ?? 1u;
-        CrossSaveData? crossData = null;
-        if (data.FormationReceiptAudit?.CrossFoundation is not null && zoneId == 1u)
-        {
-            var crossPath = CrossWorldStore.DefaultPathForPrimary(_store.SavePath);
-            if (File.Exists(crossPath))
-                crossData = CrossWorldStore.Open(crossPath, FormationReceiptPolicy.Identity(data)).Read();
-        }
+        var zoneId = IsRankActivated(data) ? RequireOwnerWorlds().ZoneId : _ownerWorlds?.ZoneId ?? 1u;
+        var crossData = IsRankActivated(data) ? RequireZoneRegistry().CrossStore.Read() : null;
         ValidateZoneSourceReceipts(data, zoneId, crossData);
     }
 
@@ -687,9 +673,6 @@ public sealed partial class DragonTreasureService
         HighRankClaimed = source.HighRankClaimed,
         RankClaimAtMs = source.RankClaimAtMs
     };
-
-    private static DragonTreasureArchivedWindow CloneArchived(DragonTreasureArchivedWindow source) =>
-        source with { FinalSlots = source.FinalSlots.ToArray() };
 
     private static AccountRecord RequireRoleAccount(SaveData data, ulong accountId)
     {

@@ -83,7 +83,8 @@ public sealed class EliteDungeonCatalog
     }
 
     public IReadOnlyList<BattleCombatant> Enemies(uint stageId) => _enemies[stageId].Select(row => row with { Hero = row.Hero.Clone() }).ToArray();
-    public uint AttemptMaximum(uint vip) => _attempts[vip];
+    public uint AttemptMaximum(uint vip) => _attempts.TryGetValue(vip, out var maximum)
+        ? maximum : throw new InvalidDataException($"Elite dungeon attempt catalog {Version} has no purchase limit for VIP {vip}.");
     public uint AttemptPrice(uint purchased) => _prices[Math.Min(purchased, checked((uint)_prices.Length-1))];
     public void ValidateBattleActors(SavedDungeonBattle saved,uint stageId)
     {

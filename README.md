@@ -1,3 +1,7 @@
+## Windows 部署预览（需自备依赖）
+
+部署工具和输入清单见 [Windows 部署说明](deployment/windows/README.md)。发布页仅提供源码和部署工具，不含已编译的服务端、游戏数据或 APK；缺少匹配依赖时不能部署。下面的版本说明指 v1.0.0 源码标签。
+
 # Douluo Local Edition — Server Source (v1.0.0)
 
 > **Self-authored C# server source release. External `vendor/` binaries and game assets are not bundled.**

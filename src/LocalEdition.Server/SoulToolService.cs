@@ -30,14 +30,18 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
     public const string HeartContextReceiptFormat="local-soul-tool-v2-heart-context";
     public const string CoreContextReceiptFormat="local-soul-tool-v3-core-context";
     public const string FormationContextVersion="formation-heart-context-v1";
+    public const int MaximumOwnedCount=1500; // Banxia BagMgr.lua registers the soul-tool bag at 1500; no expansion rule is enabled locally.
     public static bool IsReceiptFormat(string? format)=>format is Version or HeartContextReceiptFormat or CoreContextReceiptFormat;
     private readonly Func<int,int> _draw=random??RandomNumberGenerator.GetInt32;
     private static SoulToolSourceCatalog Catalog=>SoulToolSourceCatalog.Shared;
     public static IReadOnlyList<SoulToolInstance> GrantSoulTools(AccountRecord account,EnterWorldResponse world,uint definitionId,ulong quantity)
     {
         _=Catalog.Definition(definitionId);
-        if(quantity==0 || quantity>int.MaxValue)throw new InvalidDataException("Soul tool instance grant quantity is invalid.");
+        if(quantity==0)throw new InvalidDataException("Soul tool instance grant quantity is invalid.");
         ValidateInvestments(account,world);
+        var owned=world.SoulTools.Sum(block=>block.BaselineChunk.SoulTools.Count);
+        if(owned>=MaximumOwnedCount || quantity>(ulong)(MaximumOwnedCount-owned))
+            throw Reject(ResultCode.ItemResourceAtLimit,$"Soul tool grant exceeds the {MaximumOwnedCount}-instance bag capacity.");
         account.SoulToolInvestments??=[];
         account.NextSoulToolInstanceId??=1;
         var created=new List<SoulToolInstance>();
@@ -276,7 +280,8 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
         FormationReceiptPolicy.RequireCurrent(data, startupAudit);
         ValidateCommittedBody(data,operation,operationId,accountId,command);
     }
-    private static void ValidateCommittedBody(SaveData data,OperationRecord operation,ByteString operationId,ulong accountId,ushort command,
+    private static (FrozenToolState Before, FrozenToolState After, SoulToolPreview? Preview) ValidateCommittedBody(
+        SaveData data,OperationRecord operation,ByteString operationId,ulong accountId,ushort command,
         SoulToolFrozenReceipt? parsed = null)
     {
         if(operation.ReceiptFormat==Version)
@@ -300,56 +305,91 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
             throw new InvalidDataException("Soul tool legacy format cannot carry Core fields or a different frozen formation context.");
         var world=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);
         if(world.Profile.Baseline.Role.PlayerId!=accountId)throw new InvalidDataException("Frozen soul tool predecessor owner differs.");
+        var key=Key(accountId,command,operationId);
+        if(world.SoulTools.Count==0 || world.SoulTools.Any(block=>block.BaselineChunk is null))
+            throw new InvalidDataException($"Frozen soul tool receipt {key} lacks its predecessor tool baseline.");
+        var before=ReadFrozenTools(world.SoulTools.SelectMany(block=>block.BaselineChunk.SoulTools),receipt.InvestmentBefore,"predecessor",key);
         Catalog.ValidateWorld(world);
-        var before=JsonSerializer.Deserialize<Dictionary<ulong,SoulToolInvestment>>(receipt.InvestmentBefore)??throw new InvalidDataException("Soul tool mutation lacks predecessor investment records.");
-        var after=JsonSerializer.Deserialize<Dictionary<ulong,SoulToolInvestment>>(receipt.InvestmentAfter)??throw new InvalidDataException("Soul tool mutation lacks committed investment records.");
+        var worn=world.SoulTools.SelectMany(block=>block.Placements).Select(row=>row.SoulToolInstanceId).ToHashSet();
+        SoulToolInstance UnwornBefore(ulong tool)
+        {
+            var item=RequireFrozenTool(before,tool,"predecessor",key);
+            if(worn.Contains(tool))throw new InvalidDataException($"Frozen soul tool receipt {key} selects worn predecessor instance {tool} for removal.");
+            return item;
+        }
+        FrozenToolState ReadAfter(SoulToolMutation? value) => ReadFrozenTools(
+            (value??throw new InvalidDataException($"Frozen soul tool receipt {key} lacks its response mutation.")).SoulToolUpserts,
+            receipt.InvestmentAfter,"response upsert",key);
+        ulong BeforeCoins() => RequireFrozenRow(world.Wallet?.Baseline?.Currencies ??
+            throw new InvalidDataException($"Frozen soul tool receipt {key} lacks its predecessor wallet baseline."),
+            row=>row.CurrencyId==2,"predecessor wallet currency 2",key).Balance;
+        ulong ResponseCoins(SoulToolMutation value) => RequireFrozenRow(value.CurrencyBalances,
+            row=>row.CurrencyId==2,"response wallet currency 2",key).Balance;
+        FrozenToolState after;
+        SoulToolPreview? preview=null;
         SoulToolMutation mutation;ByteString id;
         switch(command)
         {
             case 82:
                 var placement=ChangeSoulToolPlacementRequest.Parser.ParseFrom(receipt.Request);id=placement.OperationId;
                 mutation=ChangeSoulToolPlacementResponse.Parser.ParseFrom(receipt.Response).Mutation;
+                after=ReadAfter(mutation);
+                _=RequireFrozenRow(world.Heroes.SelectMany(block=>block.BaselineChunk.Heroes),
+                    hero=>hero.HeroInstanceId==placement.HeroInstanceId,$"predecessor hero {placement.HeroInstanceId}",key);
+                _=BeforeCoins();_=ResponseCoins(mutation);
+                if(placement.Operation==SoulToolPlacementOperation.Equip)
+                    _=RequireFrozenTool(before,placement.SoulToolInstanceId,"predecessor",key);
                 if(!receipt.InvestmentBefore.SequenceEqual(receipt.InvestmentAfter) || mutation.RemovedSoulToolInstanceIds.Count!=0)
                     throw new InvalidDataException("A soul tool placement changed paid investment or destroyed an instance.");
                 break;
             case 83:
                 var strengthen=StrengthenSoulToolRequest.Parser.ParseFrom(receipt.Request);id=strengthen.OperationId;
                 var response=StrengthenSoulToolResponse.Parser.ParseFrom(receipt.Response);mutation=response.Mutation;
-                var previous=Owned(world,strengthen.SoulToolInstanceId);var quality=Catalog.Definition(previous.SoulToolDefinitionId).Quality;
-                var materials=strengthen.MaterialSoulToolInstanceIds.Select(material=>Unworn(world,material)).ToArray();
+                after=ReadAfter(mutation);
+                var previous=RequireFrozenTool(before,strengthen.SoulToolInstanceId,"predecessor",key);
+                var quality=Catalog.Definition(previous.SoulToolDefinitionId).Quality;
+                var materials=strengthen.MaterialSoulToolInstanceIds.Select(UnwornBefore).ToArray();
                 if(previous.StrengthenLevel==SoulToolSourceCatalog.MaxLevel || materials.Length==0 ||
                     materials.Select(item=>item.SoulToolInstanceId).Distinct().Count()!=materials.Length || materials.Any(item=>item.SoulToolInstanceId==previous.SoulToolInstanceId))
                     throw new InvalidDataException("Frozen soul tool strengthen selected an already capped target or invalid material identities.");
                 var experience=materials.Aggregate(0uL,(sum,item)=>checked(sum+Catalog.MaterialExperience(item)));
-                var target=mutation.SoulToolUpserts.Single(item=>item.SoulToolInstanceId==previous.SoulToolInstanceId);
+                var target=RequireFrozenTool(after,previous.SoulToolInstanceId,"response upsert",key);
                 if(response.GainedExperience!=experience || response.SoulCoinCost!=checked(experience*1000) ||
                     Catalog.CumulativeExperience(quality,target.StrengthenLevel)+target.StrengthenExperience!=Catalog.CumulativeExperience(quality,previous.StrengthenLevel)+previous.StrengthenExperience+experience ||
                     !mutation.RemovedSoulToolInstanceIds.SequenceEqual(strengthen.MaterialSoulToolInstanceIds) ||
                     response.LevelGain!=target.StrengthenLevel-previous.StrengthenLevel || response.GrantedExtraAttributeCount!=target.StrengthenLevel/5-previous.StrengthenLevel/5 || response.TargetMaxed!=(target.StrengthenLevel==15))
                     throw new InvalidDataException("Frozen soul tool strengthen experience/cost/removal/milestones differ from source execution.");
-                var expected=before[previous.SoulToolInstanceId].Materials.Concat(materials.Select(item=>new SoulToolMaterialAudit(item.SoulToolInstanceId,item.SoulToolDefinitionId,item.StrengthenLevel,item.StrengthenExperience,Refund(before[item.SoulToolInstanceId]))));
-                if(!after[previous.SoulToolInstanceId].Materials.SequenceEqual(expected))throw new InvalidDataException("Frozen soul tool nested real investment differs from consumed predecessor materials.");
-                if(!after[previous.SoulToolInstanceId].ExtraDraws.Take(before[previous.SoulToolInstanceId].ExtraDraws.Count).SequenceEqual(before[previous.SoulToolInstanceId].ExtraDraws) ||
-                    !after.Keys.Order().SequenceEqual(before.Keys.Except(strengthen.MaterialSoulToolInstanceIds).Order()) ||
-                    before.Where(pair=>pair.Key!=previous.SoulToolInstanceId && !strengthen.MaterialSoulToolInstanceIds.Contains(pair.Key)).Any(pair=>
-                        !JsonSerializer.SerializeToUtf8Bytes(pair.Value).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(after[pair.Key])) ||
-                        !Owned(world,pair.Key).Equals(mutation.SoulToolUpserts.Single(item=>item.SoulToolInstanceId==pair.Key))))
+                var previousInvestment=before.Investments[previous.SoulToolInstanceId];
+                var targetInvestment=after.Investments[previous.SoulToolInstanceId];
+                var expected=previousInvestment.Materials.Concat(materials.Select(item=>new SoulToolMaterialAudit(item.SoulToolInstanceId,item.SoulToolDefinitionId,item.StrengthenLevel,item.StrengthenExperience,Refund(before.Investments[item.SoulToolInstanceId]))));
+                if(!targetInvestment.Materials.SequenceEqual(expected))throw new InvalidDataException("Frozen soul tool nested real investment differs from consumed predecessor materials.");
+                RequireFrozenSurvivors(before,after,strengthen.MaterialSoulToolInstanceIds,key);
+                if(!targetInvestment.ExtraDraws.Take(previousInvestment.ExtraDraws.Count).SequenceEqual(previousInvestment.ExtraDraws) ||
+                    after.Investments.Where(pair=>pair.Key!=previous.SoulToolInstanceId).Any(pair=>
+                        !JsonSerializer.SerializeToUtf8Bytes(before.Investments[pair.Key]).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(pair.Value)) ||
+                        !before.Items[pair.Key].Equals(after.Items[pair.Key])))
                     throw new InvalidDataException("Frozen soul tool strengthening changed prior draws or unrelated instances/investments.");
-                var beforeCoins=world.Wallet.Baseline.Currencies.Single(c=>c.CurrencyId==2).Balance;
-                if(beforeCoins<response.SoulCoinCost || mutation.CurrencyBalances.Single(c=>c.CurrencyId==2).Balance!=beforeCoins-response.SoulCoinCost)throw new InvalidDataException("Frozen soul tool wallet cost differs.");
+                var beforeCoins=BeforeCoins();
+                if(beforeCoins<response.SoulCoinCost || ResponseCoins(mutation)!=beforeCoins-response.SoulCoinCost)throw new InvalidDataException("Frozen soul tool wallet cost differs.");
                 break;
             case 85:
                 var confirm=ConfirmSoulToolDecomposeRequest.Parser.ParseFrom(receipt.Request);id=confirm.OperationId;
                 if(confirm.PreviewToken.Length<=32)throw new InvalidDataException("Committed soul tool preview has no signed payload.");
                 var result=ConfirmSoulToolDecomposeResponse.Parser.ParseFrom(receipt.Response);mutation=result.Mutation;
-                var preview=JsonSerializer.Deserialize<SoulToolPreview>(confirm.PreviewToken.Span[..^32])??throw new InvalidDataException("Frozen soul tool preview payload differs.");
-                var refund=preview.Ids.Aggregate(0uL,(sum,tool)=>checked(sum+Refund(before[tool])));
-                if(!after.Keys.Order().SequenceEqual(before.Keys.Except(preview.Ids).Order()) || after.Any(pair=>
-                    !JsonSerializer.SerializeToUtf8Bytes(pair.Value).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(before[pair.Key])) ||
-                    !Owned(world,pair.Key).Equals(mutation.SoulToolUpserts.Single(item=>item.SoulToolInstanceId==pair.Key))))
+                after=ReadAfter(mutation);
+                preview=JsonSerializer.Deserialize<SoulToolPreview>(confirm.PreviewToken.Span[..^32])??throw new InvalidDataException("Frozen soul tool preview payload differs.");
+                var refund=preview.Ids.Aggregate(0uL,(sum,tool)=>
+                {
+                    _=UnwornBefore(tool);
+                    return checked(sum+Refund(before.Investments[tool]));
+                });
+                RequireFrozenSurvivors(before,after,preview.Ids,key);
+                if(after.Investments.Any(pair=>
+                    !JsonSerializer.SerializeToUtf8Bytes(pair.Value).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(before.Investments[pair.Key])) ||
+                    !before.Items[pair.Key].Equals(after.Items[pair.Key])))
                     throw new InvalidDataException("Frozen soul tool decomposition changed an unselected instance or actual investment.");
                 if(!mutation.RemovedSoulToolInstanceIds.SequenceEqual(preview.Ids) || result.Rewards.Count!=1 || result.Rewards[0].RewardType!=52 || result.Rewards[0].DefinitionId!=0 || result.Rewards[0].Quantity!=refund ||
-                    mutation.CurrencyBalances.Single(c=>c.CurrencyId==2).Balance!=checked(world.Wallet.Baseline.Currencies.Single(c=>c.CurrencyId==2).Balance+refund))
+                    ResponseCoins(mutation)!=checked(BeforeCoins()+refund))
                     throw new InvalidDataException("Frozen soul tool decomposition differs from actual source investment refunds.");
                 break;
             default:throw new InvalidDataException("Unsupported soul tool frozen command.");
@@ -359,12 +399,12 @@ public sealed partial class SoulToolService(LocalStore store,TimeProvider clock,
         var remaining=world.SoulTools[0].BaselineChunk.SoulTools;
         remaining.Clear();remaining.Add(mutation.SoulToolUpserts.Select(i=>i.Clone()));world.SoulTools[0].Placements.Clear();world.SoulTools[0].Placements.Add(mutation.Placements.Select(p=>p.Clone()));
         Catalog.ValidateWorld(world);
-        if(!remaining.Select(i=>i.SoulToolInstanceId).Order().SequenceEqual(after.Keys.Order()))throw new InvalidDataException("Frozen soul tool committed instances differ from paid investment keys.");
         foreach(var item in remaining)
         {
-            var investment=after[item.SoulToolInstanceId];var quality=Catalog.Definition(item.SoulToolDefinitionId).Quality;
+            var investment=after.Investments[item.SoulToolInstanceId];var quality=Catalog.Definition(item.SoulToolDefinitionId).Quality;
             if(investment.DefinitionId!=item.SoulToolDefinitionId || !BuildExtra(quality,investment.ExtraDraws).Equals(item.ExtraAttributes??new SoulToolAttributes()))throw new InvalidDataException("Frozen soul tool source draw attributes differ.");
         }
+        return (before,after,preview);
     }
     private static CommandRejectedException Reject(ResultCode code,string message)=>new(code,message);
 }

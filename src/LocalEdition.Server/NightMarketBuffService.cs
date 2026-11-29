@@ -37,7 +37,7 @@ public sealed class NightMarketBuffService(LocalStore store, TimeProvider clock,
             Require(data, owner, now, NightMarketService.Day(now).Id);
             var account = WorldService.RequireAccount(data, owner);
             var world = WorldService.ReadSavedWorld(account);
-            ResourceRecovery.Settle(world, now);
+            ResourceRecovery.SettleCurrent(world, now);
             NightMarketBuffEffects.Evaluate(world, now);
             _rewards.Value.Growth.ApplyFormation(world,GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState),HeartMethodService.Context(account,now));
             var result = ExecuteActivityActionResponse.Parser.ParseFrom(saved.Response);
@@ -51,7 +51,7 @@ public sealed class NightMarketBuffService(LocalStore store, TimeProvider clock,
             Require(data, owner, now, request.WindowId);
             var account = WorldService.RequireAccount(data, owner);
             var world = WorldService.ReadSavedWorld(account);
-            ResourceRecovery.Settle(world, now);
+            ResourceRecovery.SettleCurrent(world, now);
             NightMarketBuffEffects.Evaluate(world, now);
             var before = Clone(account); before.World = world.ToByteArray();
             var bought = request.ActionKind == ActivityActionKind.NightMarketBuy
@@ -235,8 +235,10 @@ public sealed class NightMarketBuffService(LocalStore store, TimeProvider clock,
     private static void Require(SaveData data,ulong owner,DateTimeOffset now,uint window)
     {
         var activation=data.FormationReceiptAudit?.NightMarketBuffs ?? throw Reject(ResultCode.ActivityUnavailable,"夜市Buff尚未启用。");
-        if (now.ToUnixTimeMilliseconds()<activation.AtMs || History(data,owner).Any(row => row.Operation.CommittedAtMs>now.ToUnixTimeMilliseconds()))
-            throw new InvalidDataException("Night-market Buff clock predates its signed history.");
+        var at = now.ToUnixTimeMilliseconds();
+        DurableClockBehindException.ThrowIfBehind("Night market Buff activation", at, activation.AtMs);
+        foreach (var (_, operation) in History(data, owner))
+            DurableClockBehindException.ThrowIfBehind("Night market Buff history", at, operation.CommittedAtMs);
         if (NightMarketService.Day(now).Id!=window) throw Reject(ResultCode.RequestConflict,"夜市业务日已变化，请重新打开。");
     }
     internal static void ValidateWire(ExecuteActivityActionRequest request,ReadOnlySpan<byte> wire)

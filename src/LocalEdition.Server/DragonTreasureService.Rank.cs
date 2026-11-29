@@ -20,7 +20,11 @@ public sealed partial class DragonTreasureService
 
     private WorldService? _ownerWorlds;
 
-    internal void BindOwnerWorlds(WorldService ownerWorlds) => _ownerWorlds = ownerWorlds;
+    internal void BindOwnerWorlds(WorldService ownerWorlds)
+    {
+        if (Interlocked.CompareExchange(ref _ownerWorlds, ownerWorlds, null) is { } prior && !ReferenceEquals(prior, ownerWorlds))
+            throw new InvalidOperationException("Dragon-treasure service already belongs to another home world.");
+    }
 
     public static bool IsRankReceipt(OperationRecord record) =>
         record.ReceiptFormat == RankVersion || record.DragonTreasureRankReceipt is not null;
@@ -48,7 +52,7 @@ public sealed partial class DragonTreasureService
             return (callerWorld, at, activeWindow, FindSavedWindow(account.DragonTreasure, activeWindow.WindowId)?.Points ?? 0UL);
         });
 
-        var homeZoneId = _ownerWorlds?.ZoneId ?? CrossRoleKey.Decode(accountId).ZoneId;
+        var homeZoneId = RequireOwnerWorlds().ZoneId;
         DragonTreasureFrozenRow[] rows;
         if (window.SettlementOpen && !window.ActionOpen)
         {
@@ -103,6 +107,7 @@ public sealed partial class DragonTreasureService
                 throw Reject(ResultCode.UnsupportedCommand, "Dragon-treasure multiplayer ranking and rank rewards (F15) are not activated.");
             return data.Operations.ContainsKey(key);
         });
+        _ = RequireOwnerWorlds();
         var requestHash = FormationReceiptPolicy.Hash(request.CanonicalWire);
 
         // Pre-seal frozen settlement outside _store lock if currently in settlement window,
@@ -131,7 +136,7 @@ public sealed partial class DragonTreasureService
             var account = RequireRoleAccount(data, accountId);
             var currentWorld = WorldService.ReadSavedWorld(account);
             var recorded = ClaimDragonTreasureRankResponse.Parser.ParseFrom(saved.Response).Mutation;
-            var homeZoneId = _ownerWorlds?.ZoneId ?? CrossRoleKey.Decode(accountId).ZoneId;
+            var homeZoneId = RequireOwnerWorlds().ZoneId;
             var (normClaimable, highClaimable) = ResolveClaimableFlags(data, homeZoneId, accountId, account.DragonTreasure, _catalog.ResolveWindow(now), preFrozen);
 
             var replayed = new DragonTreasureMutation
@@ -178,7 +183,7 @@ public sealed partial class DragonTreasureService
                 ? preFrozen
                 : throw Reject(ResultCode.RequestConflict, "龙王秘宝结算快照正在生成，请重试。");
 
-            var homeZoneId = _ownerWorlds?.ZoneId ?? CrossRoleKey.Decode(accountId).ZoneId;
+            var homeZoneId = RequireOwnerWorlds().ZoneId;
             var beforeBytes = SerializeAccount(account);
             var audit = data.FormationReceiptAudit
                 ?? throw new InvalidDataException("Dragon-treasure rank claim requires an activated formation receipt audit.");
@@ -299,7 +304,7 @@ public sealed partial class DragonTreasureService
             Sequence = checked(prior.Sequence + 1),
             LastAcceptedAtMs = nowMs,
             Current = activeWindow,
-            ArchivedWindows = prior.ArchivedWindows.Select(CloneArchived).ToArray()
+            ArchivedWindows = prior.ArchivedWindows
         };
         account.World = world.ToByteArray();
 
@@ -440,9 +445,14 @@ public sealed partial class DragonTreasureService
         return RankTop100(highCandidates);
     }
 
-    private ZoneRegistry RequireZoneRegistry() =>
-        _ownerWorlds?.TryResolveZoneRegistry()
-        ?? ZoneRegistry.OpenFromPrimary(_store, _clock, CrossFoundationMigration.ResolveDefaultCatalogRoot(), _ownerWorlds);
+    private WorldService RequireOwnerWorlds() => _ownerWorlds
+        ?? throw new InvalidDataException("Dragon-treasure ranking requires the service bound to its home WorldService.");
+
+    private uint HomeZoneId(SaveData data, ulong accountId) => IsRankActivated(data)
+        ? RequireOwnerWorlds().ZoneId : _ownerWorlds?.ZoneId ?? CrossRoleKey.Decode(accountId).ZoneId;
+
+    private ZoneRegistry RequireZoneRegistry() => RequireOwnerWorlds().TryResolveZoneRegistry()
+        ?? throw new InvalidDataException("Dragon-treasure ranking requires the home world's activated ZoneRegistry.");
 
     private sealed record RankCandidate(
         ulong CrossPlayerId,
@@ -807,7 +817,7 @@ public sealed partial class DragonTreasureService
                         beforeClone,
                         parsed,
                         DateTimeOffset.FromUnixTimeMilliseconds(r195.CommittedAtMs),
-                        _catalog,
+                        DragonTreasureCatalog.ForFrozenReceipt(r195.Version, r195.SourceSha256),
                         _rewards.Value,
                         ReplaySample,
                         out var replayedCost,

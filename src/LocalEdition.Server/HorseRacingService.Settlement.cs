@@ -159,7 +159,7 @@ public sealed partial class HorseRacingService
 
     private static IEnumerable<(HorseRacingWindow Window, IEnumerable<BetSource> Bets)> Due(SaveData data, DateTimeOffset now)
     {
-        var state = RequireActive(data, now);
+        var state = RequireActive(data, now, currentSettlement: true);
         var settled = state.Settlements.Select(row => row.WindowId).ToHashSet();
         var bets = Bets(data, state).ToLookup(row => row.Fact.WindowId);
         var windows = bets.Select(row => row.Key).Concat(Extras(data).Where(row => row.Request.ActionKind == HorseRacingActionKind.Cheer)

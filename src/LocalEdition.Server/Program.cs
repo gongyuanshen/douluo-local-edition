@@ -14,8 +14,10 @@ var contentRoot = Path.GetFullPath(builder.Configuration["LocalContentRoot"]
     ?? throw new InvalidOperationException("LocalContentRoot is required."), builder.Environment.ContentRootPath);
 var reportRoot = Path.GetFullPath(builder.Configuration["ClientReportRoot"]
     ?? throw new InvalidOperationException("ClientReportRoot is required."), builder.Environment.ContentRootPath);
-var localApkPath = Path.GetFullPath(builder.Configuration["LocalApkPath"]
-    ?? throw new InvalidOperationException("LocalApkPath is required."), builder.Environment.ContentRootPath);
+var configuredApkPath = builder.Configuration["LocalApkPath"];
+var localApkPath = configuredApkPath is null
+    ? null
+    : Path.GetFullPath(configuredApkPath, builder.Environment.ContentRootPath);
 var savePath = Path.GetFullPath(builder.Configuration["LocalSavePath"]
     ?? throw new InvalidOperationException("LocalSavePath is required."), builder.Environment.ContentRootPath);
 var catalogRoot = Path.GetFullPath(builder.Configuration["CatalogRoot"]
@@ -323,7 +325,8 @@ app.Use(async (context, next) =>
         context.Response.StatusCode = StatusCodes.Status400BadRequest;
         await context.Response.WriteAsJsonAsync(new { code = "BadPayload", message = error.Message });
     }
-    catch (Exception error) when (context.Request.Path.StartsWithSegments("/admin") && error is IOException or InvalidDataException or JsonException)
+    catch (Exception error) when (context.Request.Path.StartsWithSegments("/admin") &&
+        error is IOException or InvalidDataException or JsonException or DurableClockBehindException)
     {
         app.Logger.LogError(error, "Management storage operation failed at {Path}", context.Request.Path);
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
@@ -358,8 +361,9 @@ app.MapGet("/admin/api/save/backups/{backupId}/download", (string backupId) =>
     var download = saves.DownloadBackup(backupId);
     return Results.File(download.Content, "application/zip", fileDownloadName: download.FileName);
 });
-app.MapGet("/client-updates/releases/huanghun-local-4.2.apk", () =>
-    Results.File(localApkPath, "application/vnd.android.package-archive", enableRangeProcessing: true));
+if (localApkPath is not null)
+    app.MapGet("/client-updates/releases/huanghun-local-4.2.apk", () =>
+        Results.File(localApkPath, "application/vnd.android.package-archive", enableRangeProcessing: true));
 app.MapGet("/api/v1/login-announcements", () => Results.Json(new { data = new { sections = Array.Empty<object>() } }));
 app.MapPost("/client/api/v1/errors", async (HttpRequest request, CancellationToken token) =>
 {

@@ -245,6 +245,11 @@ public sealed class GatewaySession
                             {
                                 logger.LogError(error, "Save write refused during an idle push; store unchanged, session continues");
                             }
+                            catch (DurableClockBehindException error)
+                            {
+                                logger.LogError(error, "Idle push deferred for account={AccountId}; UTC is behind the committed time",
+                                    _boundAccountId);
+                            }
                         }
                         continue;
                     }
@@ -347,8 +352,16 @@ public sealed class GatewaySession
             var dispatchMs = Stopwatch.GetElapsedTime(dispatchStarted).TotalMilliseconds;
             var responseStarted = Stopwatch.GetTimestamp();
             await RespondAsync(request.Header, messages);
-            await WriteArenaPushAsync(stream, writeGate, cancellationToken);
-            await WriteActivityPushAsync(stream, writeGate, cancellationToken);
+            try
+            {
+                await WriteArenaPushAsync(stream, writeGate, cancellationToken);
+                await WriteActivityPushAsync(stream, writeGate, cancellationToken);
+            }
+            catch (DurableClockBehindException error)
+            {
+                logger.LogError(error, "Push deferred after command={Command} for account={AccountId} sequence={Sequence}",
+                    request.Header.CommandId, _boundAccountId, request.Header.Sequence);
+            }
             logger.LogInformation("TCP result={Result} command={Command} sequence={Sequence} frames={Frames} queueMs={QueueMs:F3} dispatchMs={DispatchMs:F3} responseAndPushMs={ResponseAndPushMs:F3}",
                 ResultCode.Ok, request.Header.CommandId, request.Header.Sequence, messages.Count, queueMs, dispatchMs, Stopwatch.GetElapsedTime(responseStarted).TotalMilliseconds);
         }
@@ -862,6 +875,8 @@ public sealed class GatewaySession
                 _lastArena = null;
                 _lastIdleArenaVersion = null;
                 _lastGuild = null;
+                _lastTimedDressSequence = null;
+                _lastTimedDressPollVersion = null;
                 _lastGodKing = null; _lastGodKingPoll = null;
                 return [response];
             }

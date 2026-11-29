@@ -40,7 +40,7 @@ public sealed partial class DungeonService
         foreach(var actor in actors)
         {
             var expected=actor.Position<=6?new SoulCoreBattleBase(SoulCoreBattleBase.CurrentVersion,SoulCoreCatalog.SourceSha256,context.AccountId,context.Sequence,context.Core.BattleBaseId,
-                context.Core.BattleBaseId switch{1001=>0u,1002=>70002u,1003=>70003u,1004=>70004u,_=>throw new InvalidDataException("Core source base is unknown.")}):null;
+                SoulCoreCatalog.FrozenBattleBaseResource(context.Core.BattleBaseId)??throw new InvalidDataException("Core source base is unknown.")):null;
             expected?.Validate();if(actor.SoulCoreBase!=expected)throw new InvalidDataException("Frozen actor base differs from its actual account/Core generation context.");
         }
         if(script is null)return;

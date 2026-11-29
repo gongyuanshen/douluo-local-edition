@@ -36,7 +36,7 @@ public sealed class PrivateShopService
                 !account.PrivateShops.TryGetValue(request.ShopType, out var state) || state.BusinessDay != Day(now) ||
                 at < state.NextFreeRefreshAtMs - PrivateShopCatalog.IntervalMilliseconds || at >= state.NextFreeRefreshAtMs)
                 return null;
-            ResourceRecovery.Settle(world, now);
+            ResourceRecovery.SettleCurrent(world, now);
             if (!world.ToByteArray().AsSpan().SequenceEqual(account.World)) return null;
             return new GetTianqiShopStateResponse { State = View(world, rule, state, now) };
         }, data =>
@@ -176,7 +176,7 @@ public sealed class PrivateShopService
                 throw new InvalidDataException("Private-shop saved shelf contains an unpublished candidate.");
         }
         var now = at ?? _clock.GetUtcNow();
-        if (settleResources) ResourceRecovery.Settle(world, now);
+        if (settleResources) ResourceRecovery.SettleCurrent(world, now);
         return (account, world, rule, now);
     }
 
@@ -214,17 +214,19 @@ public sealed class PrivateShopService
     private static bool Settle(PrivateShopState state, DateTimeOffset now)
     {
         var day = Day(now); var comparison = string.CompareOrdinal(day, state.BusinessDay);
-        if (comparison < 0 || now.ToUnixTimeMilliseconds() < state.NextFreeRefreshAtMs - PrivateShopCatalog.IntervalMilliseconds)
-            throw new InvalidDataException("Private-shop clock moved backwards; no shelf or currency was changed.");
+        var at = now.ToUnixTimeMilliseconds();
+        var bucket = state.NextFreeRefreshAtMs - PrivateShopCatalog.IntervalMilliseconds;
+        if (comparison < 0 || at < bucket)
+            throw new DurableClockBehindException("Private shop refresh bucket", at, bucket);
         if (comparison > 0)
         {
             state.BusinessDay = day; state.DailyPaidRefreshes = 0;
             foreach (var id in state.DailyMaterialPurchases.Keys) state.DailyMaterialPurchases[id] = 0;
         }
-        if (now.ToUnixTimeMilliseconds() < state.NextFreeRefreshAtMs) return comparison > 0;
-        var ticks = checked((now.ToUnixTimeMilliseconds() - state.NextFreeRefreshAtMs) / PrivateShopCatalog.IntervalMilliseconds + 1);
+        if (at < state.NextFreeRefreshAtMs) return comparison > 0;
+        var ticks = checked((at - state.NextFreeRefreshAtMs) / PrivateShopCatalog.IntervalMilliseconds + 1);
         state.FreeTimes = checked((uint)Math.Min(PrivateShopCatalog.FreeLimit, state.FreeTimes + ticks));
-        state.NextFreeRefreshAtMs = NextBoundary(now.ToUnixTimeMilliseconds());
+        state.NextFreeRefreshAtMs = NextBoundary(at);
         return true;
     }
 
@@ -264,15 +266,24 @@ public sealed class PrivateShopService
         foreach (var (type, state) in shops)
         {
             if (state is null || state.RuleVersion != PrivateShopCatalog.Version || state.SourceSha256 != PrivateShopCatalog.ManifestSha256 ||
-                state.ShelfRevision is 0 or > long.MaxValue || !DateOnly.TryParseExact(state.BusinessDay, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) ||
-                state.FreeTimes > PrivateShopCatalog.FreeLimit || state.DailyPaidRefreshes > 460 || state.NextFreeRefreshAtMs <= 0 ||
-                state.NextFreeRefreshAtMs % PrivateShopCatalog.IntervalMilliseconds != 0 || state.Slots is null || state.Slots.Count != 6 ||
+                state.ShelfRevision is 0 or > long.MaxValue || !HasValidRefreshCursor(state) ||
+                state.FreeTimes > PrivateShopCatalog.FreeLimit || state.DailyPaidRefreshes > 460 || state.Slots is null || state.Slots.Count != 6 ||
                 !state.Slots.Select(slot => slot.Position).Order().SequenceEqual(new uint[] { 1, 2, 3, 4, 5, 6 }) ||
                 state.Slots.Any(slot => slot.GoodsId == 0) || state.Slots.Select(slot => slot.GoodsId).Distinct().Count() != 6 ||
                 state.DailyMaterialPurchases is null || !state.DailyMaterialPurchases.Keys.Order().SequenceEqual(MaterialIds(type)) ||
                 state.DailyMaterialPurchases.Values.Any(count => count > 1))
                 throw new InvalidDataException($"Private-shop{type} source/version, quota, recovery boundary or six-slot persisted shape is invalid.");
         }
+    }
+
+    private static bool HasValidRefreshCursor(PrivateShopState state)
+    {
+        var next = state.NextFreeRefreshAtMs;
+        if (next <= 0 || next % PrivateShopCatalog.IntervalMilliseconds != 0) return false;
+        var bucket = next - PrivateShopCatalog.IntervalMilliseconds;
+        // UTC+8 midnight is aligned to the two-hour UTC buckets, so both durable cursors share a local day.
+        return bucket <= DateTimeOffset.MaxValue.AddHours(-8).ToUnixTimeMilliseconds() &&
+            Day(DateTimeOffset.FromUnixTimeMilliseconds(bucket)) == state.BusinessDay;
     }
 
     public static void ValidateOperationSource(OperationRecord operation)

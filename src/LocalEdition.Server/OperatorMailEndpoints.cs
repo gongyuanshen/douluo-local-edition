@@ -25,8 +25,6 @@ internal static class OperatorMailEndpoints
     {
         var services = zones.ToDictionary(z => z.ZoneId, z => z.Service);
         OperatorMailService Zone(uint id) => services.TryGetValue(id, out var service) ? service : throw new ArgumentException("该运营邮件区服不存在。");
-        foreach (var service in services.Values) service.ResumeConfirmed();
-
         app.MapGet("/admin/operator-mail", (HttpContext context) =>
         {
             Boundary(context, false);

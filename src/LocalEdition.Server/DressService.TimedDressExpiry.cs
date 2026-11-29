@@ -12,8 +12,10 @@ public sealed partial class DressService
     public const string TimedEventFormat = "TD-event-v1";
     internal static void ValidateTimedTime(SaveData data, DateTimeOffset at)
     {
-        if (data.Accounts.Any(x => x.DressState?.Timed is { } timed && at.ToUnixTimeMilliseconds() < timed.AcceptedAtMs))
-            throw new InvalidDataException("Timed dress business clock moved backwards.");
+        var now = at.ToUnixTimeMilliseconds();
+        foreach (var account in data.Accounts)
+            if (account.DressState?.Timed is { } timed && now < timed.AcceptedAtMs)
+                throw new DurableClockBehindException($"Timed dress role {account.AccountId}", now, timed.AcceptedAtMs);
     }
     internal static bool HasTimedDue(SaveData data, DateTimeOffset at)
     {

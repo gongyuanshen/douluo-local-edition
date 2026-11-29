@@ -233,7 +233,9 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
     private static void RequireClock(SaveData data,DateTimeOffset now)
     {
         var activation=SourceMineMigration.RequireCurrent(data);var at=now.ToUnixTimeMilliseconds();
-        if(at<activation.AtMs || data.Operations.Values.Any(x=>IsReceipt(x)&&x.CommittedAtMs>at)) throw new InvalidDataException("Source-mine clock moved behind signed history.");
+        DurableClockBehindException.ThrowIfBehind("Source mine activation", at, activation.AtMs);
+        if (data.Operations.Values.FirstOrDefault(row => IsReceipt(row) && row.CommittedAtMs > at) is { } future)
+            throw new DurableClockBehindException("Source mine history", at, future.CommittedAtMs);
     }
 }
 

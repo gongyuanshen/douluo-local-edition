@@ -23,9 +23,9 @@ public sealed partial class EquipmentService
     private static PaidCapture CapturePaid(AccountRecord account,EnterWorldResponse world)=>new(world.ToByteArray(),JsonSerializer.SerializeToUtf8Bytes(account.EquipmentInvestments??[]),JsonSerializer.SerializeToUtf8Bytes(account.EquipmentPaidCursors??[]));
     private static void MarkPaid(AccountRecord account,ulong id)
     {account.EquipmentPaidCursors??=[];account.EquipmentPaidCursors[id]=checked(account.EquipmentPaidCursors.GetValueOrDefault(id)+1);}
-    private void SavePaid(SaveData data,AccountRecord account,string key,string hash,IMessage request,IMessage response,PaidCapture before,
-        string version,string source)=>data.Operations.Add(key,new OperationRecord{
-            RequestSha256=hash,CommittedAtMs=clock.GetUtcNow().ToUnixTimeMilliseconds(),EquipmentRuleVersion=version,EquipmentSourceSha256=source,ReceiptFormat=PaidHistoryFormat,
+    private static void SavePaid(SaveData data,AccountRecord account,string key,string hash,IMessage request,IMessage response,PaidCapture before,
+        string version,string source,long committedAtMs)=>data.Operations.Add(key,new OperationRecord{
+            RequestSha256=hash,CommittedAtMs=committedAtMs,EquipmentRuleVersion=version,EquipmentSourceSha256=source,ReceiptFormat=PaidHistoryFormat,
             Response=JsonSerializer.SerializeToUtf8Bytes(new EquipmentPaidReceipt(PaidHistoryFormat,PaidHistoryPolicySha256,account.AccountId,
                 ushort.Parse(key.Split('/')[1],System.Globalization.CultureInfo.InvariantCulture),version,source,request.ToByteArray(),response.ToByteArray(),before.World,worldBytes(account),before.Investments,
                 JsonSerializer.SerializeToUtf8Bytes(account.EquipmentInvestments??[]),before.Cursors,JsonSerializer.SerializeToUtf8Bytes(account.EquipmentPaidCursors??[])))});
@@ -294,7 +294,8 @@ public sealed partial class EquipmentService
             return (request.OperationId,request.EquipmentInstanceIds.ToArray());
         }
         var confirm=ConfirmEquipmentRecoveryRequest.Parser.ParseFrom(receipt.Request);var preview=PaidPreview(data,receipt,confirm);RequireRecoverySelection(preview.Mode,preview.Items.Select(row=>row.InstanceId));
-        if(operation.CommittedAtMs<0 || (ulong)operation.CommittedAtMs>=preview.ExpiresAtMs)throw new InvalidDataException("Equipment actual recovery committed after its authenticated preview expired.");
+        if(!IsRecoveryConfirmationTime(preview,operation.CommittedAtMs,historical:true))
+            throw new InvalidDataException("Equipment actual recovery committed outside its authenticated preview time window.");
         var items=SelectUnworn(expected,preview.Items.Select(row=>row.InstanceId));
         RequireRecoveryReceiptSource(receipt,account,items);
         if(!items.Select(item=>Fingerprint(account,item)).SequenceEqual(preview.Items))throw new InvalidDataException("Equipment recovery paid state differs from its signed exact preview.");

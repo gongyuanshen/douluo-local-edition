@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Globalization;
 using DLHH.Protocol.SoulTool.V1;
 using DLHH.Protocol.PartnerDevelopment.V1;
 using DLHH.Protocol.World.V1;
@@ -54,20 +55,15 @@ public sealed partial class SoulToolService
         var states = new Dictionary<string,PaidState>(StringComparer.Ordinal);
         foreach(var (operation,id,command,receipt) in receipts)
         {
-            ValidateCommittedBody(data,operation,id,owner,command,receipt);
+            var (before,after,preview)=ValidateCommittedBody(data,operation,id,owner,command,receipt);
             if(command==82)continue;
-            var before=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);
-            var investments=JsonSerializer.Deserialize<Dictionary<ulong,SoulToolInvestment>>(receipt.InvestmentBefore)!;
             if(command==83)
             {
                 var request=StrengthenSoulToolRequest.Parser.ParseFrom(receipt.Request);
-                var response=StrengthenSoulToolResponse.Parser.ParseFrom(receipt.Response);
                 var inputs=request.MaterialSoulToolInstanceIds.Prepend(request.SoulToolInstanceId)
-                    .Select(tool=>State(states,Owned(before,tool),investments[tool])).ToArray();
+                    .Select(tool=>State(states,before.Items[tool],before.Investments[tool])).ToArray();
                 foreach(var input in inputs)states[input].Consumed++;
-                var after=JsonSerializer.Deserialize<Dictionary<ulong,SoulToolInvestment>>(receipt.InvestmentAfter)!;
-                var target=response.Mutation.SoulToolUpserts.Single(tool=>tool.SoulToolInstanceId==request.SoulToolInstanceId);
-                var output=State(states,target,after[request.SoulToolInstanceId]);
+                var output=State(states,after.Items[request.SoulToolInstanceId],after.Investments[request.SoulToolInstanceId]);
                 states[output].Produced++;states[output].Inputs=inputs;
             }
             else
@@ -76,17 +72,72 @@ public sealed partial class SoulToolService
                 var payload=request.PreviewToken.Span[..^32];
                 if(!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(data.TicketSigningKey,payload),request.PreviewToken.Span[^32..]))
                     throw new InvalidDataException("Committed soul tool decomposition preview signature differs.");
-                var preview=JsonSerializer.Deserialize<SoulToolPreview>(payload)!;
-                RequireIds(preview.Ids);
+                RequireIds(preview!.Ids);
                 if(preview.Ids.Length>5 || preview.AccountId!=owner || preview.Version!=Version ||
                     preview.SourceSha256!=SoulToolSourceCatalog.SourceSha256 || preview.PolicySha256!=SoulToolSourceCatalog.PolicySha256 ||
                     operation.CommittedAtMs<0 || (ulong)operation.CommittedAtMs>=preview.ExpiresAtMs ||
-                    !preview.Ids.Select(tool=>Hash(Unworn(before,tool).ToByteArray().Concat(JsonSerializer.SerializeToUtf8Bytes(investments[tool])).ToArray())).SequenceEqual(preview.Fingerprints))
+                    !preview.Ids.Select(tool=>Hash(before.Items[tool].ToByteArray().Concat(JsonSerializer.SerializeToUtf8Bytes(before.Investments[tool])).ToArray())).SequenceEqual(preview.Fingerprints))
                     throw new InvalidDataException("Committed soul tool preview identity, expiry or actual paid state differs.");
-                foreach(var tool in preview.Ids)states[State(states,Unworn(before,tool),investments[tool])].Consumed++;
+                foreach(var tool in preview.Ids)states[State(states,before.Items[tool],before.Investments[tool])].Consumed++;
             }
         }
         return states;
+    }
+
+    private readonly record struct FrozenToolState(Dictionary<ulong,SoulToolInstance> Items, Dictionary<ulong,SoulToolInvestment> Investments);
+
+    private static FrozenToolState ReadFrozenTools(IEnumerable<SoulToolInstance> items, byte[] investmentBytes, string side, string key)
+    {
+        var byId=new Dictionary<ulong,SoulToolInstance>();
+        foreach(var item in items)
+            if(item.SoulToolInstanceId==0 || !byId.TryAdd(item.SoulToolInstanceId,item))
+                throw new InvalidDataException($"Frozen soul tool receipt {key} has zero or duplicate {side} instance {item.SoulToolInstanceId}.");
+
+        // JSON dictionary deserialization would collapse duplicate properties before the audit could reject them.
+        using var document=JsonDocument.Parse(investmentBytes);
+        if(document.RootElement.ValueKind!=JsonValueKind.Object)
+            throw new InvalidDataException($"Frozen soul tool receipt {key} lacks its {side} investment index.");
+        var investments=new Dictionary<ulong,SoulToolInvestment>();
+        foreach(var entry in document.RootElement.EnumerateObject())
+        {
+            if(!ulong.TryParse(entry.Name,NumberStyles.None,CultureInfo.InvariantCulture,out var id) || id==0)
+                throw new InvalidDataException($"Frozen soul tool receipt {key} has invalid {side} investment index '{entry.Name}'.");
+            if(!byId.ContainsKey(id))
+                throw new InvalidDataException($"Frozen soul tool receipt {key} is missing {side} instance {id} for its investment index.");
+            var investment=entry.Value.Deserialize<SoulToolInvestment>();
+            if(investment?.Materials is null || investment.ExtraDraws is null)
+                throw new InvalidDataException($"Frozen soul tool receipt {key} lacks a complete {side} investment for instance {id}.");
+            if(!investments.TryAdd(id,investment))
+                throw new InvalidDataException($"Frozen soul tool receipt {key} has duplicate {side} investment index for instance {id}.");
+        }
+        foreach(var id in byId.Keys)
+            if(!investments.ContainsKey(id))
+                throw new InvalidDataException($"Frozen soul tool receipt {key} is missing {side} investment index for instance {id}.");
+        return new(byId,investments);
+    }
+
+    private static SoulToolInstance RequireFrozenTool(FrozenToolState state, ulong id, string side, string key) =>
+        state.Items.TryGetValue(id,out var item) ? item : throw new InvalidDataException($"Frozen soul tool receipt {key} is missing {side} instance {id}.");
+
+    private static T RequireFrozenRow<T>(IEnumerable<T> rows,Func<T,bool> matches,string description,string key) where T:class
+    {
+        T? found=null;
+        foreach(var row in rows)
+        {
+            if(!matches(row))continue;
+            if(found is not null)throw new InvalidDataException($"Frozen soul tool receipt {key} has duplicate {description}.");
+            found=row;
+        }
+        return found??throw new InvalidDataException($"Frozen soul tool receipt {key} is missing {description}.");
+    }
+
+    private static void RequireFrozenSurvivors(FrozenToolState before,FrozenToolState after,IEnumerable<ulong> removed,string key)
+    {
+        var expected=before.Items.Keys.Except(removed).ToHashSet();
+        foreach(var id in expected) _=RequireFrozenTool(after,id,"response upsert",key);
+        foreach(var id in after.Items.Keys)
+            if(!expected.Contains(id))
+                throw new InvalidDataException($"Frozen soul tool receipt {key} has unexpected response upsert instance {id}.");
     }
 
     private static string State(Dictionary<string,PaidState> states,SoulToolInstance item,SoulToolInvestment investment)

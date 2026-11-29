@@ -51,13 +51,23 @@ public sealed class SoulCoreRules(SoulCoreCatalog catalog, AcquisitionRewards re
         var day=new DateTimeOffset(local.Year,local.Month,local.Day,0,0,0,TimeSpan.FromHours(8));
         return local.Hour switch{<9=>day.AddDays(-1).AddHours(21).ToUnixTimeMilliseconds(),<12=>day.AddHours(9).ToUnixTimeMilliseconds(),<18=>day.AddHours(12).ToUnixTimeMilliseconds(),<21=>day.AddHours(18).ToUnixTimeMilliseconds(),_=>day.AddHours(21).ToUnixTimeMilliseconds()};
     }
-    public SoulCoreProgress Initialize(EnterWorldResponse world,DateTimeOffset now,Func<int,int> sample)
+    public SoulCoreProgress Initialize(EnterWorldResponse world,DateTimeOffset now,Func<int,int> sample) =>
+        Initialize(world,now,sample,null);
+
+    internal SoulCoreProgress Initialize(EnterWorldResponse world,DateTimeOffset now,Func<int,int> sample,SoulCoreGroupDupCurrencyProof? carryover)
     {
         if(world.Shop.Baseline.Purchases.Any(x=>SoulCoreCatalog.IsScoreOffer(x.OfferId)&&(x.Purchased!=0||x.TotalPurchased!=0)))throw new InvalidDataException("SoulCore activation cannot synthesize provenance for previous nonzero score-store purchases.");
-        if(world.Wallet.Baseline.Currencies.Any(x=>x.CurrencyId is 87 or 89))
-            throw new InvalidDataException("SoulCore activation cannot infer the provenance of pre-existing87/89 wallets.");
-        world.Wallet.Baseline.Currencies.Add(new CurrencyBalance{CurrencyId=87});
-        world.Wallet.Baseline.Currencies.Add(new CurrencyBalance{CurrencyId=89});
+        var wallet=world.Wallet.Baseline.Currencies;
+        if(carryover is null)
+        {
+            if(wallet.Any(x=>x.CurrencyId is 87 or 89))
+                throw new InvalidDataException("SoulCore activation cannot infer the provenance of pre-existing87/89 wallets.");
+            wallet.Add(new CurrencyBalance{CurrencyId=87});
+        }
+        else if(wallet.Any(x=>x.CurrencyId==89)||carryover.Balance==0||
+            !wallet.Where(x=>x.CurrencyId==87).Select(x=>x.Balance).SequenceEqual([carryover.Balance]))
+            throw new InvalidDataException("SoulCore activation wallet differs from its verified GroupDup87 carryover.");
+        wallet.Add(new CurrencyBalance{CurrencyId=89});
         var result=new SoulCoreProgress{Version=SoulCoreCatalog.Version,SourceSha256=SoulCoreCatalog.SourceSha256,Day=Day(now),ShopSlotMs=Slot(now)};
         RefreshShop(result,sample);RefreshTarget(result,world.Profile.Baseline.Role.Level,sample);return result;
     }

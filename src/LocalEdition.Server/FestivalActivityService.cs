@@ -168,7 +168,7 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
                 ?? throw Reject(ResultCode.BadPayload, "当前节日兑换期次不存在该兑换项。");
 
             var purchasedBefore = purchased.GetValueOrDefault(offer.OfferId);
-            if (request.Quantity > offer.PersonalLimit - purchasedBefore)
+            if (request.Quantity > RemainingPersonalQuota(window.WindowId, offer, purchasedBefore))
                 throw Reject(ResultCode.ActivityUnavailable, "该商品已达到限购次数。");
 
             var costAmount = checked(offer.Cost.Quantity * request.Quantity);
@@ -401,6 +401,13 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
         PublishHome(world, now, window, canRedeem);
     }
 
+    private static uint RemainingPersonalQuota(uint windowId, FestivalOfferRule offer, uint purchased)
+    {
+        if (purchased > offer.PersonalLimit)
+            throw new InvalidDataException($"Festival exchange window {windowId}, offer {offer.OfferId}: signed purchased quantity {purchased} exceeds the personal limit {offer.PersonalLimit}.");
+        return offer.PersonalLimit - purchased;
+    }
+
     private static bool CanRedeem(FestivalWindow window, ulong tokens, Dictionary<uint, uint> purchased) =>
         window.Cycle.Offers.Any(offer =>
             purchased.GetValueOrDefault(offer.OfferId) < offer.PersonalLimit && tokens >= offer.Cost.Quantity);
@@ -547,14 +554,16 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
         var window = FestivalActivityCatalog.Shared.ActiveWindow(DateTimeOffset.FromUnixTimeMilliseconds(operation.CommittedAtMs));
         var offer = window.Cycle.Offers.SingleOrDefault(o => o.OfferId == fact.OfferId)
             ?? throw new InvalidDataException($"Festival exchange receipt {key} references an unknown offer for window {window.WindowId}.");
+        if (fact.WindowId != window.WindowId || fact.CycleIndex != window.CycleIndex ||
+            fact.SourceActivityId != window.Cycle.SourceActivityId ||
+            fact.Quantity > RemainingPersonalQuota(window.WindowId, offer, fact.PurchasedBefore) ||
+            fact.PurchasedAfter != fact.PurchasedBefore + fact.Quantity)
+            throw new InvalidDataException($"Festival exchange receipt {key} violates its signed window or personal quota.");
+
         var expectedGrant = GrantSummary(offer.Reward, fact.Quantity);
         var expectedCost = checked(offer.Cost.Quantity * fact.Quantity);
 
-        if (fact.WindowId != window.WindowId || fact.CycleIndex != window.CycleIndex ||
-            fact.SourceActivityId != window.Cycle.SourceActivityId ||
-            fact.PurchasedAfter != checked(fact.PurchasedBefore + fact.Quantity) ||
-            fact.PurchasedAfter > offer.PersonalLimit ||
-            fact.CostItemId != offer.Cost.DefinitionId || fact.CostQuantity != expectedCost ||
+        if (fact.CostItemId != offer.Cost.DefinitionId || fact.CostQuantity != expectedCost ||
             fact.TokenBefore < expectedCost || fact.TokenAfter != fact.TokenBefore - expectedCost ||
             fact.RewardType != expectedGrant.RewardType || fact.RewardDefinitionId != expectedGrant.DefinitionId ||
             fact.RewardQuantity != expectedGrant.Quantity ||

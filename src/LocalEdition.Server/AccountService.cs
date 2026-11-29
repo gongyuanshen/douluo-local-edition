@@ -6,10 +6,20 @@ using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
-public sealed class AccountService(LocalStore store, TimeProvider clock)
+public sealed class AccountService
 {
     private const int PasswordIterations = 600_000;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private readonly LocalStore store;
+    private readonly TimeProvider clock;
+
+    public AccountService(LocalStore store, TimeProvider clock)
+    {
+        if (store.ReadUnsettledProjection(data => data.FormationReceiptAudit?.CrossHomeZone is not null))
+            throw new InvalidOperationException("Account authentication must use the primary store, not a bound secondary home.");
+        this.store = store;
+        this.clock = clock;
+    }
 
     public RegisterResponse Register(RegisterRequest request)
     {

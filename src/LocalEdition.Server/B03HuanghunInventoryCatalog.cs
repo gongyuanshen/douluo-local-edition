@@ -27,7 +27,7 @@ public static class B03HuanghunInventoryCatalog
     public static readonly uint[] RandomIds = [40353, 40714, 40715, 40717, 40720, 40721, 40722];
 
     private static readonly byte[] CanonicalBytes = BuildCanonicalJson();
-    public static readonly string SourceSha256 = Convert.ToHexString(SHA256.HashData(CanonicalBytes));
+    public static readonly string SourceSha256 = "F3DCABD64562EFD48142B6803AE7FB7F2A0E17C08511963C801933B31E561D41";
 
     internal static byte[] ReadSource()
     {

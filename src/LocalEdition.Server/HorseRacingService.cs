@@ -163,12 +163,21 @@ public sealed partial class HorseRacingService(LocalStore store, TimeProvider cl
             rank_rewards = rankRewards, ranking, messages = phase2 ? Messages(data, accountId, extras) : [], help_text = Source.Value.Help });
     }
 
-    private static HorseRacingState RequireActive(SaveData data, DateTimeOffset now)
+    private static HorseRacingState RequireActive(SaveData data, DateTimeOffset now, bool currentSettlement = false)
     {
         var state = data.HorseRacing ?? throw Reject(ResultCode.ActivityUnavailable, "赛马尚未开放。");
         var at = now.ToUnixTimeMilliseconds();
         if (at < state.ActivatedAtMs || state.Settlements.Any(row => row.AtMs > at))
-            throw new InvalidDataException("Horse racing clock precedes its signed observation.");
+        {
+            if (!currentSettlement)
+                throw new InvalidDataException("Horse racing clock precedes its signed observation.");
+
+            // A malformed signed chronology is a hard failure, not a clock hold.
+            ValidateSourceReceipts(data);
+            var durableAt = state.Settlements.Length == 0 ? state.ActivatedAtMs
+                : Math.Max(state.ActivatedAtMs, state.Settlements[^1].AtMs);
+            throw new DurableClockBehindException("Horse racing settlement", at, durableAt);
+        }
         return state;
     }
 

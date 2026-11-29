@@ -154,12 +154,12 @@ public sealed partial class GuildService
             .ThenBy(row => row.Guild.GuildId)
             .ToArray();
         if (due.Length == 0) return false;
-        if (atMs < activation.AtMs || atMs < state.ObservedAtMs ||
-            data.GuildEconomy is { } economy && atMs < economy.ObservedAtMs ||
-            data.GuildResearch is { } research && atMs < research.ObservedAtMs ||
-            data.GuildDungeon is { } dungeon && atMs < dungeon.ObservedAtMs ||
-            data.GuildWar is { } war && atMs < war.ObservedAtMs)
-            throw new InvalidDataException("Guild auto-dissolve observation clock precedes a durable guild ledger observation.");
+        var ledgerAtMs = Math.Max(activation.AtMs, state.ObservedAtMs);
+        if (data.GuildEconomy is { } economy) ledgerAtMs = Math.Max(ledgerAtMs, economy.ObservedAtMs);
+        if (data.GuildResearch is { } research) ledgerAtMs = Math.Max(ledgerAtMs, research.ObservedAtMs);
+        if (data.GuildDungeon is { } dungeon) ledgerAtMs = Math.Max(ledgerAtMs, dungeon.ObservedAtMs);
+        if (data.GuildWar is { } war) ledgerAtMs = Math.Max(ledgerAtMs, war.ObservedAtMs);
+        DurableClockBehindException.ThrowIfBehind("Guild auto-dissolve ledger", atMs, ledgerAtMs);
 
         foreach (var item in due)
         {
@@ -173,8 +173,10 @@ public sealed partial class GuildService
             {
                 var memberAccount = Account(data, memberId);
                 var memberWorld = World(memberAccount);
-                if (checked((ulong)atMs) < memberWorld.Ready.ServerTimeMs || memberAccount.ObservedWorldInteractionAtMs > checked((ulong)atMs))
-                    throw new InvalidDataException("Guild auto-dissolve clock precedes a departed member's durable world observation.");
+                var memberAtMs = Math.Max(memberWorld.Ready.ServerTimeMs, memberAccount.ObservedWorldInteractionAtMs.GetValueOrDefault());
+                if (memberAtMs > long.MaxValue)
+                    throw new InvalidDataException($"Guild auto-dissolve member {memberId} has a durable world timestamp outside the signed UTC millisecond range.");
+                DurableClockBehindException.ThrowIfBehind($"Guild auto-dissolve member {memberId}", atMs, (long)memberAtMs);
             }
 
             var sequence = state.NextSequence;
@@ -226,9 +228,13 @@ public sealed partial class GuildService
 
     public bool SettleNow()
     {
-        var now = clock.GetUtcNow();
-        if (!store.ReadActivityProjection(data => HasDueAutoDissolve(data, now))) return false;
-        return store.Commit(data => SettleDue(data, clock.GetUtcNow()));
+        // Run the due check and settlement against one store version and one UTC observation.
+        lock (store.SyncGate)
+        {
+            var now = clock.GetUtcNow();
+            if (!store.ReadActivityProjection(data => HasDueAutoDissolve(data, now))) return false;
+            return store.Commit(data => SettleDue(data, now));
+        }
     }
 
     public static ulong OrganizationSequenceBefore(SaveData data, long atMs)

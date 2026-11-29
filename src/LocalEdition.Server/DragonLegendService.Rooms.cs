@@ -315,7 +315,7 @@ public sealed partial class DragonLegendService
                 break;
             case "start-battle" or "cancel-match" or "leave":
                 break;
-            case "buy-attempt" when request.Count is >= 1 and <= 10 && request.Selection <= 10 && PurchaseDay(request.TargetUuid):
+            case "buy-attempt" when request.Count is >= 1 and <= HighPurchaseLimit && request.Selection <= HighPurchaseLimit && PurchaseDay(request.TargetUuid):
                 scoped = false;
                 expected.Count = request.Count;
                 expected.Selection = request.Selection;

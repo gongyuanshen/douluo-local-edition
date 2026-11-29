@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.Json;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Formation.V1;
@@ -193,8 +193,9 @@ public static class PartnerInvestmentLedger
         {
             if(!ownedByAccount.TryGetValue(accountId,out var ownedIds))
             {
-                var account=data.Accounts.Single(x=>x.AccountId==accountId);
-                ownedIds=All(EnterWorldResponse.Parser.ParseFrom(account.World)).Select(x=>x.HeroInstanceId).ToHashSet();
+                if(data.Accounts.SingleOrDefault(x=>x.AccountId==accountId) is not { World: { } world })
+                    throw new InvalidDataException($"Protected partner {accountId}/{heroId} ownership audit requires its saved account world.");
+                ownedIds=All(EnterWorldResponse.Parser.ParseFrom(world)).Select(x=>x.HeroInstanceId).ToHashSet();
                 ownedByAccount.Add(accountId,ownedIds);
             }
             var current=ownedIds.Contains(heroId);

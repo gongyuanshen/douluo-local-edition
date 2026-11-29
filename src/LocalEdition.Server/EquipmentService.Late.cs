@@ -63,7 +63,7 @@ public sealed partial class EquipmentService
                 StageComplete=item.EquipmentDefinitionId!=original.EquipmentDefinitionId};
             ReconcileGrowth(result,world);account.World=world.ToByteArray();
             MarkPaid(account,item.EquipmentInstanceId);
-            SavePaid(data,account,key,hash,request,result,paidBefore,EquipmentCatalog.LateVersion,EquipmentCatalog.LateManifestSha256);
+            SavePaid(data,account,key,hash,request,result,paidBefore,EquipmentCatalog.LateVersion,EquipmentCatalog.LateManifestSha256,clock.GetUtcNow().ToUnixTimeMilliseconds());
             return result;
         });
     }

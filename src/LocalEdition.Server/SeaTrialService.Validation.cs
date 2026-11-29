@@ -143,7 +143,7 @@ public sealed partial class SeaTrialService
             {
                 var history=receipt.RoleInputs!.Restore(account,data,key);
                 var request=StartDungeonBattleRequest.Parser.ParseFrom(receipt.Request);
-                var actual=Play(account,world,request,DateTimeOffset.FromUnixTimeMilliseconds(receipt.AtMs),receipt.Battle,history);
+                var actual=Play(data,account,world,request,DateTimeOffset.FromUnixTimeMilliseconds(receipt.AtMs),receipt.Battle,history,startupAudit:startupAudit);
                 if(actual.Power!=receipt.PreBattlePower||actual.Name!=receipt.PreBattleName)throw new InvalidDataException("Trial actual pre-battle power/nickname changed.");
                 response=Envelope(actual.Evidence,actual.Commit).ToByteArray();
             }

@@ -362,6 +362,9 @@ public sealed class CrossServerHegemonyService
                     ulong targetCrossId = ResolveTargetCrossId(payloadRoot);
                     if (targetCrossId == callerCrossId || !arenaRec.Finalists.TryGetValue(targetCrossId, out var defender))
                         throw new CommandRejectedException(ResultCode.BadPayload, "挑战目标无效。");
+                    int myIdx = arenaRec.LadderOrder.IndexOf(callerCrossId);
+                    int defIdx = arenaRec.LadderOrder.IndexOf(targetCrossId);
+                    RequireArenaChallengeRank(myIdx + 1, defIdx + 1);
 
                     attacker.Snapshot = selfSnapshot = CaptureSelf(zone.Store.ReadBattleEquipmentKeysInDraft(zData, account.AccountId));
                     var run = SimulateHegemonyPvp(
@@ -382,9 +385,7 @@ public sealed class CrossServerHegemonyService
                     if (won)
                     {
                         attacker.Wins++;
-                        int myIdx = arenaRec.LadderOrder.IndexOf(callerCrossId);
-                        int defIdx = arenaRec.LadderOrder.IndexOf(targetCrossId);
-                        if (myIdx > defIdx && defIdx >= 0)
+                        if (myIdx > defIdx)
                         {
                             (arenaRec.LadderOrder[myIdx], arenaRec.LadderOrder[defIdx]) =
                                 (arenaRec.LadderOrder[defIdx], arenaRec.LadderOrder[myIdx]);
@@ -717,16 +718,13 @@ public sealed class CrossServerHegemonyService
             }
         }
 
+        // The cutoff freezes the invitation rank, not a reconstructed combat loadout.
+        var cutoffMs = DateTimeOffset.FromUnixTimeMilliseconds(week4.WeekMondayMs).AddDays(4).AddHours(22).ToUnixTimeMilliseconds();
         // 2. Per-zone same-server Arena Top 50 real players (Robot == false, Lv >= 60)
         foreach (var zone in _host.Zones)
         {
             var zData = zones[zone.ZoneId];
-            var arenaTop50 = zData.Accounts
-                .Where(a => a.World is not null && a.Arena is { Rank: >= 1u and <= 50u })
-                .OrderBy(a => a.Arena!.Rank)
-                .ToArray();
-
-            foreach (var acc in arenaTop50)
+            foreach (var (acc, inviteRank) in ArenaService.HegemonyInvitationsAt(zData, cutoffMs))
             {
                 var world = WorldService.ReadSavedWorld(acc);
                 if (world.Profile.Baseline.Role.Level < CrossServerHegemonyCatalog.OpenLevel) continue;
@@ -734,7 +732,7 @@ public sealed class CrossServerHegemonyService
                 if (!seen.Add(crossId)) continue;
 
                 var snap = P3cMultiZoneHost.CaptureParticipantFromWorld(zone, zData, acc, world, now);
-                candidates.Add((crossId, false, 0u, (int)acc.Arena!.Rank, 0, snap));
+                candidates.Add((crossId, false, 0u, (int)inviteRank, 0, snap));
             }
         }
 
@@ -1485,6 +1483,14 @@ public sealed class CrossServerHegemonyService
             state.CycleArenas[cycleIndex] = ar;
         }
         return ar;
+    }
+
+    private static void RequireArenaChallengeRank(int challengerRank, int targetRank)
+    {
+        if (challengerRank < 1 || targetRank < 1)
+            throw new InvalidDataException("神界争霸赛的参赛角色缺少排名。");
+        if (challengerRank > 20 && targetRank <= 10)
+            throw new CommandRejectedException(ResultCode.RequestConflict, "只有排名前20的玩家才能挑战前10名。");
     }
 
     private static ulong ResolveTargetCrossId(JsonElement payload)

@@ -676,27 +676,15 @@ public sealed partial class DungeonService
 
     private StoryDungeonAttempts MemoryAttempts(EnterWorldResponse world)=>MemoryDungeonCatalog.SettleAttempts(world,_clock.GetUtcNow());
 
-    internal IReadOnlyList<BattleCombatant> PrepareBattlePlayers(AccountRecord account, EnterWorldResponse world,TitleCombatContext? frozenTitle=null,DateTimeOffset? acceptedAt=null)
-    {
-        var (history, keys) = _store.ReadBattleHistory(account.AccountId);
-        return RequireSupportedFormation(world, account, history, acceptedAt, frozenTitle:frozenTitle, committedEquipmentKeys:keys).Players;
-    }
-
-    internal IReadOnlyList<BattleCombatant> PrepareCurrentBattlePlayers(AccountRecord account, EnterWorldResponse world, DateTimeOffset acceptedAt,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null, bool dressPvp=false)
-    {
-        if (historyKeys is not null) return PrepareCurrentBattlePlayers(_store.Read(), account, world, acceptedAt, historyKeys, dressPvp);
-        var (history, keys) = _store.ReadBattleHistory(account.AccountId);
-        return RequireSupportedFormation(world, account, history, acceptedAt, dressPvp:dressPvp, committedEquipmentKeys:keys).Players;
-    }
-
     internal IReadOnlyList<BattleCombatant> PrepareCurrentBattlePlayers(SaveData history, AccountRecord account, EnterWorldResponse world,
         DateTimeOffset acceptedAt, SoulCoreBattleRoleInputs.HistorySelection? historyKeys = null, bool dressPvp=false,
-        FormationReceiptPolicy.StartupAudit? startupAudit = null) =>
-        RequireSupportedFormation(world, account, history, acceptedAt, historyKeys, dressPvp:dressPvp, startupAudit:startupAudit).Players;
+        FormationReceiptPolicy.StartupAudit? startupAudit = null, TitleCombatContext? frozenTitle = null) =>
+        RequireSupportedFormation(world, account, history, acceptedAt, historyKeys, frozenTitle:frozenTitle, dressPvp:dressPvp, startupAudit:startupAudit).Players;
 
     internal IReadOnlyList<BattleCombatant> PrepareCurrentBattlePlayersWithEquipmentKeys(SaveData history, AccountRecord account,
-        EnterWorldResponse world,DateTimeOffset acceptedAt,IReadOnlyList<string> committedEquipmentKeys,bool dressPvp=false,BattleTrainingInputs? training=null) =>
-        RequireSupportedFormation(world,account,history,acceptedAt,dressPvp:dressPvp,committedEquipmentKeys:committedEquipmentKeys,training:training).Players;
+        EnterWorldResponse world,DateTimeOffset acceptedAt,IReadOnlyList<string> committedEquipmentKeys,bool dressPvp=false,BattleTrainingInputs? training=null,
+        TitleCombatContext? frozenTitle=null) =>
+        RequireSupportedFormation(world,account,history,acceptedAt,frozenTitle:frozenTitle,dressPvp:dressPvp,committedEquipmentKeys:committedEquipmentKeys,training:training).Players;
 
     // Call only from a home battle transaction that has not changed the paid-equipment ledger.
     internal Dictionary<ulong,IReadOnlyList<string>> ReadHomeBattleEquipmentKeys(IEnumerable<ulong> owners)

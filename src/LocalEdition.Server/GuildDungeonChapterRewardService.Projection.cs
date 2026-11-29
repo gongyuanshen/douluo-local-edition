@@ -25,9 +25,9 @@ public sealed partial class GuildDungeonChapterRewardService
             checkpoints=catalog.Value.Chapters.Values.OrderBy(row=>row.Id).Select(row=>dungeon.Checkpoint(data,id,expected.GuildId,dayKey,day,row,completed).Value).ToArray()
         })) },expected);
     }
-    private ByteString Mutation(SaveData data,ulong id,GuildExpectation expected,bool replayed,uint chapter,IEnumerable<ResourceRewardSummary> rows)
+    private static ByteString Mutation(SaveData data,GuildFeatureJsonResponse view,bool replayed,uint chapter,IEnumerable<ResourceRewardSummary> rows)
     {
-        using var body=JsonDocument.Parse(new GuildService(store,clock,catalogRoot).EconomyFeatureView(data,id,expected).JsonPayload.Memory);
+        using var body=JsonDocument.Parse(view.JsonPayload.Memory);
         return ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(new
         {
             version=Require(data).NextSequence-1,idempotency_replayed=replayed,

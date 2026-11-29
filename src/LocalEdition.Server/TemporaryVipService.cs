@@ -63,7 +63,7 @@ public sealed class TemporaryVipService
     internal static void ValidateBusinessTime(SaveData data, DateTimeOffset now, Dictionary<ulong, ulong>? validatedPublishedReady = null)
     {
         foreach (var account in data.Accounts.Where(account => account.TemporaryVip is not null))
-            CheckClock(data, account, now.ToUnixTimeMilliseconds(), validatedPublishedReady);
+            CheckClock(data, account, now.ToUnixTimeMilliseconds(), currentClock: true, validatedPublishedReady);
     }
     internal static bool HasDue(SaveData data, DateTimeOffset now) => data.TemporaryVipActivation is not null &&
         data.Accounts.Any(account => account.TemporaryVip is { } state && state.Layers.Any(layer => layer.ExpiresAtMs <= now.ToUnixTimeMilliseconds()));
@@ -76,7 +76,7 @@ public sealed class TemporaryVipService
         Require(data);
         foreach (var account in data.Accounts.Where(account => account.TemporaryVip is not null).OrderBy(account => account.AccountId))
         {
-            CheckClock(data, account, at);
+            CheckClock(data, account, at, currentClock: true);
             if (!account.TemporaryVip!.Layers.Any(layer => layer.ExpiresAtMs <= at)) continue;
             var before = Snapshot(account);
             var cause = Encoding.UTF8.GetBytes(account.TemporaryVip.Signature);
@@ -101,7 +101,7 @@ public sealed class TemporaryVipService
 
     private static ItemUseMutation ApplyUse(SaveData data, AccountRecord account, UseDirectItemRequest request, long at)
     {
-        ValidateRequest(request); CheckClock(data, account, at);
+        ValidateRequest(request); CheckClock(data, account, at, currentClock: false);
         var state = account.TemporaryVip ?? throw new InvalidDataException("Temporary-VIP role has no explicitly initialized baseline.");
         if (state.Layers.Any(layer => layer.ExpiresAtMs <= at)) throw new InvalidDataException("Temporary-VIP use reached business logic before due expiry settlement.");
         var world = WorldService.ReadSavedWorld(account);
@@ -130,7 +130,7 @@ public sealed class TemporaryVipService
 
     private static void ApplyExpire(SaveData data, AccountRecord account, long at)
     {
-        CheckClock(data, account, at);
+        CheckClock(data, account, at, currentClock: false);
         var state = account.TemporaryVip ?? throw new InvalidDataException("Temporary-VIP expiry lost its role state.");
         var world = WorldService.ReadSavedWorld(account); AssertProfile(state, world);
         if (!state.Layers.Any(layer => layer.ExpiresAtMs <= at)) throw new InvalidDataException("Temporary-VIP expiry has no actually due layer.");
@@ -276,7 +276,7 @@ public sealed class TemporaryVipService
             state.Layers.Any(layer => layer.Level is < 3 or > 12 || layer.ExpiresAtMs <= state.LastAtMs) || !Same(state, Seal(data, state)))
             throw new InvalidDataException("Temporary-VIP tier state shape, clock or signature differs.");
     }
-    private static void CheckClock(SaveData data, AccountRecord account, long at, Dictionary<ulong, ulong>? validatedPublishedReady = null)
+    private static void CheckClock(SaveData data, AccountRecord account, long at, bool currentClock, Dictionary<ulong, ulong>? validatedPublishedReady = null)
     {
         var activation = Require(data);
         if (validatedPublishedReady is null || !validatedPublishedReady.TryGetValue(account.AccountId, out var readyAt))
@@ -285,7 +285,16 @@ public sealed class TemporaryVipService
             validatedPublishedReady?.Add(account.AccountId, readyAt);
         }
         if (at < activation.AtMs || account.TemporaryVip is { } state && at < state.LastAtMs || account.ObservedWorldInteractionAtMs > (ulong)at || readyAt > (ulong)at)
+        {
+            // Use/expire replay must still reject an inconsistent receipt, not request a retry.
+            var readyOrInteraction = Math.Max(readyAt, account.ObservedWorldInteractionAtMs.GetValueOrDefault());
+            if (currentClock && readyOrInteraction <= long.MaxValue)
+            {
+                var floor = Math.Max(Math.Max(activation.AtMs, account.TemporaryVip?.LastAtMs ?? activation.AtMs), (long)readyOrInteraction);
+                throw new DurableClockBehindException($"Temporary VIP role {account.AccountId}", at, floor);
+            }
             throw new InvalidDataException("Temporary-VIP business clock precedes an authenticated observation.");
+        }
     }
     private static ulong ReadSavedClock(AccountRecord account)
     {

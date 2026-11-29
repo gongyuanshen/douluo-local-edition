@@ -35,8 +35,17 @@ public sealed partial class GuildBossRewardService(LocalStore store,TimeProvider
     public static ulong Earned(SaveData data,ulong id,GuildExpectation expected,string? day=null)=>Receipts(data).Where(row=>row.AccountId==id && row.AwardMembership==expected && (day is null || row.AwardBusinessDay==day)).Aggregate(0UL,(sum,row)=>checked(sum+row.Contribution));
     public bool Observe()
     {
-        var now=clock.GetUtcNow();if(!store.ReadUnsettledProjection(data=>data.GuildBossRewards is not null && Due(data,now).Length!=0))return false;
-        return store.Commit(data=>SettleDue(data,now,catalogRoot));
+        lock(store.SyncGate) return ObserveAt(clock.GetUtcNow());
+    }
+
+    internal bool ObserveAt(DateTimeOffset now)
+    {
+        // Keep the due decision under the commit lock so competing readers cannot publish an empty settlement.
+        lock(store.SyncGate)
+        {
+            if(!store.ReadSettlementDecision(data=>data.GuildBossRewards is not null && Due(data,now).Length!=0))return false;
+            return store.Commit(data=>SettleDue(data,now,catalogRoot));
+        }
     }
     private static string[] Due(SaveData data,DateTimeOffset now)
     {
@@ -46,10 +55,13 @@ public sealed partial class GuildBossRewardService(LocalStore store,TimeProvider
     public static bool SettleDue(SaveData data,DateTimeOffset now,string catalogRoot)
     {
         if(data.GuildBossRewards is null)return false;var due=Due(data,now);if(due.Length==0)return false;var changed=false;var catalog=new GuildBossCatalog(catalogRoot);var state=Require(data);
-        if(now.ToUnixTimeMilliseconds()<state.ActivatedAtMs || now.ToUnixTimeMilliseconds()<state.LastClaimAtMs || now.ToUnixTimeMilliseconds()<data.GuildBoss!.ObservedAtMs || now.ToUnixTimeMilliseconds()<data.Guilds!.ObservedAtMs || state.Snapshots.Values.Any(row=>row.ObservedAtMs>now.ToUnixTimeMilliseconds()))throw new InvalidDataException("Boss reward observation precedes its durable domain clock.");
+        var at=now.ToUnixTimeMilliseconds();
+        var durableAt=Math.Max(Math.Max(state.ActivatedAtMs,state.LastClaimAtMs),Math.Max(data.GuildBoss!.ObservedAtMs,data.Guilds!.ObservedAtMs));
+        foreach(var snapshot in state.Snapshots.Values)durableAt=Math.Max(durableAt,snapshot.ObservedAtMs);
+        DurableClockBehindException.ThrowIfBehind("Guild boss reward settlement",at,durableAt);
         foreach(var eventId in due)
         {
-            var snapshot=BuildSnapshot(data,catalog,eventId,now.ToUnixTimeMilliseconds());state.Snapshots.Add(eventId,snapshot with {Signature=SnapshotSignature(data,snapshot)});changed=true;
+            var snapshot=BuildSnapshot(data,catalog,eventId,at);state.Snapshots.Add(eventId,snapshot with {Signature=SnapshotSignature(data,snapshot)});changed=true;
         }
         return changed;
     }

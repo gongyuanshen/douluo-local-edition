@@ -11,6 +11,8 @@ namespace LocalEdition.Server;
 
 public sealed partial class EquipmentService
 {
+    private const ulong RecoveryPreviewLifetimeMs = 5 * 60_000;
+    private const int RecoveryPreviewVersion = 2;
     public SellEquipmentResponse Sell(ulong accountId, SellEquipmentRequest request)
     {
         RequireOperation(request.OperationId);
@@ -42,7 +44,8 @@ public sealed partial class EquipmentService
             var result = new SellEquipmentResponse { RemovedEquipmentInstanceIds = { items.Select(row => row.EquipmentInstanceId) },
                 CurrencyBalances = { world.Wallet.Baseline.Currencies.Select(row => row.Clone()) } };
             account.World = world.ToByteArray();
-            SavePaid(data,account,key,hash,request,result,paidBefore,late?EquipmentCatalog.LateVersion:EquipmentCatalog.RecoveryVersion,late?EquipmentCatalog.LateManifestSha256:EquipmentCatalog.RecoveryManifestSha256);
+            SavePaid(data,account,key,hash,request,result,paidBefore,late?EquipmentCatalog.LateVersion:EquipmentCatalog.RecoveryVersion,
+                late?EquipmentCatalog.LateManifestSha256:EquipmentCatalog.RecoveryManifestSha256,clock.GetUtcNow().ToUnixTimeMilliseconds());
             return result;
         });
     }
@@ -55,11 +58,13 @@ public sealed partial class EquipmentService
         var items = SelectUnworn(world, request.EquipmentInstanceIds);
         var refunds = RecoveryRefunds(account, request.Mode, items);
         var late=HasLateInvestment(account,items);
-        var expires = checked((ulong)clock.GetUtcNow().AddMinutes(5).ToUnixTimeMilliseconds());
+        var now = clock.GetUtcNow();
+        var issuedAt = checked((ulong)now.ToUnixTimeMilliseconds());
+        var expires = checked((ulong)now.AddMilliseconds(RecoveryPreviewLifetimeMs).ToUnixTimeMilliseconds());
         var payload = JsonSerializer.SerializeToUtf8Bytes(new RecoveryPreview(accountId, request.Mode, expires,
             late?EquipmentCatalog.LateVersion:EquipmentCatalog.RecoveryVersion,
             late?EquipmentCatalog.LateManifestSha256:EquipmentCatalog.RecoveryManifestSha256,
-            items.Select(item => Fingerprint(account, item)).ToArray()));
+            items.Select(item => Fingerprint(account, item)).ToArray(), RecoveryPreviewVersion, issuedAt));
         var signature = HMACSHA256.HashData(data.TicketSigningKey, payload);
         return new PreviewEquipmentRecoveryResponse
         {
@@ -87,7 +92,8 @@ public sealed partial class EquipmentService
                 replay.Replayed = true;
                 return replay;
             }
-            var preview = ReadPreview(data, accountId, request.PreviewToken);
+            var confirmedAt = clock.GetUtcNow().ToUnixTimeMilliseconds();
+            var preview = ReadPreview(data, accountId, request.PreviewToken, confirmedAt);
             var paidBefore=CapturePaid(account,world);
             var current = AllEquipment(world).ToDictionary(row => row.EquipmentInstanceId);
             foreach (var previous in preview.Items)
@@ -135,7 +141,7 @@ public sealed partial class EquipmentService
             }
             result.CurrencyBalances.Add(world.Wallet.Baseline.Currencies.Select(row => row.Clone()));
             account.World = world.ToByteArray();
-            SavePaid(data,account,key,hash,request,result,paidBefore,preview.RuleVersion,preview.SourceSha256);
+            SavePaid(data,account,key,hash,request,result,paidBefore,preview.RuleVersion,preview.SourceSha256,confirmedAt);
             return result;
         });
     }
@@ -210,7 +216,7 @@ public sealed partial class EquipmentService
             account.EquipmentInvestments?.Remove(item.EquipmentInstanceId);
         }
     }
-    private RecoveryPreview ReadPreview(SaveData data, ulong accountId, ByteString token)
+    private static RecoveryPreview ReadPreview(SaveData data, ulong accountId, ByteString token, long confirmedAt)
     {
         if (token.Length <= 32) throw Reject(ResultCode.EquipmentRecoveryPreviewInvalid, "Equipment recovery preview token is incomplete.");
         var payload = token.Span[..^32];
@@ -218,13 +224,24 @@ public sealed partial class EquipmentService
             throw Reject(ResultCode.EquipmentRecoveryPreviewInvalid, "Equipment recovery preview signature is invalid.");
         var preview = JsonSerializer.Deserialize<RecoveryPreview>(payload)
             ?? throw new InvalidDataException("Authenticated equipment recovery preview payload is null.");
-        if (preview.AccountId != accountId || preview.ExpiresAtMs <= checked((ulong)clock.GetUtcNow().ToUnixTimeMilliseconds()) ||
+        if (preview.AccountId != accountId || !IsRecoveryConfirmationTime(preview, confirmedAt, historical: false) ||
             !(preview.RuleVersion==EquipmentCatalog.RecoveryVersion && preview.SourceSha256==EquipmentCatalog.RecoveryManifestSha256 ||
                 preview.RuleVersion==EquipmentCatalog.LateVersion && preview.SourceSha256==EquipmentCatalog.LateManifestSha256))
-            throw Reject(ResultCode.EquipmentRecoveryPreviewInvalid, "Equipment recovery preview belongs to another account, expired, or uses a different rule source.");
+            throw Reject(ResultCode.EquipmentRecoveryPreviewInvalid,
+                "Equipment recovery preview belongs to another account, uses a different source, or is outside its signed time window.");
         RequireRecoverySelection(preview.Mode, preview.Items.Select(row => row.InstanceId));
         return preview;
     }
+    private static bool IsRecoveryConfirmationTime(RecoveryPreview preview, long confirmedAt, bool historical)
+    {
+        if (confirmedAt < 0 || (ulong)confirmedAt >= preview.ExpiresAtMs) return false;
+        if (preview is { TokenVersion: null, IssuedAtMs: null })
+            // Legacy receipts had no signed lower bound; in-flight v1 previews still have the frozen five-minute lifetime.
+            return historical || preview.ExpiresAtMs - (ulong)confirmedAt <= RecoveryPreviewLifetimeMs;
+        return preview is { TokenVersion: RecoveryPreviewVersion, IssuedAtMs: { } issuedAt } &&
+            issuedAt <= (ulong)confirmedAt && preview.ExpiresAtMs - issuedAt == RecoveryPreviewLifetimeMs;
+    }
+
     private static RecoveryFingerprint Fingerprint(AccountRecord account, EquipmentInstance item)
     {
         var investment = account.EquipmentInvestments is not null && account.EquipmentInvestments.TryGetValue(item.EquipmentInstanceId, out var recorded)
@@ -261,5 +278,5 @@ public sealed partial class EquipmentService
         (mode == EquipmentRecoveryMode.Rebirth ? growth.Equipment.RebirthDiamondCost : growth.Equipment.DecomposeDiamondCost));
     private sealed record RecoveryFingerprint(ulong InstanceId, string EquipmentHash, string InvestmentHash);
     private sealed record RecoveryPreview(ulong AccountId, EquipmentRecoveryMode Mode, ulong ExpiresAtMs,
-        string RuleVersion, string SourceSha256, RecoveryFingerprint[] Items);
+        string RuleVersion, string SourceSha256, RecoveryFingerprint[] Items, int? TokenVersion, ulong? IssuedAtMs);
 }
