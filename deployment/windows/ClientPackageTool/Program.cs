@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -23,13 +24,24 @@ var indentedJson = new JsonSerializerOptions
     Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
 };
 
-static bool IsPrivateRfc1918(IPAddress address)
+static bool IsAllowedUnicastIpv4(IPAddress address, out bool isLoopback)
 {
+    isLoopback = false;
     if (address.AddressFamily != AddressFamily.InterNetwork) return false;
     var b = address.GetAddressBytes();
-    return b[0] == 10 ||
-           (b[0] == 172 && b[1] is >= 16 and <= 31) ||
-           (b[0] == 192 && b[1] == 168);
+    if (b[0] == 0) return false;
+    if (b[0] == 127)
+    {
+        if (b[1] == 0 && b[2] == 0 && b[3] == 1)
+        {
+            isLoopback = true;
+            return true;
+        }
+        return false;
+    }
+    if (b[0] == 169 && b[1] == 254) return false;
+    if (b[0] >= 224) return false;
+    return true;
 }
 
 static IPAddress ParseCanonicalIpv4(string raw, string name)
@@ -46,16 +58,16 @@ static IPAddress ParseCanonicalIpv4(string raw, string name)
 static void ValidateClientAddress(string mode, string clientAddress)
 {
     var address = ParseCanonicalIpv4(clientAddress, "clientAddress");
+    if (!IsAllowedUnicastIpv4(address, out var isLoopback))
+        throw new ArgumentException($"clientAddress must be a valid unicast IPv4 address (public, private, CGNAT, or 127.0.0.1): {clientAddress}");
     if (string.Equals(mode, "usb", StringComparison.Ordinal))
     {
-        if (!string.Equals(clientAddress, "127.0.0.1", StringComparison.Ordinal))
+        if (!isLoopback)
             throw new ArgumentException($"USB mode requires loopback address 127.0.0.1, got: {clientAddress}");
         return;
     }
     if (string.Equals(mode, "lan", StringComparison.Ordinal))
     {
-        if (!IsPrivateRfc1918(address))
-            throw new ArgumentException($"LAN mode requires an RFC1918 private IPv4 address (10.x, 172.16-31.x, 192.168.x); public or CGNAT addresses are rejected: {clientAddress}");
         return;
     }
     throw new ArgumentException($"Unsupported mode '{mode}'. Expected 'lan' or 'usb'.");
@@ -73,9 +85,9 @@ static void ValidateChannelApkUrl(Uri url)
         throw new ArgumentException($"Unsupported channel APK URL: {url}");
     }
     var address = ParseCanonicalIpv4(url.Host, "publicApkUrl host");
-    if (!IsPrivateRfc1918(address) && !string.Equals(url.Host, "127.0.0.1", StringComparison.Ordinal))
+    if (!IsAllowedUnicastIpv4(address, out _))
     {
-        throw new ArgumentException($"Channel APK URL host must be RFC1918 private IPv4 or 127.0.0.1: {url.Host}");
+        throw new ArgumentException($"Channel APK URL host must be a valid unicast IPv4 address or 127.0.0.1: {url.Host}");
     }
 }
 
@@ -172,7 +184,34 @@ static MethodDefinitionHandle FindMethodDef(MetadataReader reader, TypeDefinitio
     return matches[0];
 }
 
-static (MethodDefinition Getter, int IlFileOffset, string OldOrigin) InspectLanGetter(byte[] peBytes, PEReader pe, MetadataReader reader)
+static (int HeaderSize, int ByteLength) ReadCompressedUInt(ReadOnlySpan<byte> data, int offset)
+{
+    var b0 = data[offset];
+    if ((b0 & 0x80) == 0) return (1, b0);
+    if ((b0 & 0xC0) == 0x80) return (2, ((b0 & 0x3F) << 8) | data[offset + 1]);
+    if ((b0 & 0xE0) == 0xC0)
+        return (4, ((b0 & 0x1F) << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3]);
+    throw new InvalidDataException($"Invalid ECMA-335 compressed integer at #US offset 0x{offset:X}");
+}
+
+static bool IsUserStringReferencedOutsideGetter(PEReader pe, MetadataReader reader, MethodDefinitionHandle getterHandle, int usToken)
+{
+    var tokenBytes = BitConverter.GetBytes(usToken);
+    foreach (var mh in reader.MethodDefinitions)
+    {
+        if (mh == getterHandle) continue;
+        var md = reader.GetMethodDefinition(mh);
+        if (md.RelativeVirtualAddress == 0 || (md.ImplAttributes & MethodImplAttributes.CodeTypeMask) != MethodImplAttributes.IL)
+            continue;
+        var body = pe.GetMethodBody(md.RelativeVirtualAddress);
+        var il = body.GetILBytes();
+        if (il is not null && il.AsSpan().IndexOf(tokenBytes) >= 0)
+            return true;
+    }
+    return false;
+}
+
+static (MethodDefinitionHandle GetterHandle, MethodDefinition Getter, int IlFileOffset, int OldUsToken, string OldOrigin) InspectLanGetter(byte[] peBytes, PEReader pe, MetadataReader reader)
 {
     var designationType = TryFindTypeDef(reader, "Douluo.Reborn.MiscGrowth", "LegacyDesignationDefinition")
         ?? throw new InvalidOperationException("Runtime assembly does not contain Douluo.Reborn.MiscGrowth.LegacyDesignationDefinition.");
@@ -230,10 +269,10 @@ static (MethodDefinition Getter, int IlFileOffset, string OldOrigin) InspectLanG
     if (!peBytes.AsSpan(ilFileOff, il.Length).SequenceEqual(il))
         throw new InvalidDataException("Method IL file offset verification failed.");
 
-    return (getter, ilFileOff, oldOrigin);
+    return (getterHandle, getter, ilFileOff, oldUsToken, oldOrigin);
 }
 
-static byte[] PatchLanOriginInPe(byte[] source, int ilFileOff, string targetOrigin)
+static byte[] PatchLanOriginInPe(byte[] source, MethodDefinitionHandle getterHandle, int ilFileOff, int oldUsToken, string oldOrigin, string targetOrigin)
 {
     using var pe = new PEReader(new MemoryStream(source, writable: false));
     var reader = pe.GetMetadataReader();
@@ -269,13 +308,62 @@ static byte[] PatchLanOriginInPe(byte[] source, int ilFileOff, string targetOrig
     var headerEnd = cursor;
 
     var usRow = streams.Single(s => s.Name == "#US");
-    var newUsOffset = usRow.Size;
+    var oldUsOffset = oldUsToken & 0x00FFFFFF;
+    var canScrubOldUs = !IsUserStringReferencedOutsideGetter(pe, reader, getterHandle, oldUsToken);
+    int oldCharOffsetInUs = -1;
+    int oldCharByteLen = 0;
+    var truncateOldUs = false;
+    if (canScrubOldUs && oldUsOffset > 0 && oldUsOffset < usRow.Size)
+    {
+        var usSpan = root.AsSpan(usRow.Offset, usRow.Size);
+        var (hdrSize, byteLen) = ReadCompressedUInt(usSpan, oldUsOffset);
+        if (byteLen >= 1 && oldUsOffset + hdrSize + byteLen <= usRow.Size)
+        {
+            var candidateCharLen = byteLen - 1;
+            var decoded = Encoding.Unicode.GetString(usSpan.Slice(oldUsOffset + hdrSize, candidateCharLen));
+            if (string.Equals(decoded, oldOrigin, StringComparison.Ordinal))
+            {
+                oldCharOffsetInUs = oldUsOffset + hdrSize;
+                oldCharByteLen = candidateCharLen;
+                var entryEnd = oldUsOffset + hdrSize + byteLen;
+                if (usRow.Size - entryEnd < 4)
+                {
+                    var onlyPad = true;
+                    for (var p = entryEnd; p < usRow.Size; p++)
+                    {
+                        if (usSpan[p] != 0) { onlyPad = false; break; }
+                    }
+                    truncateOldUs = onlyPad;
+                }
+            }
+        }
+    }
+
+    var usBytes = new List<byte>(usRow.Size + 128);
+    int newUsOffset;
+    if (truncateOldUs)
+    {
+        usBytes.AddRange(root.AsSpan(usRow.Offset, oldUsOffset));
+        newUsOffset = oldUsOffset;
+    }
+    else
+    {
+        usBytes.AddRange(root.AsSpan(usRow.Offset, usRow.Size));
+        if (oldCharOffsetInUs >= 0)
+        {
+            for (var i = 0; i < oldCharByteLen; i += 2)
+            {
+                usBytes[oldCharOffsetInUs + i] = 0x20;
+                usBytes[oldCharOffsetInUs + i + 1] = 0x00;
+            }
+            usBytes[oldCharOffsetInUs + oldCharByteLen] = 0x00;
+        }
+        newUsOffset = usRow.Size;
+    }
     if (newUsOffset > 0x00FFFFFF)
         throw new InvalidOperationException($"#US heap offset 0x{newUsOffset:X} exceeds 24-bit user-string token range.");
     var newUsToken = 0x70000000 | newUsOffset;
 
-    var usBytes = new List<byte>(usRow.Size + 128);
-    usBytes.AddRange(root.AsSpan(usRow.Offset, usRow.Size));
     var utf16 = Encoding.Unicode.GetBytes(targetOrigin);
     var entryBuilder = new BlobBuilder();
     entryBuilder.WriteCompressedInteger(utf16.Length + 1);
@@ -304,7 +392,8 @@ static byte[] PatchLanOriginInPe(byte[] source, int ilFileOff, string targetOrig
 
     // Idempotent relocation: if metadata is already in the last section, overwrite the previous relocated metadata
     // instead of growing the DLL on repeated retargets.
-    var baseEnd = metaRva >= lastSection.VirtualAddress ? metaFileOff : source.Length;
+    var alreadyRelocated = metaRva >= lastSection.VirtualAddress;
+    var baseEnd = alreadyRelocated ? metaFileOff : source.Length;
     var newMetaFileOff = Align(baseEnd, 4);
     var peHeader = headers.PEHeader ?? throw new InvalidDataException("Missing PE optional header.");
     var outputSize = Align(newMetaFileOff + newMeta.Length, peHeader.FileAlignment);
@@ -313,6 +402,16 @@ static byte[] PatchLanOriginInPe(byte[] source, int ilFileOff, string targetOrig
 
     var result = new byte[outputSize];
     Buffer.BlockCopy(source, 0, result, 0, baseEnd);
+    if (!alreadyRelocated && oldCharOffsetInUs >= 0)
+    {
+        var abandonedCharOff = metaFileOff + usRow.Offset + oldCharOffsetInUs;
+        for (var i = 0; i < oldCharByteLen; i += 2)
+        {
+            result[abandonedCharOff + i] = 0x20;
+            result[abandonedCharOff + i + 1] = 0x00;
+        }
+        result[abandonedCharOff + oldCharByteLen] = 0x00;
+    }
     Buffer.BlockCopy(newMeta, 0, result, newMetaFileOff, newMeta.Length);
 
     // Patch the 4-byte ldstr user-string token in-place inside get_HasRemoteImage()
@@ -343,7 +442,7 @@ static byte[] PatchLanOriginInPe(byte[] source, int ilFileOff, string targetOrig
             throw new InvalidOperationException("Metadata table integrity mismatch after patching: " + table);
         }
     }
-    var (_, _, verifiedOrigin) = InspectLanGetter(result, checkPe, checkReader);
+    var (_, _, _, _, verifiedOrigin) = InspectLanGetter(result, checkPe, checkReader);
     if (!string.Equals(verifiedOrigin, targetOrigin, StringComparison.Ordinal))
         throw new InvalidOperationException($"Verified Runtime origin mismatch: expected {targetOrigin}, got {verifiedOrigin}");
 
@@ -449,7 +548,7 @@ try
                 return 0;
             }
 
-            var (_, ilFileOff, oldOrigin) = InspectLanGetter(sourceBytes, pe, reader);
+            var (getterHandle, _, ilFileOff, oldUsToken, oldOrigin) = InspectLanGetter(sourceBytes, pe, reader);
             if (string.Equals(oldOrigin, targetOrigin, StringComparison.Ordinal))
             {
                 File.WriteAllBytes(outputDll, sourceBytes);
@@ -465,7 +564,7 @@ try
                 return 0;
             }
 
-            var patchedBytes = PatchLanOriginInPe(sourceBytes, ilFileOff, targetOrigin);
+            var patchedBytes = PatchLanOriginInPe(sourceBytes, getterHandle, ilFileOff, oldUsToken, oldOrigin, targetOrigin);
             File.WriteAllBytes(outputDll, patchedBytes);
             Console.WriteLine(JsonSerializer.Serialize(new
             {

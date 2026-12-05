@@ -1,56 +1,61 @@
-# Windows 部署与客户端私网重定位工具（v1.1.0）
+# Windows 部署与客户端重定位工具（v1.1.0）
 
-这是 **需要自备匹配依赖的自托管部署工具**，不是下载后直接开服的完整游戏包。它不会从网上下载原版资源，也不包含服务端编译二进制、原游戏配表、客户端 APK、签名私钥或玩家存档。安装成功表示服务端文件已编译并安装，不代表手机已经连通。
+本目录提供 Windows x64 服务端部署脚本及配套 Android 客户端 APK 重定位/自签名脚本，**不预填任何特定 IP、个人密钥或玩家存档**，支持以下三种部署网络形态：
 
-## 准备材料
+1. **云服务器公网 IPv4（含云 NAT 内外网分离）**：`ListenAddress` 填云服务器内网网卡 IPv4（如 `10.0.4.8`；若公网 IP 直接绑在网卡上则同填公网 IP），`ClientAddress` 填云服务器公网 IPv4（如 `203.0.113.10`）。
+2. **个人电脑 / 家庭局域网私网 IPv4**：`ListenAddress` 与 `ClientAddress` 同填本机局域网 IPv4（如 `192.168.1.20`）。
+3. **本机 USB 回环（`127.0.0.1`）**：`ListenAddress` 与 `ClientAddress` 均填 `127.0.0.1`，配合 `adb reverse` 使用。
 
-### 1. 部署服务端必需
-1. Windows x64、Windows PowerShell 5.1 或 PowerShell 7、.NET SDK **8.0.425**（含服务运行所需的 ASP.NET Core 8 运行时）。
-2. 从同一个发布标签下载的服务端源码。普通源码 ZIP 也可以，不要求安装 Git。
-3. 有权自备的 **匹配版本**：把 `inputs.json` 的 `vendor` 项放入源码目录的 `vendor/`；把 `content` 项放入另一个目录，保留表中相对路径。清单含文件名、长度及 SHA-256，不含文件内容。至少需要协议 DLL、协议帧源码、游戏配表和对应的静态内容。
+> 支持所有合法单播 IPv4（公网 IPv4、RFC1918 私网、CGNAT `100.64.0.0/10` 及 `127.0.0.1`），拒绝 `0.0.0.0/8`、非 `127.0.0.1` 回环、`169.254.0.0/16`、多播/保留/广播地址及混合回环配置。
 
-### 2. 重定位并自签名配套 Android APK 必需（可选）
-如果你已经合法持有兼容的本地版 Android 客户端底包（私网 LAN 模式需 `com.hhgame.dlhh.local.lan` 底包，USB 回环模式需 `com.hhgame.dlhh.local` 底包），并希望将其绑定到你自己的私网 IPv4、使用你自己的 4096 位签名密钥重新签名并签发更新频道 `shell-4.json`，另需准备：
-1. Python 3 且已安装 **UnityPy 1.25.4**（勿使用 `-O` 优化参数运行）。
-2. JDK（含 `java.exe` 与 `keytool.exe`，可通过 `JAVA_HOME` 或 `-JavaHome` 指定）。
-3. Android SDK Build-Tools（含 `zipalign.exe`、`aapt2.exe` 与 `lib/apksigner.jar`，可通过 `ANDROID_BUILD_TOOLS` 或 `-AndroidBuildTools` 指定）。
+## 环境要求
 
-## 安装并启动服务端
+### 1. 部署并运行服务端必需
+- Windows x64、Windows PowerShell 5.1 或 PowerShell 7
+- .NET SDK **8.0.425**（含服务运行所需的 ASP.NET Core 8 运行时）
 
-在解压部署工具后的目录执行。下面的 `192.168.1.20` 是示例；必须换成服务主机实际使用、手机可到达的私网 IPv4。安装目标必须不存在，父目录要先建立。
+### 2. 重定位并自签名配套 Android APK 必需
+- Python 3，且已安装 **UnityPy 1.25.4**（切勿带 `-O` 参数运行）
+- JDK（含 `java.exe` 与 `keytool.exe`，通过 `JAVA_HOME` 或 `-JavaHome` 指定）
+- Android SDK Build-Tools（含 `zipalign.exe`、`aapt2.exe` 与 `lib/apksigner.jar`，通过 `ANDROID_BUILD_TOOLS` 或 `-AndroidBuildTools` 指定）
+
+## 一、安装并启动服务端
+
+在部署包内的 `deployment\windows` 目录执行（若在一体化部署包中运行，`-SourceRoot` 与 `-ContentDirectory` 可省略，脚本会自动识别上级目录中的源码、`vendor\`、`content\` 与 `client\douluo-client-template.apk`；若单独使用工具包，请显式传入 `-SourceRoot` 与 `-ContentDirectory`）。
+
+以下地址均为**占位示例**，请替换为你自己的实际 IPv4（安装目标目录必须事先不存在，父目录需先创建）：
+
+### 场景 A：云服务器公网 IPv4（例如内网网卡 `10.0.4.8`，公网 IP `203.0.113.10`）
 
 ```powershell
-.\install.ps1 -SourceRoot 'D:\DouluoSource' -ContentDirectory 'D:\DouluoContent' `
-  -InstallDirectory 'D:\DouluoServer' -ListenAddress 192.168.1.20 -ClientAddress 192.168.1.20
+.\install.ps1 -InstallDirectory 'D:\DouluoServer' -ListenAddress 10.0.4.8 -ClientAddress 203.0.113.10
 Set-Location 'D:\DouluoServer'
 .\init.ps1
-.\start.ps1 -ConfigPath .\deployment.json -CheckOnly
-.\start.ps1 -ConfigPath .\deployment.json
 ```
 
-每条命令成功后再执行下一条。安装会核对输入、锁定还原 NuGet、编译服务端并写入 `deployment.json`。正式启动只读这份地址配置，不改网卡或防火墙。相同 Wi-Fi 下两项地址填同一个值；`listenAddress` 要在本机，`clientAddress` 是手机要访问的地址。在第二个终端执行：
+### 场景 B：个人电脑局域网私网 IPv4（例如 `192.168.1.20`）
 
 ```powershell
-Test-NetConnection 192.168.1.20 -Port 19080
-Invoke-RestMethod http://192.168.1.20:44089/api/v1/login-announcements
+.\install.ps1 -InstallDirectory 'D:\DouluoServer' -ListenAddress 192.168.1.20 -ClientAddress 192.168.1.20
+Set-Location 'D:\DouluoServer'
+.\init.ps1
 ```
 
-## 生成自有密钥并重定位配套 APK（推荐在安装目录执行）
+## 二、生成独立密钥并打包绑定你 IP 的客户端 APK
 
-客户端 APK 内部静态绑定了游戏网关地址、内容/更新频道地址、4096 位 RSA 频道公钥以及 LAN 称号图片白名单，因此更换局域网 IP 或独立部署时需生成自己的签名密钥并重签 APK。
+通用模板底包（`client\douluo-client-template.apk`）已脱敏为 `127.0.0.1` 与一次性占位签名，**不包含任何作者 IP 或密钥**。每位部署者都必须先生成自己的 4096 位密钥，再重新打包出绑定自己 IP 的正式客户端 APK：
 
-1. **首次生成独立的 4096 位频道密钥与 APK 签名密钥**（拒绝覆盖已有密钥；请妥善保管 `secrets\packaging\`，切勿公开）：
+1. **生成你自己的 4096 位频道密钥与 APK 签名密钥**（拒绝覆盖已有密钥；请妥善保管 `secrets\packaging\`，切勿公开）：
 
 ```powershell
 Set-Location 'D:\DouluoServer'
 .\init-keys.ps1 -KeysDirectory 'D:\DouluoServer\secrets\packaging' -JavaHome 'C:\Program Files\Java\jdk-21'
 ```
 
-2. **将自备的兼容底包重定位到当前 `deployment.json` 中的 `clientAddress` 并签出 `shell-4.json`**：
+2. **将模板 APK 绑定到当前 `deployment.json` 中的 `clientAddress` 并签出更新频道 `shell-4.json`**（省略 `-InputApk` 与 `-ClientAddress` 时自动读取 `client\douluo-client-template.apk` 与 `deployment.json`）：
 
 ```powershell
 .\retarget-apk.ps1 `
-  -InputApk 'D:\Inputs\compatible-lan.apk' `
   -InstallDirectory 'D:\DouluoServer' `
   -KeysDirectory 'D:\DouluoServer\secrets\packaging' `
   -PythonExe 'D:\PythonEnv\Scripts\python.exe' `
@@ -58,24 +63,37 @@ Set-Location 'D:\DouluoServer'
   -AndroidBuildTools 'C:\Android\Sdk\build-tools\35.0.0'
 ```
 
-该命令会自动完成以下核验与输出：
-- 核对输入底包包名与目标模式一致（私网 IPv4 对应 `com.hhgame.dlhh.local.lan`，`127.0.0.1` 对应 `com.hhgame.dlhh.local`）；
-- 仅更新 `GatewayConfig`、`HotUpdateConfig`（写入你的 `channel-public-key.json` 公钥）及 LAN 模式下的 `Douluo.Reborn.Runtime.dll` 称号图片白名单地址，其余条目保持逐字节不变；
-- 执行 16 KiB `zipalign` 与 APK Signature Scheme v2/v3 签名，并核验签名证书指纹与你的 `apk-signing.p12` 一致；
-- 生成并双验签 `content\client-updates\channels\{lan|local}\shell-4.json`，同时把重签后的 APK 写入 `D:\DouluoServer\client\huanghun-local-4.2.apk` 并更新 `deployment.json` 的 `apkPath`（之后运行 `start.ps1 -ConfigPath .\deployment.json` 即自动提供 `/client-updates/releases/huanghun-local-4.2.apk` 的 HTTP 200/206 下载）；
-- 也可不传 `-InstallDirectory`，改用 `-ClientAddress`、`-OutputApk`（及可选 `-ChannelOutput`）独立输出。
+该命令会自动完成：
+- 读取输入底包包名（通用模板 `com.hhgame.dlhh.local.lan` 兼容公网 IP、私网 IP、CGNAT 及 `127.0.0.1`；USB 专用底包 `com.hhgame.dlhh.local` 仅限 `127.0.0.1`）；
+- 精准重写 `GatewayConfig`、`HotUpdateConfig`（写入你的 4096 位 `channel-public-key.json` 公钥）及 `Douluo.Reborn.Runtime.dll` 中的称号图片白名单地址（并清除旧地址字符串），其余游戏资源逐字节不变；
+- 执行 16 KiB `zipalign` 与 APK Signature Scheme v2/v3 签名并校验指纹；
+- 生成并双验签 `content\client-updates\channels\{lan|local}\shell-4.json`，输出 `D:\DouluoServer\client\huanghun-local-4.2.apk` 并回写 `deployment.json` 的 `apkPath`；
+- 也可不传 `-InstallDirectory`，通过 `-InputApk`、`-ClientAddress`、`-OutputApk`（及可选 `-ChannelOutput`）独立打包。
 
-> 注意：用你新生成的密钥签名后，若手机上曾安装过不同证书签名的同包名客户端，Android 覆盖安装会报签名不一致，需按需备份/更换安装身份。
+3. **预检并启动服务端**：
 
-## 网络与安全边界（重要）
+```powershell
+.\start.ps1 -ConfigPath .\deployment.json -CheckOnly
+.\start.ps1 -ConfigPath .\deployment.json
+```
 
-- 游戏网关 TCP `19080` 与内容 HTTP `44089` 均为**明文协议**，因此服务端脚本与客户端重定位脚本**均强制拦截公网 IP**，只允许 RFC1918 私网 IPv4（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）或回环 `127.0.0.1`。
-- **如需在远端云服务器上部署**：请勿尝试放开公网明文直连；请在云服务器与手机间使用 **WireGuard / ZeroTier** 等组建私有虚拟局域网（分配 `10.x.x.x` 或 `192.168.x.x` 地址），将服务端和 APK 绑定到该虚拟私网地址即可。
-- 管理页仅由服务器本机访问 `http://127.0.0.1:44090/admin`，切勿映射到局域网或公网。同网防火墙仅向私网设备放行 TCP `19080`、`44089`。
+启动后将生成的 `D:\DouluoServer\client\huanghun-local-4.2.apk` 安装到 Android 手机即可连接。可在第二个终端做连通性自检（把示例地址换成你的 `ClientAddress`）：
 
-## USB 回环模式（`127.0.0.1`）
+```powershell
+Test-NetConnection 203.0.113.10 -Port 19080
+Invoke-RestMethod http://203.0.113.10:44089/api/v1/login-announcements
+```
 
-如果使用兼容 USB 客户端，可将两项地址均设为 `127.0.0.1`（并用 USB 底包重签）。先用 `adb devices -l` 确认已授权设备的序列号，再仅为缺失的端口创建映射；同一端口已有其他映射时，先停下来确认：
+## 三、端口、防火墙与安全提醒（必读）
+
+- **放行端口**：仅需在云安全组 / Windows 防火墙放行 **TCP `19080`**（游戏网关）与 **TCP `44089`**（静态资源与更新频道 HTTP）。
+- **严禁暴露管理口**：管理后台强制只监听 **`http://127.0.0.1:44090/admin`**，切勿将其映射到公网或局域网；如需远程访问，请通过 SSH 隧道或堡垒机在本机转发。
+- **明文协议提示**：TCP `19080` 与 HTTP `44089` 为明文协议；若用于公网环境，请自行控制安全组访问来源白名单，切勿复用真实重要密码。
+- **签名身份提示**：每位部署者生成的签名密钥独立；若手机已安装过其他证书签名的同包名客户端，Android 会拒绝覆盖安装，需先卸载旧包或自行备份。
+
+## 四、USB 回环模式（`127.0.0.1`）
+
+将 `ListenAddress` 和 `ClientAddress` 均设为 `127.0.0.1` 并重签 APK 后，用 `adb devices -l` 确认目标手机序列号并建立端口反向转发：
 
 ```powershell
 $serial = Read-Host '输入已授权的目标手机序列号'
@@ -85,14 +103,12 @@ adb -s $serial reverse --no-rebind tcp:44089 tcp:44089
 adb -s $serial reverse --list
 ```
 
-## 已有服升级
+## 五、已有服升级与存档备份
 
-按 Ctrl+C 正常停旧服，保留旧目录。安装到全新目录后**不要运行 `init.ps1`**。用新工具对旧档创建整组备份，再恢复到新目录：
+按 Ctrl+C 正常停旧服并保留旧目录。安装到全新目录后**不要运行 `init.ps1`**，改用 `backup.ps1` 与 `restore.ps1` 迁移整组存档：
 
 ```powershell
 .\backup.ps1 -DataDirectory 'D:\OldDouluoServer\data' -Archive 'D:\before-upgrade.zip'
 .\restore.ps1 -Archive 'D:\before-upgrade.zip'
 .\start.ps1 -ConfigPath .\deployment.json
 ```
-
-如果安装报告某些路径丢失或哈希不匹配，按报错补齐匹配版本，不要创建空文件绕过校验。公开提问题请写系统、客户端模式、复现步骤和报错；不要附 APK、账号、完整存档、私钥或令牌。

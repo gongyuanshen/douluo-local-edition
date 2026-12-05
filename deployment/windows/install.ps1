@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$SourceRoot,
-    [Parameter(Mandatory)][Alias('ContentDirectory')][string]$InputContentDirectory,
+    [string]$SourceRoot = '',
+    [Alias('ContentDirectory')][string]$InputContentDirectory = '',
     [Parameter(Mandatory)][string]$InstallDirectory,
     [Parameter(Mandatory)][string]$ListenAddress,
     [Parameter(Mandatory)][string]$ClientAddress
@@ -46,9 +46,25 @@ function Confirm-Inputs($root, $entries, [switch]$RejectExtra) {
 }
 
 Confirm-DeploymentAddresses $ListenAddress $ClientAddress
-$source = Get-Item -LiteralPath $SourceRoot
+if ([string]::IsNullOrWhiteSpace($SourceRoot)) {
+    $autoRoot = Get-DeploymentFullPath (Join-Path $PSScriptRoot '../..')
+    if (Test-Path -LiteralPath (Join-Path $autoRoot 'src/LocalEdition.Server/LocalEdition.Server.csproj') -PathType Leaf) {
+        $SourceRoot = $autoRoot
+    } else {
+        throw 'SourceRoot was not specified and ../../src/LocalEdition.Server/LocalEdition.Server.csproj was not found. Pass -SourceRoot.'
+    }
+}
+$source = Get-Item -LiteralPath $SourceRoot -ErrorAction Stop
+if ([string]::IsNullOrWhiteSpace($InputContentDirectory)) {
+    $autoContent = Join-Path $source.FullName 'content'
+    if (Test-Path -LiteralPath $autoContent -PathType Container) {
+        $InputContentDirectory = $autoContent
+    } else {
+        throw "ContentDirectory was not specified and $autoContent was not found. Pass -ContentDirectory."
+    }
+}
 $vendorInput = Get-Item -LiteralPath (Join-Path $source.FullName 'vendor') -ErrorAction Stop
-$contentInput = Get-Item -LiteralPath $InputContentDirectory
+$contentInput = Get-Item -LiteralPath $InputContentDirectory -ErrorAction Stop
 foreach ($item in @($source, $vendorInput, $contentInput)) {
     if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Expected a real input directory, not a link: $($item.FullName)"
@@ -97,6 +113,16 @@ foreach ($name in @('ClientPackageTool.csproj', 'Directory.Build.props', 'Progra
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "ClientPackageTool/$name") -Destination $clientToolStage
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'appsettings.example.json') -Destination (Join-Path $publishPath 'appsettings.json') -Force
+$bundledTemplateApk = Join-Path $source.FullName 'client/douluo-client-template.apk'
+if (Test-Path -LiteralPath $bundledTemplateApk -PathType Leaf) {
+    $templateItem = Get-Item -LiteralPath $bundledTemplateApk -Force
+    if ($templateItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Expected a real template APK file, not a link: $bundledTemplateApk"
+    }
+    $clientStage = Join-Path $stage 'client'
+    New-Item -ItemType Directory -Force -Path $clientStage | Out-Null
+    Copy-Item -LiteralPath $bundledTemplateApk -Destination (Join-Path $clientStage 'douluo-client-template.apk') -Force
+}
 [IO.File]::WriteAllText(
     (Join-Path $stage 'deployment.json'),
     ([ordered]@{listenAddress=$ListenAddress; clientAddress=$ClientAddress} | ConvertTo-Json) + "`n",

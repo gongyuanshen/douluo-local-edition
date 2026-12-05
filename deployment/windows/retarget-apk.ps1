@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$InputApk,
+    [string]$InputApk = '',
     [string]$InstallDirectory = '',
     [string]$ClientAddress = '',
     [string]$OutputApk = '',
@@ -12,11 +12,6 @@ param(
     [string]$DotnetExe = ''
 )
 . (Join-Path $PSScriptRoot 'common.ps1')
-
-$inputPath = Get-DeploymentFullPath $InputApk
-if (!(Test-Path -LiteralPath $inputPath -PathType Leaf)) {
-    throw "Input APK not found: $inputPath"
-}
 
 $installDir = ''
 $deploymentConfigPath = ''
@@ -40,16 +35,37 @@ if (![string]::IsNullOrWhiteSpace($InstallDirectory)) {
     }
 }
 
+if ([string]::IsNullOrWhiteSpace($InputApk)) {
+    $candidates = [Collections.Generic.List[string]]::new()
+    if (![string]::IsNullOrWhiteSpace($installDir)) {
+        $candidates.Add((Join-Path $installDir 'client/douluo-client-template.apk'))
+    }
+    $candidates.Add((Join-Path $packageRoot 'client/douluo-client-template.apk'))
+    $candidates.Add((Get-DeploymentFullPath (Join-Path $packageRoot '../../client/douluo-client-template.apk')))
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $InputApk = $candidate
+            break
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($InputApk)) {
+        throw 'InputApk was not specified and no bundled client/douluo-client-template.apk was found. Pass -InputApk.'
+    }
+}
+
+$inputPath = Get-DeploymentFullPath $InputApk
+if (!(Test-Path -LiteralPath $inputPath -PathType Leaf)) {
+    throw "Input APK not found: $inputPath"
+}
+if ((Get-Item -LiteralPath $inputPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "Expected a real Input APK file, not a link: $inputPath"
+}
+
 if ([string]::IsNullOrWhiteSpace($ClientAddress)) {
     throw 'Specify -ClientAddress or -InstallDirectory containing deployment.json.'
 }
 
-$parsedAddress = Get-DeploymentAddress $ClientAddress 'ClientAddress'
-$isLoopback = [Net.IPAddress]::IsLoopback($parsedAddress)
-if ($isLoopback -and $ClientAddress -cne '127.0.0.1') {
-    throw "Loopback APK retargeting requires canonical 127.0.0.1, got: $ClientAddress"
-}
-$channelName = if ($isLoopback) { 'local' } else { 'lan' }
+$null = Get-DeploymentAddress $ClientAddress 'ClientAddress'
 
 $relativeApkForConfig = $null
 if ([string]::IsNullOrWhiteSpace($OutputApk)) {
@@ -62,10 +78,11 @@ if ([string]::IsNullOrWhiteSpace($OutputApk)) {
     $OutputApk = Get-DeploymentFullPath $OutputApk
 }
 
-if ([string]::IsNullOrWhiteSpace($ChannelOutput) -and ![string]::IsNullOrWhiteSpace($installDir)) {
-    $ChannelOutput = Join-Path $installDir "content/client-updates/channels/$channelName/shell-4.json"
-} elseif (![string]::IsNullOrWhiteSpace($ChannelOutput)) {
+$channelRoot = ''
+if (![string]::IsNullOrWhiteSpace($ChannelOutput)) {
     $ChannelOutput = Get-DeploymentFullPath $ChannelOutput
+} elseif (![string]::IsNullOrWhiteSpace($installDir)) {
+    $channelRoot = Join-Path $installDir 'content/client-updates/channels'
 }
 
 if ([string]::IsNullOrWhiteSpace($KeysDirectory)) {
@@ -107,6 +124,8 @@ $pyArgs = @(
 )
 if (![string]::IsNullOrWhiteSpace($ChannelOutput)) {
     $pyArgs += @('--channel-output', $ChannelOutput)
+} elseif (![string]::IsNullOrWhiteSpace($channelRoot)) {
+    $pyArgs += @('--channel-root', $channelRoot)
 }
 
 $prevEap = $ErrorActionPreference

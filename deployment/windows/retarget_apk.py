@@ -1,9 +1,9 @@
-"""Retarget a compatible Douluo Local Edition APK to a self-hosted private IPv4 or loopback address and re-sign with user keys."""
+"""Retarget a compatible Douluo Local Edition APK to a self-hosted unicast IPv4 (public/private) or 127.0.0.1 address and re-sign with user keys."""
 import argparse
 from copy import copy
 import hashlib
 from importlib.metadata import version
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
 import re
@@ -20,7 +20,6 @@ GATEWAY_ENTRY = "assets/bin/Data/eaef52237313496f9ee9db10c52e4a14"
 HOT_UPDATE_ENTRY = "assets/bin/Data/a4c106b10841493282886ed47dc8db8c"
 RUNTIME_NAME = "Douluo.Reborn.Runtime.dll"
 SIGNATURE_RE = re.compile(r"META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$", re.I)
-PRIVATE_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
 def check(condition, message):
@@ -36,20 +35,35 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest().upper()
 
 
-def resolve_profile(client_address: str) -> dict:
+def validate_client_address(client_address: str) -> IPv4Address:
     try:
         addr = IPv4Address(client_address)
     except ValueError as exc:
         raise ValueError(f"ClientAddress must be a canonical IPv4 address: {client_address}") from exc
     check(str(addr) == client_address, f"ClientAddress must be canonical IPv4 without leading zeros or spaces: {client_address}")
-    if client_address == "127.0.0.1":
-        mode, package, channel = "usb", "com.hhgame.dlhh.local", "local"
-    elif any(addr in net for net in PRIVATE_NETWORKS):
+    b = addr.packed
+    if b[0] == 0 or (b[0] == 127 and client_address != "127.0.0.1") or (b[0] == 169 and b[1] == 254) or b[0] >= 224:
+        raise ValueError(
+            "ClientAddress must be a valid unicast IPv4 address (public, private, CGNAT, or 127.0.0.1); "
+            f"unspecified, link-local, multicast, broadcast, and non-127.0.0.1 loopback addresses are rejected: {client_address}"
+        )
+    return addr
+
+
+def resolve_profile(actual_pkg: str, client_address: str) -> dict:
+    validate_client_address(client_address)
+    if actual_pkg == "com.hhgame.dlhh.local.lan":
         mode, package, channel = "lan", "com.hhgame.dlhh.local.lan", "lan"
+    elif actual_pkg == "com.hhgame.dlhh.local":
+        check(
+            client_address == "127.0.0.1",
+            "USB base APK 'com.hhgame.dlhh.local' only supports ClientAddress 127.0.0.1; "
+            f"use the universal template APK 'com.hhgame.dlhh.local.lan' for {client_address}."
+        )
+        mode, package, channel = "usb", "com.hhgame.dlhh.local", "local"
     else:
         raise ValueError(
-            "ClientAddress must be RFC1918 private IPv4 (10.x, 172.16-31.x, 192.168.x) or loopback 127.0.0.1; "
-            f"public Internet and CGNAT addresses are rejected: {client_address}"
+            f"Unsupported base APK package '{actual_pkg}'. Expected 'com.hhgame.dlhh.local.lan' or 'com.hhgame.dlhh.local'."
         )
     base_url = f"http://{client_address}:44089"
     return {
@@ -132,13 +146,18 @@ def main():
     parser.add_argument("--java", required=True, type=Path)
     parser.add_argument("--android-tools", required=True, type=Path)
     parser.add_argument("--channel-output", type=Path, default=None)
+    parser.add_argument("--channel-root", type=Path, default=None)
     parser.add_argument("--verification-output", type=Path, default=None)
     args = parser.parse_args()
 
     check(not sys.flags.optimize, "Do not run with Python optimization (-O); integrity assertions must remain active.")
     check(version("UnityPy") == "1.25.4", f"UnityPy 1.25.4 is required, found {version('UnityPy')}")
+    check(
+        not (args.channel_output is not None and args.channel_root is not None),
+        "Specify at most one of --channel-output or --channel-root.",
+    )
 
-    profile = resolve_profile(args.client_address)
+    validate_client_address(args.client_address)
     input_apk = args.input_apk.resolve()
     output_apk = args.output_apk.resolve()
     keys_dir = args.keys_dir.resolve()
@@ -176,11 +195,7 @@ def main():
         pkg_match = re.search(r"package:\s+name='([^']+)'\s+versionCode='(\d+)'\s+versionName='([^']+)'", input_badging)
         check(pkg_match is not None, "Unable to read Android package identity from input APK via aapt2.")
         actual_pkg, version_code, version_name = pkg_match.group(1), int(pkg_match.group(2)), pkg_match.group(3)
-        check(
-            actual_pkg == profile["package"],
-            f"Base APK package '{actual_pkg}' does not match target mode '{profile['mode']}' "
-            f"(expected '{profile['package']}'). Provide a compatible LAN APK for private IPv4 or USB APK for 127.0.0.1."
-        )
+        profile = resolve_profile(actual_pkg, args.client_address)
 
         replacements = {}
         with ZipFile(input_apk, "r") as source:
@@ -313,8 +328,12 @@ def main():
         signed_apk.replace(output_apk)
 
     channel_result = None
+    channel_out = None
     if args.channel_output is not None:
         channel_out = args.channel_output.resolve()
+    elif args.channel_root is not None:
+        channel_out = (args.channel_root.resolve() / profile["channel"] / "shell-4.json").resolve()
+    if channel_out is not None:
         content_version = str(hu_cfg.get("current_content_version") or version_name)
         shell_api = int(hu_cfg.get("shell_api") or 4)
         channel_json = run_cmd([

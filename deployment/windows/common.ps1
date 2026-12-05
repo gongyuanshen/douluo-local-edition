@@ -47,20 +47,21 @@ function Get-DeploymentAddress([string]$Address, [string]$Name) {
         throw "$Name must be a canonical IPv4 address: $Address"
     }
     $bytes = $parsed.GetAddressBytes()
-    if ($bytes[0] -notin @(10, 127) -and
-        !($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -and
-        !($bytes[0] -eq 192 -and $bytes[1] -eq 168)) {
-        throw "$Name must be RFC1918 private IPv4 or loopback: $Address"
+    if ($bytes[0] -eq 0 -or
+        ($bytes[0] -eq 127 -and $Address -cne '127.0.0.1') -or
+        ($bytes[0] -eq 169 -and $bytes[1] -eq 254) -or
+        $bytes[0] -ge 224) {
+        throw "$Name must be a valid unicast IPv4 address (public, private, or 127.0.0.1): $Address"
     }
     return $parsed
 }
 
 function Confirm-DeploymentAddresses([string]$ListenAddress, [string]$ClientAddress) {
-    $listen = Get-DeploymentAddress $ListenAddress 'ListenAddress'
-    $client = Get-DeploymentAddress $ClientAddress 'ClientAddress'
-    $loopback = [Net.IPAddress]::IsLoopback($listen)
-    if ($loopback -ne [Net.IPAddress]::IsLoopback($client)) {
-        throw 'ListenAddress and ClientAddress must both be private, or both be loopback.'
+    $null = Get-DeploymentAddress $ListenAddress 'ListenAddress'
+    $null = Get-DeploymentAddress $ClientAddress 'ClientAddress'
+    $loopback = $ListenAddress -ceq '127.0.0.1'
+    if ($loopback -ne ($ClientAddress -ceq '127.0.0.1')) {
+        throw 'ListenAddress and ClientAddress must both be non-loopback unicast IPv4, or both be 127.0.0.1.'
     }
     if (!$loopback -and @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -eq $ListenAddress).Count -ne 1) {
         throw "ListenAddress must be assigned to one local Windows interface: $ListenAddress"
