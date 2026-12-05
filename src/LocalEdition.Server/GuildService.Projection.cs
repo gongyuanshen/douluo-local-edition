@@ -142,6 +142,8 @@ public sealed partial class GuildService
             return new GuildDungeonService(store,clock,catalogRoot).View(data,accountId,expected,request);
         if(request.Kind==GuildFeatureViewKind.TimedShop && request.TargetId==0)return new GuildTimedShopService(store,clock,catalogRoot).View(data,accountId,expected);
         if(request.TargetId!=0) throw Reject(ResultCode.BadPayload,"Only a dungeon checkpoint view accepts a target ID.");
+        if (request.Kind is GuildFeatureViewKind.LevelRanking or GuildFeatureViewKind.DungeonRanking)
+            return Rankings(data, state, expected, request.Kind);
         if (request.Kind != GuildFeatureViewKind.CurrentExtension) throw Reject(ResultCode.UnsupportedCommand, "Guild economics, dungeon and combat feature views are not implemented in organization N11a.");
         if (data.GuildEconomy is not null) return EconomyFeatureView(data, accountId, expected);
         var body = new { has_guild = true, server_time = clock.GetUtcNow().ToUnixTimeSeconds(),

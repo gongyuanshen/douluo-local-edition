@@ -231,6 +231,8 @@ public static class ZoneStoreBootstrap
         if (primaryReference.SevenDayRebate is not null)
             _ = SevenDayRebateMigration.Apply(zonePath, Sha(zonePath), now, catalogRoot);
         ApplyRemainingZoneActivations(zonePath, primaryReference, now, catalogRoot);
+        if (primaryReference.FormationReceiptAudit?.BanxiaRetirement is not null)
+            _ = BanxiaRetirement.Apply(zonePath, Sha(zonePath), now);
 
         return LocalStore.Open(zonePath);
     }
@@ -352,12 +354,12 @@ public sealed class ZoneRegistry
         DungeonService? primaryDungeon = null,
         HeroDevelopmentService? primaryHeroes = null)
     {
-        var (activation, primaryIdentity, primaryRank) = primaryStore.ReadUnsettledProjection(data =>
+        var (activation, primaryIdentity, primaryRank, primaryBanxiaRetired) = primaryStore.ReadUnsettledProjection(data =>
         {
             var active = data.FormationReceiptAudit?.CrossFoundation
                 ?? throw new InvalidDataException("ZoneRegistry requires activated CrossFoundation on Zone 1.");
             return (active with { Zones = active.Zones.ToArray() },
-                FormationReceiptPolicy.Identity(data), data.FormationReceiptAudit?.DragonTreasureRank);
+                FormationReceiptPolicy.Identity(data), data.FormationReceiptAudit?.DragonTreasureRank, data.FormationReceiptAudit?.BanxiaRetirement is not null);
         });
         var saveDir = Path.GetDirectoryName(primaryStore.SavePath)!;
         var crossStore = CrossWorldStore.Open(CrossWorldStore.DefaultPathForPrimary(primaryStore.SavePath), primaryIdentity);
@@ -394,6 +396,8 @@ public sealed class ZoneRegistry
                 var rankActivatedAt = zStore.ReadUnsettledProjection(data =>
                 {
                     CrossFoundationMigration.RequireHomeZoneBinding(data, entry.ZoneId, crossData);
+                    if ((data.FormationReceiptAudit?.BanxiaRetirement is not null) != primaryBanxiaRetired)
+                        throw new InvalidDataException($"Banxia retirement differs between Zone 1 and Zone {entry.ZoneId}; verify the complete paired home save set before starting.");
                     return data.FormationReceiptAudit?.DragonTreasureRank?.AtMs;
                 });
                 if (rankActivatedAt != crossData.DragonTreasureRank?.AtMs)

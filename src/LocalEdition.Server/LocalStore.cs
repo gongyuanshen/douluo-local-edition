@@ -827,7 +827,10 @@ public sealed partial class LocalStore
         if (!SaveCheckpointStorage.IsPointer(wire)) return new LocalStore(path, ValidateSnapshot(wire, authority, true));
         var checkpoints = SaveCheckpointStorage.Open(path, wire, authority ??
             throw new InvalidDataException("Checkpoint storage requires its independent formation authority."));
-        return new LocalStore(path, ValidateSnapshot(checkpoints.Snapshot.Span, authority, true), checkpoints);
+        var dictionary = checkpoints.HistoryDictionary;
+        var data = DecodeAndValidateSnapshot(checkpoints.Snapshot.Span, authority, true, dictionary is null ? Json : HistoryOptions(dictionary));
+        if (dictionary is not null) RecordHashMemo.BindOpened(data, dictionary);
+        return new LocalStore(path, data, checkpoints);
     }
 
     internal bool UsesCheckpointStorage => _checkpoints is not null;
@@ -876,8 +879,11 @@ public sealed partial class LocalStore
     public static SaveData ValidateSnapshot(byte[] snapshot)=>ValidateSnapshot(snapshot,null,false);
     public SaveData ValidateOwnedSnapshot(byte[] snapshot)=>ValidateSnapshot(snapshot,_data.FormationReceiptAuthority,true);
     internal static SaveData ValidateSnapshot(ReadOnlySpan<byte> snapshot,FormationReceiptAuthority? authority,bool requireAuthority)
+        => DecodeAndValidateSnapshot(snapshot, authority, requireAuthority, Json);
+
+    private static SaveData DecodeAndValidateSnapshot(ReadOnlySpan<byte> snapshot, FormationReceiptAuthority? authority, bool requireAuthority, JsonSerializerOptions options)
     {
-        var data = JsonSerializer.Deserialize<SaveData>(snapshot, Json)
+        var data = JsonSerializer.Deserialize<SaveData>(snapshot, options)
             ?? throw new InvalidDataException("Save file contains null instead of a snapshot.");
         if (data.SchemaVersion is not (LegacySchemaVersion or ProgressSchemaVersion))
             throw new InvalidDataException($"Unsupported local save schema version {data.SchemaVersion}.");
@@ -1224,7 +1230,7 @@ public sealed partial class LocalStore
             if (command == 53 && DLHH.Protocol.ItemUse.V1.ItemUseMutation.Parser.ParseFrom(operation.Response).Rewards.Any(row => row.RewardType == 9) &&
                 operation.InventoryRuleVersion != BeastCatalog.Version)
                 throw new InvalidDataException("A beast-token use receipt lost its source policy.");
-            if (command == 259 && operation.ReceiptFormat!=DungeonService.FoeReceiptFormat && operation.ReceiptFormat!=ZeroPurchaseService.Version && operation.ReceiptFormat!=WorldBossService.ReceiptFormat && operation.BeastRuleVersion != BeastCatalog.Version && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version && operation.ReceiptFormat!=SourceSalesService.Version&&operation.ReceiptFormat!=TitleAcquisitionService.ReceiptFormat&&operation.ReceiptFormat!=PartnerStarService.Version&&operation.ReceiptFormat!=FunAnswerRules.Version&&operation.ReceiptFormat!=LuckyDrawCatalog.Version)
+            if (command == 259 && operation.ReceiptFormat!=DungeonService.FoeReceiptFormat && operation.ReceiptFormat!=ZeroPurchaseService.Version && operation.ReceiptFormat!=WorldBossService.ReceiptFormat && operation.BeastRuleVersion != BeastCatalog.Version && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version && operation.ReceiptFormat!=SourceSalesService.Version&&operation.ReceiptFormat!=TitleAcquisitionService.ReceiptFormat&&operation.ReceiptFormat!=PartnerStarService.Version&&operation.ReceiptFormat!=PartnerStarRetirement.Version&&operation.ReceiptFormat!=FunAnswerRules.Version&&operation.ReceiptFormat!=LuckyDrawCatalog.Version)
                 throw new InvalidDataException("A beast mutation lacks its published source and policy receipt.");
             if(operation.DependencyRuleVersion is not null && command is not(158 or 259) || operation.DependencySourceSha256 is not null && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version)
                 throw new InvalidDataException("Dependency provenance is attached to another command or lacks its exact version.");
@@ -1270,7 +1276,7 @@ public sealed partial class LocalStore
                     case MonthCardService.PurchaseVersion when command == MonthCardService.PurchaseCommand:
                     case VoucherCampaignService.Format when command == 179:
                     case VoucherCommerceService.Version when command == VoucherCommerceService.Command:
-                    case VoucherRedemptionService.Version when command == VoucherRedemptionService.Command:
+                    case VoucherRedemptionService.Version or VoucherRedemptionService.GiftVersion when command == VoucherRedemptionService.Command:
                     case PrivilegeInvestmentService.Version when command == 179:
                     case NightMarketVoucherService.Version when command == 179:
                     case OpeningFundService.Version when command is 245 or 246 or 247:
@@ -1317,6 +1323,9 @@ public sealed partial class LocalStore
                         break;
                     case WorldBossService.ReceiptFormat when command==259:
                         WorldBossService.ValidateOperation(key,operation);
+                        break;
+                    case PartnerStarRetirement.Version when command==259:
+                        PartnerStarRetirement.Validate(key, operation);
                         break;
                     case PartnerStarService.Version when command==259:
                         PartnerStarService.ValidateOperation(key,operation);
@@ -1475,13 +1484,23 @@ public sealed partial class LocalStore
         return data;
     }
 
+    private sealed class OwnedWriterLease(string fullPath)
+        : FileStream(fullPath + ".writer-lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    internal static void RequireWriterLease(string path, IDisposable lease)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (lease is not OwnedWriterLease held || !held.CanWrite || !string.Equals(held.Name, Path.GetFullPath(path) + ".writer-lock", comparison))
+            throw new InvalidOperationException("Before-serve history optimization requires the active writer lease for this exact primary.");
+    }
+
     public static IDisposable AcquireWriterLease(string path)
     {
         var fullPath = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
         SaveWriterPath.RequireNamedFile(fullPath);
         // The stable adjacent file protects ownership across atomic save replacement.
-        return new FileStream(fullPath + ".writer-lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        return new OwnedWriterLease(fullPath);
     }
 
     public WorldPublicationCapture ReadPublished(ulong accountId, Func<SaveData, WorldPublicationStamp, byte[]> serialize) =>
@@ -1835,7 +1854,7 @@ public sealed partial class LocalStore
         }
         else
         {
-            var snapshot = RenderSnapshot(pending, _checkpoints.Snapshot.Length);
+            var snapshot = RenderCheckpointSnapshot(pending, _checkpoints);
             if (timing is not null) timing.Serialize = timing.Split();
             _checkpoints.Publish(snapshot, timing);
         }
@@ -1874,6 +1893,7 @@ public sealed partial class LocalStore
 
             var copy = JsonSerializer.Deserialize<SaveData>(json, _cloneJson)!;
             copy.FormationReceiptAuthority = data.FormationReceiptAuthority;
+            RecordHashMemo.BindClone(data, copy, _checkpoints?.HistoryDictionary);
             return copy;
         }
         finally
@@ -2056,7 +2076,7 @@ public sealed partial class LocalStore
     private static void WriteSnapshot(string path, SaveData data, bool create) =>
         StoreSnapshotWrite.Publish(path, create, file => SerializeSnapshot(file, data));
 
-    private static void SerializeSnapshot(Stream file, SaveData data)
+    private static void SerializeSnapshot(Stream file, SaveData data, JsonSerializerOptions? options = null)
     {
         // F31 rejects v2 instead of loading and dropping newer progress during its next write.
         if (data.SchemaVersion == LegacySchemaVersion &&
@@ -2064,7 +2084,7 @@ public sealed partial class LocalStore
                 a.HallOfFame is not null || a.DiscoveredHandbookDefinitions is not null) ||
              data.Operations.Values.Any(operation => operation.FoeBattle is not null)))
             data.SchemaVersion = ProgressSchemaVersion;
-        JsonSerializer.Serialize(file, data, SaveWriteJson);
+        JsonSerializer.Serialize(file, data, options ?? SaveWriteJson);
     }
 
     internal static void WriteCrossDraft(string path, SaveData data)
@@ -2074,12 +2094,12 @@ public sealed partial class LocalStore
         file.Flush(flushToDisk: true);
     }
 
-    private static ReadOnlyMemory<byte> RenderSnapshot(SaveData data, int previousSize)
+    private static ReadOnlyMemory<byte> RenderSnapshot(SaveData data, int previousSize, JsonSerializerOptions? options = null)
     {
         // The old committed bytes remain immutable; reserve slack for normal growth and keep the exact written slice.
         var capacity = previousSize <= int.MaxValue - 4096 ? previousSize + 4096 : previousSize;
         using var buffer = new MemoryStream(capacity);
-        SerializeSnapshot(buffer, data);
+        SerializeSnapshot(buffer, data, options);
         if (!buffer.TryGetBuffer(out var written))
             throw new InvalidOperationException("Snapshot serialization did not expose its owned byte buffer.");
         return written.AsMemory();
@@ -2094,8 +2114,8 @@ public sealed partial class LocalStore
             _ = ValidateSnapshot(File.ReadAllBytes(stage), draft.FormationReceiptAuthority, requireAuthority: true);
             return null;
         }
-        var snapshot = RenderSnapshot(draft, _checkpoints.Snapshot.Length);
-        _ = ValidateSnapshot(snapshot.Span, draft.FormationReceiptAuthority, requireAuthority: true);
+        var snapshot = RenderCheckpointSnapshot(draft, _checkpoints);
+        _ = DecodeAndValidateSnapshot(snapshot.Span, draft.FormationReceiptAuthority, true, _checkpoints.HistoryDictionary is { } d ? HistoryOptions(d) : Json);
         return _checkpoints.Stage(stage, snapshot);
     }
 }

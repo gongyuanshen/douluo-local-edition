@@ -34,9 +34,15 @@ public sealed partial class SoulCoreService
     private readonly AcquisitionRewards _rewards;
     private readonly Lazy<ShopService> _sourceShop;
     public SoulCoreService(LocalStore store,TimeProvider clock,string catalogRoot,Func<int,int>? draw=null,Func<int,int>? battleDraw=null)
+        : this(store, clock, catalogRoot, new AcquisitionRewards(catalogRoot),
+            new(() => new(store, clock, Path.Combine(catalogRoot,"ShopCatalog.bytes"), Path.Combine(catalogRoot,"ItemCatalog.bytes"))), draw, battleDraw) { }
+
+    // The shop-owned core replays the same frozen catalogue editions from that shop, not its live offer overlay.
+    internal SoulCoreService(LocalStore store,TimeProvider clock,string catalogRoot,AcquisitionRewards rewards,Lazy<ShopService> sourceShop,
+        Func<int,int>? draw=null,Func<int,int>? battleDraw=null)
     {
-        _store=store;_clock=clock;_catalog=new(catalogRoot);_rewards=new AcquisitionRewards(catalogRoot);_rules=new(_catalog,_rewards);_draw=draw??RandomNumberGenerator.GetInt32;_battleDraw=battleDraw??RandomNumberGenerator.GetInt32;
-        _sourceShop=new(()=>new(store,clock,Path.Combine(catalogRoot,"ShopCatalog.bytes"),Path.Combine(catalogRoot,"ItemCatalog.bytes")));
+        _store=store;_clock=clock;_catalog=rewards.Growth.SoulCores;_rewards=rewards;_rules=new(_catalog,_rewards);_draw=draw??RandomNumberGenerator.GetInt32;_battleDraw=battleDraw??RandomNumberGenerator.GetInt32;
+        _sourceShop=sourceShop;
         _battlePlayers=new(()=>new(store,clock,new DungeonCatalog(catalogRoot),Path.Combine(catalogRoot,"ItemCatalog.bytes"),new HeroGrowth(Path.Combine(catalogRoot,"formation-catalog.json"),Path.Combine(catalogRoot,"partner-development-catalog.json")),_battleDraw));
     }
     internal void Initialize(SaveData data,AccountRecord account,DateTimeOffset now,SoulCoreActivationProof activation)
@@ -121,9 +127,13 @@ public sealed partial class SoulCoreService
         var key=Key(account.AccountId,command,id);
         var publication=CurrentStamp(data,account.AccountId);response=StampReceiptResponse(command,response,account,WorldService.ReadSavedWorld(account),publication,now);
         var receipt=new SoulCoreReceipt(SoulCoreCatalog.Version,SoulCoreCatalog.SourceSha256,account.AccountId,command,kind,request,generation,before,Copy(account.SoulCore!),worldBefore,account.World!,partnerBefore,account.HeartMethods,response,draws.ToArray(),now.ToUnixTimeMilliseconds(),battle,publication,activation,battleInputs,account.Titles,command==201?ShopPublications[^1]:null);
-        ValidateFrozen(receipt,key,groupDupCurrency:activation?.GroupDupCurrency);
+        // A timed dress expiry can already be signed in this draft before the new battle.
+        ValidateFrozen(receipt,key,kind=="Battle"?data:null,activation?.GroupDupCurrency);
         var record=new OperationRecord{ReceiptFormat=kind=="Battle"?BattleReceiptFormat:ReceiptFormat,SoulCoreReceipt=receipt,RequestSha256=HashRequest(request,generation),Response=response,CommittedAtMs=receipt.AtMs};
-        data.Operations.Add(key,record);FormationReceiptPolicy.AddCurrent(data,key,record);
+        data.Operations.Add(key,record);
+        // A refreshed score shelf is necessarily a changed shop draft, audited before its publication.
+        if (command == 201 && kind == "ScoreRead") _store.RegisterFinalReceipt(data,key,record);
+        else FormationReceiptPolicy.AddCurrent(data,key,record);
     }
     public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
 
@@ -174,7 +184,12 @@ public sealed partial class SoulCoreService
         var shopPublication = ResolveShopPublication(receipt);
         var world=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);var now=DateTimeOffset.FromUnixTimeMilliseconds(receipt.AtMs);ResourceRecovery.Settle(world,now);
         var account=new AccountRecord{AccountId=receipt.AccountId,Username="frozen-source-execution",PasswordSalt=[],PasswordHash=[],ResumeCredential=[],RegistrationId=[],RegistrationRequestHash="",World=world.ToByteArray(),PartnerState=receipt.PartnerBefore,HeartMethods=receipt.HeartBefore,Titles=receipt.TitlesBefore};
-        var historyKeys=receipt.Kind=="Battle"?(receipt.BattleRoleInputs??throw new InvalidDataException("Core battle role inputs were removed.")).Restore(account,sourceHistory!,key):null;
+        SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null;
+        if(receipt.Kind=="Battle")
+        {
+            historyKeys=(receipt.BattleRoleInputs??throw new InvalidDataException("Core battle role inputs were removed.")).Restore(account,sourceHistory!,key);
+            account.DressState=DressService.ReadBattlePredecessor(sourceHistory!,key,receipt.AccountId,world);
+        }
         byte[]? scoreResponse=null;
         var cursor=0;int Sample(int upper){if(cursor>=receipt.Draws.Length||receipt.Draws[cursor].Upper!=upper||receipt.Draws[cursor].Value<0||receipt.Draws[cursor].Value>=upper)throw new InvalidDataException("SoulCore frozen RNG bound, order or value differs.");return receipt.Draws[cursor++].Value;}
         if(receipt.Kind=="Initialize")
@@ -236,9 +251,9 @@ public sealed partial class SoulCoreService
                 var record=data.Operations[row.OperationKey];
                 if(record.PartnerRecovery is{} recovery&&(!Bytes(recovery.CultivationBefore.Core).SequenceEqual(Bytes(previous))||!Bytes(recovery.CultivationAfter.Core).SequenceEqual(Bytes(previous))))
                     throw new InvalidDataException("Partner recovery frozen Core input or retained shared Core progress differs from its actual protected predecessor.");
-                if(record.ReceiptFormat==DivinityService.CoreContextReceiptFormat && !Bytes(DivinityService.FrozenCoreContext(record)).SequenceEqual(Bytes(CombatContext(previous))))throw new InvalidDataException("Divinity frozen Core context differs from the actual preceding protected Core sequence.");
-                if(record.ReceiptFormat==SoulToolService.CoreContextReceiptFormat && !Bytes(SoulToolService.FrozenCoreContext(record)).SequenceEqual(Bytes(CombatContext(previous))) || record.ReceiptFormat==HiddenWeaponService.CoreContextReceiptFormat && !Bytes(HiddenWeaponService.FrozenCoreContext(record)).SequenceEqual(Bytes(CombatContext(previous))))throw new InvalidDataException("Soul tool/hidden weapon frozen Core context differs from its actual protected predecessor.");
-                if(record.ReceiptFormat==HeartMethodService.CoreContextReceiptFormat&&!Bytes(HeartMethodService.FrozenCoreContext(record)).SequenceEqual(Bytes(CombatContext(previous))))throw new InvalidDataException("Heart frozen Core context differs from its actual protected predecessor.");
+                if(record.ReceiptFormat==DivinityService.CoreContextReceiptFormat && !FrozenCoreBytes(data,row.OperationKey,record).SequenceEqual(Bytes(CombatContext(previous))))throw new InvalidDataException("Divinity frozen Core context differs from the actual preceding protected Core sequence.");
+                if(record.ReceiptFormat is SoulToolService.CoreContextReceiptFormat or HiddenWeaponService.CoreContextReceiptFormat && !FrozenCoreBytes(data,row.OperationKey,record).SequenceEqual(Bytes(CombatContext(previous))))throw new InvalidDataException("Soul tool/hidden weapon frozen Core context differs from its actual protected predecessor.");
+                if(record.ReceiptFormat==HeartMethodService.CoreContextReceiptFormat&&!FrozenCoreBytes(data,row.OperationKey,record).SequenceEqual(Bytes(CombatContext(previous))))throw new InvalidDataException("Heart frozen Core context differs from its actual protected predecessor.");
                 if(record.ReceiptFormat==WorldBossService.ReceiptFormat && JsonSerializer.Deserialize<WorldBossOperationReceipt>(record.Response)!.SoulCoreBefore is {} bossCore && (previous is null||bossCore.AccountId!=account.AccountId||bossCore.Sequence!=previous.Sequence||!Bytes(bossCore.Core).SequenceEqual(Bytes(CombatContext(previous)))))throw new InvalidDataException("World-Boss frozen Core context differs from its actual protected predecessor.");
                 if(record.ReceiptFormat is BeastService.CoreContextReceiptFormat or SoulBoneRobService.CoreContextReceiptFormat)
                 {
@@ -344,6 +359,20 @@ public sealed partial class SoulCoreService
     private int SampleAndRecord(int upper,List<SoulCoreDraw> draws){var value=_draw(upper);if(upper<=0||value<0||value>=upper)throw new InvalidDataException("SoulCore entropy returned an out-of-range source index.");draws.Add(new(upper,value));return value;}
     private static void RequireInitialized(AccountRecord account){if(account.SoulCore is null)throw Reject(ResultCode.RequestConflict,"SoulCore requires explicit backed-up source migration or new-role initialization; login cannot initialize it.");}
     internal static T Copy<T>(T value)=>JsonSerializer.Deserialize<T>(Bytes(value))!;
+    private static byte[] FrozenCoreBytes(SaveData data, string key, OperationRecord record)
+    {
+        return SoulCoreContextAuditCache.Frozen(data, key, record, Decode);
+
+        static byte[] Decode(OperationRecord value) => Bytes(value.ReceiptFormat switch
+        {
+            DivinityService.CoreContextReceiptFormat => DivinityService.FrozenCoreContext(value),
+            SoulToolService.CoreContextReceiptFormat => SoulToolService.FrozenCoreContext(value),
+            HiddenWeaponService.CoreContextReceiptFormat => HiddenWeaponService.FrozenCoreContext(value),
+            HeartMethodService.CoreContextReceiptFormat => HeartMethodService.FrozenCoreContext(value),
+            _ => throw new InvalidDataException("Unsupported frozen Core context receipt format.")
+        });
+    }
+
     private static byte[] Bytes<T>(T value)=>JsonSerializer.SerializeToUtf8Bytes(value);
     private static string HashRequest(byte[] request,ulong? generation)=>FormationReceiptPolicy.Hash(Bytes(new{Request=request,ExpectedGeneration=generation}));
     private static string Key(ulong account,ushort command,ByteString op)=>$"{account}/{command}/{Convert.ToHexString(op.Span)}";

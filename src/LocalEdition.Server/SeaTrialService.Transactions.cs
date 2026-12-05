@@ -112,7 +112,9 @@ public sealed partial class SeaTrialService
             var saved=new SeaTrialReceipt(SeaTrialCatalog.Version,SeaTrialCatalog.ManifestSha256,accountId,command,now.ToUnixTimeMilliseconds(),
                 request.ToByteArray(),response.ToByteArray(),before,Copy(account.SeaTrial!),beforeWorld,account.World,beforePartners,account.PartnerState!,heart,
                 null,null,null,null,daily,account.DailyTasks is null?null:Copy(account.DailyTasks),account.SoulCore is null?null:SoulCoreService.Copy(account.SoulCore),account.Titles);
-            Save(data,key,hash,saved);return response;
+            Save(data,key,hash,saved);
+            if(response is ClaimTaskRewardResponse claim)DailyTaskService.OrderForDisplay(claim.View);
+            return response;
         },(data,result,stamp)=>SeaTrialProtocol.Stamp(result,command,WorldService.ReadSavedWorld(WorldService.RequireAccount(data,accountId)),stamp));
         return ParseMutationResponse(command,captured.Payload.ToArray());
     }
@@ -145,7 +147,7 @@ public sealed partial class SeaTrialService
                     throw Reject(ResultCode.ActivityUnavailable,"试炼成就必须实际通关对应章节并按源顺序领取。");
                 account.SeaTrial.ClaimedAchievements.Add(claim.DefinitionId);
                 return new ClaimTaskRewardResponse{OperationId=claim.OperationId,DefinitionId=claim.DefinitionId,
-                    Grant=_rewards.Grant(account,world,now,achievement.Rewards),View=_tasks.ProjectForVersion(account,world,now,counterVersion)};
+                    Grant=_rewards.Grant(account,world,now,achievement.Rewards),View=_tasks.ProjectReceipt(account,world,now,counterVersion)};
             default:throw new InvalidDataException("Unknown trial mutation command.");
         }
     }

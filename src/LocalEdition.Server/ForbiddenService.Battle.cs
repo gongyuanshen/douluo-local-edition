@@ -156,7 +156,7 @@ public sealed partial class ForbiddenService
             hero.DamageAddPartsPerMillion = checked(hero.DamageAddPartsPerMillion + Ppm("damadd"));
             hero.DamageReducePartsPerMillion = checked(hero.DamageReducePartsPerMillion + Ppm("damsub"));
             hero.HitPartsPerMillion = checked(hero.HitPartsPerMillion + Ppm("hit"));
-            return actor with { Hero = hero, InitialCurrentHp = null, RageProfile = new(1000, 4, 1),
+            return actor with { Hero = hero, InitialCurrentHp = null,
                 HitBonusPartsPerMillion = checked(actor.HitBonusPartsPerMillion + Ppm("hit")) };
         }).ToArray();
     }

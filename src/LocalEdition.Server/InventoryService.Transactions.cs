@@ -100,7 +100,7 @@ public sealed partial class InventoryService
             }
             var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState);
             var result = action(account, world, partners);
-            if (result.HeroUpserts.Count != 0) _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, _clock.GetUtcNow()));
+            if (result.HeroUpserts.Count != 0) _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, now));
             ResourceRecovery.AfterMutation(world);
             Reconcile(result, world);
             account.World = world.ToByteArray();

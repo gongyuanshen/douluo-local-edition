@@ -34,7 +34,7 @@ public sealed partial class SixBoxDependencyService
         if(request.Feature!=Feature || request.View is not("state"or"wonderland"))throw Reject(ResultCode.UnsupportedCommand,"Unknown historical-resource view.");
         if(request.View=="wonderland"){ValidateWorkshopViewWire(request,request.ToByteArray());return GetWonderlandWorkshop(accountId);}
         return store.Commit(data=>{var(account,world,progress)=Read(data,accountId);Settle(progress,clock.GetUtcNow());ResourceRecovery.Settle(world,clock.GetUtcNow());account.World=world.ToByteArray();
-            return new GetFeatureViewResponse{ProjectionJson=ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(Projection(world,progress)))};});
+            return new GetFeatureViewResponse{ProjectionJson=ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(Projection(world,progress,data.FormationReceiptAudit?.BanxiaRetirement is not null)))};});
     }
 
     public ExecuteFeatureActionResponse Execute(ulong accountId,ExecuteFeatureActionRequest request)
@@ -52,14 +52,21 @@ public sealed partial class SixBoxDependencyService
         var key=$"{accountId}/{command}/{Convert.ToHexString(request.OperationId.Span)}";var hash=Hash(wireRequest);
         return store.ResolveOrCommit(data => IsWorkshop(request.Action) ? ResolveWorkshopReplay(data,accountId,request,key,hash) : null, data=>{
             var(account,world,progress)=Read(data,accountId);var now=clock.GetUtcNow();Settle(progress,now);ResourceRecovery.Settle(world,now);
+            var retired = data.FormationReceiptAudit?.BanxiaRetirement is not null;
+            var retiredExchange = retired && request.Action == "exchange" && BanxiaRetirement.RetiredOffer(catalog.Offers[payload.offer_id]);
             if(data.Operations.TryGetValue(key,out var saved))
             {
                 if(saved.DependencyRuleVersion!=SixBoxDependencyCatalog.Version || saved.RequestSha256!=hash)throw Reject(ResultCode.RequestConflict,"Operation ID belongs to another committed dependency request.");
                 ValidateCommitted(saved,request.OperationId,command);
                 var receipt=JsonSerializer.Deserialize<SixBoxDependencyReceipt>(saved.Response)!;var replay=ExecuteFeatureActionResponse.Parser.ParseFrom(receipt.Response);
                 grants.Reconcile(replay.Grant,world);Absolute(replay,world);var result=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(replay.ResultJson.Span)!;
-                result["replayed"]=JsonSerializer.SerializeToElement(true);result["projection"]=JsonSerializer.SerializeToElement(IsWorkshop(request.Action)?WorkshopProjection(world,progress,now):Projection(world,progress));replay.ResultJson=ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(result));account.World=world.ToByteArray();return replay;
+                result["replayed"]=JsonSerializer.SerializeToElement(true);
+                result["projection"]=JsonSerializer.SerializeToElement(IsWorkshop(request.Action)?WorkshopProjection(world,progress,now):Projection(world,progress,retired));
+                if (retiredExchange) result["retired_purchased_count"]=JsonSerializer.SerializeToElement(progress.MedalLifetimeBought[payload.offer_id]);
+                replay.ResultJson=ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(result));account.World=world.ToByteArray();return replay;
             }
+            if (retired && (request.Action == "medal-supply" || retiredExchange))
+                throw Reject(ResultCode.ActivityUnavailable, "半夏服专属兑换及供给已退役。");
             var beforeWorld=world.Clone();
             ResourceRewardSummary[] costs;ResourceRewardSummary[] rewards;DependencyEnergyDraw[] draws;
             if(request.Action=="medal-supply")
@@ -92,7 +99,7 @@ public sealed partial class SixBoxDependencyService
             var grant=grants.Grant(account,world,now,rewards);progress.Revision=checked(progress.Revision+1);account.World=world.ToByteArray();
             var response=new ExecuteFeatureActionResponse{Grant=grant,ResultJson=ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(new{
                 policy_id=IsWorkshop(request.Action)?WorkshopVersion:request.Action=="medal-supply"?MedalSupplyVersion:SixBoxDependencyCatalog.Version,action=request.Action,offer_id=payload.offer_id,replayed=false,energy=draws.Sum(row=>row.Value),
-                energy_draws=draws,source_sha256=IsWorkshop(request.Action)?WorkshopSourceSha256:request.Action=="medal-supply"?MedalSupplySha256:SixBoxDependencyCatalog.ManifestSha256,projection=IsWorkshop(request.Action)?WorkshopProjection(world,progress,now):Projection(world,progress)}))};Absolute(response,world);
+                energy_draws=draws,source_sha256=IsWorkshop(request.Action)?WorkshopSourceSha256:request.Action=="medal-supply"?MedalSupplySha256:SixBoxDependencyCatalog.ManifestSha256,projection=IsWorkshop(request.Action)?WorkshopProjection(world,progress,now):Projection(world,progress,retired)}))};Absolute(response,world);
             var committed=new OperationRecord{RequestSha256=hash,CommittedAtMs=now.ToUnixTimeMilliseconds(),
                 ResourceRuleVersion=BanxiaResourceCatalog.Version,ResourceSourceSha256=resources.SourceSha256,
                 DependencyRuleVersion=SixBoxDependencyCatalog.Version,DependencySourceSha256=SixBoxDependencyCatalog.ManifestSha256,
@@ -107,13 +114,13 @@ public sealed partial class SixBoxDependencyService
         });
     }
 
-    private object Projection(EnterWorldResponse world,SixBoxDependencyProgress progress)=>new{
+    private object Projection(EnterWorldResponse world,SixBoxDependencyProgress progress,bool retired)=>new{
         policy_id=SixBoxDependencyCatalog.Version,state_version=progress.Revision,server_time=clock.GetUtcNow().ToUnixTimeSeconds(),
         resource_balances=SixBoxDependencyCatalog.ResourceWalletIds.Select(id=>new{currency_id=id,balance=Count(world,id,0).ToString(CultureInfo.InvariantCulture)}).ToArray(),
         shop_business_day=progress.ShopBusinessDay,shop_offers=catalog.Offers.Values.Where(row=>row.Daily).Select(row=>View(row,world,progress)).ToArray(),
-        medal_offers=catalog.Offers.Values.Where(row=>!row.Daily).Select(row=>View(row,world,progress)).ToArray(),
+        medal_offers=catalog.Offers.Values.Where(row=>!row.Daily&&(!retired||!BanxiaRetirement.RetiredOffer(row))).Select(row=>View(row,world,progress)).ToArray(),
         energy_inputs=catalog.EnergyInputs.Values.ToArray(),maximum_energy_slots=3,
-        policy_boundary="三牌独立永久有效；缺失活动表采用已批准本地同表；仅实际扣材；秘术为源区间独立等概率；公共采集保护商品6..8尚未发布。"
+        policy_boundary=retired?"半夏专属纪念牌已退役；其余两类纪念牌及普通资源兑换不变。":"三牌独立永久有效；缺失活动表采用已批准本地同表；仅实际扣材；秘术为源区间独立等概率；公共采集保护商品6..8尚未发布。"
         };
     private static object View(DependencyOffer offer,EnterWorldResponse world,SixBoxDependencyProgress progress)
     {var used=(offer.Daily?progress.ShopDailyBought:progress.MedalLifetimeBought)[offer.Id];var remaining=offer.Limit-used;

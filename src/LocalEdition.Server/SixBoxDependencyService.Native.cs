@@ -34,12 +34,17 @@ public sealed partial class SixBoxDependencyService
         return store.Commit(data=>{
             var(account,world,progress)=Read(data,accountId);Settle(progress,clock.GetUtcNow());ResourceRecovery.Settle(world,clock.GetUtcNow());RefreshHome(world);
             var detail=new ValueSaleDetail{ActivityId=ActivityId,WindowId=WindowId};
-            var supply=new ValueSaleOffer{OfferId=MedalSupplyOfferId,Purchasable=Count(world,95,0)>=120,
-                Price=Configured(new(){RewardType=95,Quantity=120})};
-            supply.Costs.Add(supply.Price.Clone());supply.Rewards.Add(Configured(new(){RewardType=4,DefinitionId=64080,Quantity=1}));
-            detail.Offers.Add(supply);
+            var retired = data.FormationReceiptAudit?.BanxiaRetirement is not null;
+            if (!retired)
+            {
+                var supply=new ValueSaleOffer{OfferId=MedalSupplyOfferId,Purchasable=Count(world,95,0)>=120,
+                    Price=Configured(new(){RewardType=95,Quantity=120})};
+                supply.Costs.Add(supply.Price.Clone());supply.Rewards.Add(Configured(new(){RewardType=4,DefinitionId=64080,Quantity=1}));
+                detail.Offers.Add(supply);
+            }
             foreach(var offer in catalog.Offers.Values)
             {
+                if (retired && BanxiaRetirement.RetiredOffer(offer)) continue;
                 var used=(offer.Daily?progress.ShopDailyBought:progress.MedalLifetimeBought)[offer.Id];
                 var row=new ValueSaleOffer{OfferId=NativeOfferId(offer),PersonalLimit=offer.Limit,PurchasedCount=used,
                     Purchasable=used<offer.Limit&&world.Profile.Baseline.Role.Level>=offer.MinimumLevel&&offer.Costs.All(cost=>Count(world,cost.RewardType,cost.DefinitionId)>=cost.Quantity)};
@@ -63,7 +68,8 @@ public sealed partial class SixBoxDependencyService
         if(domain.Action=="exchange")
         {
             var projection=result.RootElement.GetProperty("projection");var id=JsonSerializer.Deserialize<SixBoxDependencyPayload>(domain.PayloadJson.Span,PayloadJson)!.offer_id;
-            used=projection.GetProperty("shop_offers").EnumerateArray().Concat(projection.GetProperty("medal_offers").EnumerateArray()).Single(row=>row.GetProperty("id").GetString()==id).GetProperty("used").GetUInt32();
+            used=result.RootElement.TryGetProperty("retired_purchased_count", out var retainedCount) ? retainedCount.GetUInt32() :
+                projection.GetProperty("shop_offers").EnumerateArray().Concat(projection.GetProperty("medal_offers").EnumerateArray()).Single(row=>row.GetProperty("id").GetString()==id).GetProperty("used").GetUInt32();
         }
         return new PurchaseValueSaleOfferResponse{OpId=request.OpId,ActivityId=ActivityId,WindowId=WindowId,OfferId=request.OfferId,Quantity=request.Quantity,
             PurchasedCount=used,Grant=response.Grant,Replayed=result.RootElement.GetProperty("replayed").GetBoolean()};

@@ -47,11 +47,11 @@ public sealed partial class WorldBossService
         var last = period?.Reports.LastOrDefault(x => x.Kind == "last-hit");
         return new
         {
-            open, active = open && active, remaining_seconds = active ? checked((int)((period!.ClosesAtMs - at) / 1000)) : 0,
+            open, active = open && active, remaining_seconds = active ? checked((int)DeadlineSeconds(period!.ClosesAtMs - at)) : 0,
             next_open_at = nextOpen.ToUnixTimeSeconds(), name = "毁灭魔尊·本地规则", icon_id = 30034,
             faction = checked((int)(participant?.Faction ?? 0)), guild_id = GuildService.CurrentMembership(data,account.AccountId).GuildId.ToString(),
             level = checked((int)(period?.Level ?? 1)), current_hp = checked((long)(period?.CurrentHp[0] ?? 0)),
-            maximum_hp = checked((long)(40000UL * (period?.Level ?? 1))), respawns_at = (period?.RespawnsAtMs ?? 0) / 1000,
+            maximum_hp = checked((long)(40000UL * (period?.Level ?? 1))), respawns_at = DeadlineSeconds(period?.RespawnsAtMs ?? 0),
             last_attacker = last is null ? "" : WorldService.ReadSavedWorld(WorldService.RequireAccount(data, last.AccountId)).Profile.Baseline.Role.Name,
             killed_levels = checked((int)(period?.KillCount ?? 0)), attack_times = checked((int)(participant?.Attacks ?? 0)),
             available_attack_times = checked((int)remaining), bought_times = checked((int)bought),
@@ -73,4 +73,7 @@ public sealed partial class WorldBossService
             rank_settlement_rewards = period?.MailAwards.Where(x => x.AccountId == account.AccountId).SelectMany(x => x.Rewards).Select(GrantView).ToArray() ?? []
         };
     }
+
+    // A seconds-only client must not wake before the authoritative millisecond deadline.
+    private static long DeadlineSeconds(long milliseconds) => checked((milliseconds + 999) / 1000);
 }

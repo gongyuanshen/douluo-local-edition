@@ -326,7 +326,6 @@ public sealed class DailyTaskService
             var progress = rule.Definition.GroupType == 2 ? _catalog.Score(state) : state.Counters[rule.Definition.CounterKey];
             if (progress < rule.Definition.Target) throw Reject(ResultCode.ActivityUnavailable, "This task has insufficient real progress or claimed daily score.");
             var committedAt = now.ToUnixTimeMilliseconds();
-            var qualifier = SignInAdvancedMigration.ShouldProtectQualifier(data, request.DefinitionId, committedAt);
             var response = new ClaimTaskRewardResponse
             {
                 OperationId = request.OperationId, DefinitionId = request.DefinitionId,
@@ -339,12 +338,11 @@ public sealed class DailyTaskService
             var operation = new OperationRecord
             {
                 RequestSha256 = hash, Response = response.ToByteArray(), CommittedAtMs = committedAt,
-                ReceiptFormat = qualifier ? SignInAdvancedMigration.QualifierFormat : null,
                 ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = _resources.SourceSha256,
                 TaskRuleVersion = request.DefinitionId switch { 20=>TaskCatalog.ForbiddenVersion, 100=>TaskCatalog.FriendVersion, 230=>TaskCatalog.GuildVersion, 240=>TaskCatalog.DungeonVersion, _=>TaskCatalog.Version }, TaskSourceSha256 = TaskCatalog.ManifestSha256
             };
             data.Operations.Add(key, operation);
-            if (request.DefinitionId == 20 || qualifier) FormationReceiptPolicy.AddCurrent(data, key, operation);
+            if (request.DefinitionId == 20) FormationReceiptPolicy.AddCurrent(data, key, operation);
             return response;
         });
     }
@@ -358,16 +356,28 @@ public sealed class DailyTaskService
         return parser.ParseFrom(captured.Payload.Span);
     }
 
-    internal TaskView Project(AccountRecord account,EnterWorldResponse world,DateTimeOffset now) =>
-        ProjectForVersion(account,world,now,CurrentCounterVersion(account));
+    internal TaskView Project(AccountRecord account,EnterWorldResponse world,DateTimeOffset now)
+    {
+        var view=ProjectReceipt(account,world,now,CurrentCounterVersion(account));
+        OrderForDisplay(view);
+        return view;
+    }
 
-    internal TaskView ProjectForVersion(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,string counterVersion)
+    internal TaskView ProjectReceipt(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,string counterVersion)
     {
         var catalog=counterVersion==ForbiddenCounterVersion?_catalog:new TaskCatalog(_catalogRoot,counterVersion);
         if(account.DailyTasks is not null)catalog.ValidateState(account.DailyTasks);
         var result=View(EnsureDayForVersion(account,world,now,counterVersion),catalog);
         if(account.SeaTrial is not null)result.Achievements.Add(SeaTrialService.AchievementRows(account,world,_trials.Value));
         return result;
+    }
+
+    internal static void OrderForDisplay(TaskView view)
+    {
+        // The signed trial receipt keeps the source order; only player-facing copies use status order.
+        var ordered=view.Daily.OrderBy(row=>row.State==2 ? 0u : row.State).ToArray();
+        view.Daily.Clear();
+        view.Daily.Add(ordered);
     }
 
     private static TaskView View(DailyTaskState state,TaskCatalog catalog)
@@ -384,8 +394,8 @@ public sealed class DailyTaskService
                     { RewardType = reward.RewardType, DefinitionId = reward.DefinitionId, Quantity = reward.Quantity }) }
             };
         }
-        view.Daily.Add(catalog.Daily(state.LevelAtReset).OrderByDescending(rule => rule.Definition.OrderWeight)
-            .ThenBy(rule => rule.Definition.DefinitionId).Select(Row));
+        view.Daily.Add(catalog.Daily(state.LevelAtReset).OrderByDescending(rule=>rule.Definition.OrderWeight)
+            .ThenBy(rule=>rule.Definition.DefinitionId).Select(Row));
         view.ScoreBoxes.Add(catalog.Rules.Values.Where(rule => rule.Definition.GroupType == 2)
             .OrderBy(rule => rule.Definition.Target).Select(Row));
         return view;

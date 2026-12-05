@@ -4,6 +4,9 @@ namespace LocalEdition.Server;
 
 internal static class CheckpointMaintenance
 {
+    private const string Optimize = "--optimize-history-store";
+    private const string Pack = "--pack-history-store";
+    private const string Unpack = "--unpack-history-store";
     private const string Migrate = "--migrate-checkpoint-store";
     private const string ArchiveMail = "--archive-expired-social-mail";
     private const string Restore = "--restore-checkpoint-backup";
@@ -11,6 +14,13 @@ internal static class CheckpointMaintenance
 
     internal static bool TryRun(string[] args, string catalogRoot)
     {
+        if (args is [Optimize or Pack or Unpack, var home, var backup])
+        {
+            ChangeHistoryStorage(home, backup, catalogRoot, args[0]);
+            return true;
+        }
+        if (args.Any(a => a is Optimize or Pack or Unpack))
+            throw new ArgumentException($"Expected {Optimize}, {Pack}, or {Unpack} <primary-save> <new-backup.zip>.");
         if (args is [Migrate, var source, var newArchive])
         {
             Activate(source, newArchive, catalogRoot);
@@ -49,6 +59,82 @@ internal static class CheckpointMaintenance
         if (inputs.Length == 0 && File.Exists(configuredSave)) inputs = [configuredSave];
         if (inputs.Any(SaveCheckpointStorage.HasPointer))
             throw new InvalidOperationException("Legacy domain activation expects a portable complete save, not a checkpoint root. Make an offline complete backup, restore in a new directory and run the migration there.");
+    }
+
+    // A read-only scheduling hint avoids opening player graphs on every server start.
+    // No files are changed until the topology and the decision are checked under all leases.
+    private static bool AnyHistoryGrowth(string primary, int threshold)
+    {
+        var schedule = SaveCheckpointStorage.HistorySchedule(primary);
+        if (schedule.Growth >= threshold) return true;
+        var sharedPath = CrossWorldStore.DefaultPathForPrimary(primary);
+        if (!File.Exists(sharedPath)) return false;
+        // The signed v3 header has the verified home topology; pre-v3 sources use their
+        // own validated domain, never a foreign coordinator that happens to live alongside.
+        var zones = schedule.Zones ?? LocalStore.Open(primary).ReadUnsettledProjection(
+            data => data.FormationReceiptAudit?.CrossFoundation?.Zones ?? []);
+        return zones.Any(z => z.ZoneId != 1 &&
+            SaveCheckpointStorage.HistorySchedule(CrossBatchJournal.Target(sharedPath, zones, z.ZoneId)).Growth >= threshold);
+    }
+
+    internal static void OptimizeBeforeServe(string primaryPath, string backupRoot, string catalogRoot, IDisposable primaryLease)
+    {
+        LocalStore.RequireWriterLease(primaryPath, primaryLease);
+        var archive = Path.Combine(backupRoot, $"history-before-{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}.zip");
+        ChangeHistoryStorage(primaryPath, archive, catalogRoot, Optimize, createBackupDirectory: true, heldPrimaryLease: primaryLease);
+    }
+
+    private static void ChangeHistoryStorage(string source, string archivePath, string catalogRoot, string command, bool createBackupDirectory = false,
+        int threshold = SaveCheckpointStorage.HistoryGrowthThreshold, IDisposable? heldPrimaryLease = null)
+    {
+        source = Path.GetFullPath(source);
+        archivePath = Path.GetFullPath(archivePath);
+        if (!archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("History storage requires an explicitly named new ZIP backup.");
+        if (command == Optimize)
+        {
+            if (File.Exists(CrossBatchJournal.IntentPath(CrossWorldStore.DefaultPathForPrimary(source))))
+            {
+                Console.WriteLine("Pending cross-save transaction: normal startup recovery must finish before the next history optimization.");
+                return;
+            }
+            if (!AnyHistoryGrowth(source, threshold))
+            {
+                Console.WriteLine("No home crossed the history growth threshold; no files or backups changed.");
+                return;
+            }
+        }
+        UseOfflineGroup(source, catalogRoot, (primary, registry, homes) =>
+        {
+            if (command == Optimize && !homes.Any(h => SaveCheckpointStorage.HistorySchedule(h.Store.SavePath).Growth >= threshold))
+            {
+                Console.WriteLine("No leased home needs history optimization; no backup created.");
+                return;
+            }
+            if (command == Unpack && homes.Any(h => !h.Store.UsesHistoryStorage))
+                throw new InvalidOperationException("Unpacking history requires a complete packed group.");
+            if (createBackupDirectory) Directory.CreateDirectory(Path.GetDirectoryName(archivePath)!);
+            var expected = homes.ToDictionary(h => h.Id, h => FormationReceiptPolicy.Hash(h.Store.ExportPersistedSnapshot()));
+            if (registry is null)
+            {
+                WriteVerifiedSingleBackup(primary, archivePath, expected[1]);
+                var root = primary.StageHistoryStorage(expected[1], command != Unpack);
+                StoreSnapshotWrite.Publish(primary.SavePath, create: false, file => file.Write(root));
+            }
+            else
+            {
+                CrossSaveSet.BackupHistoryGroupOwned(primary, archivePath, catalogRoot, registry);
+                registry.CrossStore.PublishStorageActivation(homes.ToDictionary(h => h.Id, h => new Action<string>(stage =>
+                {
+                    var root = h.Store.StageHistoryStorage(expected[h.Id], command != Unpack);
+                    using var file = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    file.Write(root);
+                    file.Flush(flushToDisk: true);
+                })));
+            }
+            VerifyPublishedHomes(homes, expected);
+            Console.WriteLine($"{command}: verified {homes.Length} home(s), preserving every portable byte. Backup: {archivePath}");
+        }, archiveMail: true, heldPrimaryLease: heldPrimaryLease);
     }
 
     private static void Activate(string source, string archivePath, string catalogRoot)
@@ -136,7 +222,9 @@ internal static class CheckpointMaintenance
 
     private static void RequireArchivePrimary(LocalStore primary)
     {
-        var activation = primary.ReadUnsettledProjection(data => data.FormationReceiptAudit?.CrossFoundation);
+        var (activation, secondary) = primary.ReadUnsettledProjection(data =>
+            (data.FormationReceiptAudit?.CrossFoundation, data.FormationReceiptAudit?.CrossHomeZone is not null));
+        if (secondary) throw new InvalidDataException("A secondary home store must be maintained through its signed Zone 1 primary path.");
         if (activation is not null) RequireArchivePrimaryPath(primary.SavePath, activation.Zones);
     }
 
@@ -146,16 +234,17 @@ internal static class CheckpointMaintenance
         var signedPrimary = CrossBatchJournal.Target(CrossWorldStore.DefaultPathForPrimary(full), signedZones, 1);
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (!string.Equals(full, signedPrimary, comparison))
-            throw new InvalidDataException("Social mail archiving requires the signed Zone 1 primary path.");
+            throw new InvalidDataException("Offline storage maintenance requires the signed Zone 1 primary path.");
     }
 
     private static void UseOfflineGroup(string source, string catalogRoot,
-        Action<LocalStore, ZoneRegistry?, (uint Id, LocalStore Store)[]> operation, bool archiveMail = false)
+        Action<LocalStore, ZoneRegistry?, (uint Id, LocalStore Store)[]> operation, bool archiveMail = false, IDisposable? heldPrimaryLease = null)
     {
         var path = Path.GetFullPath(source);
         // Admission is read-only before creating any lease files; repeat on the leased, verified source.
-        if (archiveMail) RequireArchivePrimary(LocalStore.Open(path));
-        using var primaryLease = LocalStore.AcquireWriterLease(path);
+        if (archiveMail && heldPrimaryLease is null) RequireArchivePrimary(LocalStore.Open(path));
+        using var primaryLease = heldPrimaryLease is null ? LocalStore.AcquireWriterLease(path) : null;
+        if (heldPrimaryLease is not null) LocalStore.RequireWriterLease(path, heldPrimaryLease);
         var primary = LocalStore.Open(path);
         if (archiveMail) RequireArchivePrimary(primary);
         using var leases = CrossHostWriterLeases.Acquire(primary);
@@ -163,7 +252,7 @@ internal static class CheckpointMaintenance
         {
             var intent = CrossBatchJournal.IntentPath(CrossWorldStore.DefaultPathForPrimary(path));
             if (File.Exists(intent))
-                throw new InvalidOperationException("Recover the pending cross-save batch before requesting social mail archiving.");
+                throw new InvalidOperationException("Recover the pending cross-save batch before changing offline storage.");
         }
         else if (CrossWorldStore.RecoverPendingBatch(primary)) primary = LocalStore.Open(path);
         var grouped = primary.ReadUnsettledProjection(data => data.FormationReceiptAudit?.CrossFoundation is not null);

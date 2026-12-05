@@ -88,12 +88,19 @@ foreach ($kind in @('vendor', 'content')) {
         Copy-Item -LiteralPath (Join-Path $inputRoot $entry.path) -Destination $output
     }
 }
-foreach ($name in @('common.ps1', 'start.ps1', 'init.ps1', 'backup.ps1', 'restore.ps1')) {
+foreach ($name in @('common.ps1', 'start.ps1', 'init.ps1', 'backup.ps1', 'restore.ps1', 'init-keys.ps1', 'retarget-apk.ps1', 'retarget_apk.py')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $stage
 }
+$clientToolStage = Join-Path $stage 'ClientPackageTool'
+New-Item -ItemType Directory -Force -Path $clientToolStage | Out-Null
+foreach ($name in @('ClientPackageTool.csproj', 'Directory.Build.props', 'Program.cs')) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "ClientPackageTool/$name") -Destination $clientToolStage
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'appsettings.example.json') -Destination (Join-Path $publishPath 'appsettings.json') -Force
-[ordered]@{listenAddress=$ListenAddress; clientAddress=$ClientAddress} | ConvertTo-Json |
-    Set-Content -LiteralPath (Join-Path $stage 'deployment.json') -Encoding ASCII
+[IO.File]::WriteAllText(
+    (Join-Path $stage 'deployment.json'),
+    ([ordered]@{listenAddress=$ListenAddress; clientAddress=$ClientAddress} | ConvertTo-Json) + "`n",
+    [Text.UTF8Encoding]::new($false))
 
 [IO.Directory]::Move($stage, $destination)
 Write-Output "Installed server files: $destination"

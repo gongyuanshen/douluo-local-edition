@@ -26,6 +26,11 @@ public static class FriendEnergyMigration
         if (data.FriendEnergy is not null) { Validate(data); return new(false, null, []); }
         var now = clock.GetUtcNow(); var tasks = new TaskCatalog(catalogRoot);
         ValidateBefore(data, tasks, now);
+        if (TemporaryVipService.HasDue(data, now))
+            throw new InvalidDataException("Settle due temporary-VIP layers normally before capturing the friend-energy activation SHA256.");
+        var hasTimedDress = data.Accounts.Any(account => account.DressState?.Timed is not null);
+        if (hasTimedDress && DressService.HasTimedDue(data, now))
+            throw new InvalidDataException("Settle due timed dresses normally before capturing the friend-energy activation SHA256.");
         var raw = File.ReadAllBytes(path); var authority = File.ReadAllBytes(path + FormationReceiptPolicy.AuthoritySuffix);
         var backup = SaveManagement.WriteExactBackup(raw, Path.GetFullPath(backupRoot), now);
         store.CopyFormationAuthorityTo(backup);
@@ -33,6 +38,14 @@ public static class FriendEnergyMigration
         if (!File.ReadAllBytes(backup).AsSpan().SequenceEqual(raw) || !File.ReadAllBytes(backup + FormationReceiptPolicy.AuthoritySuffix).AsSpan().SequenceEqual(authority))
             throw new InvalidDataException("Friend energy backup pair differs from the complete original input.");
         var ids = data.Accounts.Where(row => row.World is not null).Select(row => row.AccountId).Order().ToArray();
+        // This offline entry has no WorldService to bind the store's real expiry handlers.
+        var businessClock = new MigrationClock(now);
+        _ = new TemporaryVipService(store, businessClock);
+        if (hasTimedDress)
+        {
+            var growth = new HeroGrowth(Path.Combine(catalogRoot, "formation-catalog.json"), Path.Combine(catalogRoot, "partner-development-catalog.json"));
+            _ = new DressService(store, businessClock, new HeroDevelopmentService(store, businessClock, growth), growth);
+        }
         store.Commit(pending =>
         {
             ValidateBefore(pending, tasks, now);
@@ -47,6 +60,11 @@ public static class FriendEnergyMigration
             Validate(pending); return true;
         });
         return new(true, backup, ids);
+    }
+
+    private sealed class MigrationClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
     private static void ValidateBefore(SaveData data, TaskCatalog tasks, DateTimeOffset now)
     {

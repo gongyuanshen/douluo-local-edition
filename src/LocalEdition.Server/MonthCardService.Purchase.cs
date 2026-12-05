@@ -35,7 +35,7 @@ public sealed partial class MonthCardService
             return result;
         }, data =>
         {
-            var now = clock.GetUtcNow();
+            var now = store.TemporaryVipMutationTime();
             Require(data, owner, now);
             var account = WorldService.RequireAccount(data, owner);
             var world = WorldService.ReadSavedWorld(account);
@@ -45,6 +45,7 @@ public sealed partial class MonthCardService
             _rewards.Value.Grant(account, world, now, [new ResourceRewardSummary { RewardType = 95, Quantity = InitialDiamonds }]);
             var result = PurchaseResponse(account, world, now);
             Commit(data, account, world, key, hash, result.ToByteArray(), fact, now, PurchaseCommand);
+            TemporaryVipService.CreditVoucherPurchase(store, data, account, world, key, now, result.Mutation);
             return result;
         });
     }

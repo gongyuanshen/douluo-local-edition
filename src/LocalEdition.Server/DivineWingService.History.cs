@@ -92,6 +92,7 @@ public sealed partial class DivineWingService
         }
         var result=Apply(command,request,account,before,DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs),Draw,data.TicketSigningKey);
         Refresh(before,account);CompleteAction(command,request,account,before);
+        NightMarketBuffEffects.Evaluate(before,DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs));
         if(drawIndex!=receipt.Draws.Length||!StateBytes(account.DivineWingState).SequenceEqual(receipt.StateAfter)||!EconomicWorld(before).SequenceEqual(EconomicWorld(after)))
             throw new InvalidDataException("Divine-wing frozen paid transition, random result or real investment differs from exact source execution.");
         Reconcile(Mutation(result),after,false,EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore).Inventory.Baseline.Items.Select(x=>x.ItemId));
@@ -125,7 +126,7 @@ public sealed partial class DivineWingService
     };
     private static byte[] EconomicWorld(EnterWorldResponse world)
     {
-        var copy=world.Clone();copy.Heroes.Clear();copy.Formation.Baseline.CombatPower=0;return copy.ToByteArray();
+        var copy=world.Clone();copy.Heroes.Clear();copy.Formation.Baseline=FormationHiddenWeaponPower.Attach(copy.Formation.Baseline,null,0);return copy.ToByteArray();
     }
     private static byte[] WingsOnly(byte[] world)
     {var copy=new EnterWorldResponse();copy.DivineWings.Add(EnterWorldResponse.Parser.ParseFrom(world).DivineWings.Select(x=>x.Clone()));return copy.ToByteArray();}

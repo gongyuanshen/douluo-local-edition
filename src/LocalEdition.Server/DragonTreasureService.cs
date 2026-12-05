@@ -66,8 +66,13 @@ public sealed partial class DragonTreasureService
         {
             _ = RequireOwnerWorlds();
             if (preWindow.SettlementOpen)
-                preFrozen = replayExists ? ReadExistingFrozenWindow(preWindow.WindowId)
-                    : EnsureWindowFrozen(preWindow, preNow);
+            {
+                if (replayExists)
+                    preFrozen = ReadExistingFrozenWindow(preWindow.WindowId);
+                else if (request.Action is (DragonTreasureAction.View or DragonTreasureAction.ClaimChest) &&
+                         string.Equals(request.WindowId, preWindow.WindowId, StringComparison.Ordinal))
+                    preFrozen = EnsureWindowFrozen(preWindow, preNow);
+            }
         }
 
         return _store.ResolveOrCommit(data =>

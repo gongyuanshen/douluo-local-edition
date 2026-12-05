@@ -34,7 +34,8 @@ public sealed partial class SoulWeaponService(LocalStore store, TimeProvider clo
         return store.Commit(data =>
         {
             FormationReceiptPolicy.RequireCurrent(data);
-            var (account, world, _, partners, _) = heroes.ReadRole(data, id);
+            var at = clock.GetUtcNow();
+            var (account, world, _, partners, _) = heroes.ReadRole(data, id, projectionTime: at);
             ValidateInvestments(account, world); RequireOpen(world);
             var key = OperationKey(id, command, request);
             if (data.Operations.TryGetValue(key, out var previous))
@@ -60,7 +61,6 @@ public sealed partial class SoulWeaponService(LocalStore store, TimeProvider clo
                 if (value < 0 || value >= upper) throw new InvalidDataException("Soul-weapon RNG returned an out-of-range result.");
                 draws.Add(new(upper, value)); return value;
             }
-            var at = clock.GetUtcNow();
             var response = Apply(command, request, account, world, at, Draw, data.TicketSigningKey);
             Refresh(world); growth.ApplyFormation(world, partners, HeartMethodService.Context(account, at));
             CompleteWash(command, request, account, world);

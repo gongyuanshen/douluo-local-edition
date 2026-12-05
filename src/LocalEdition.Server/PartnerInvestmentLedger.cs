@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Formation.V1;
 using DLHH.Protocol.Inventory.V1;
@@ -19,7 +20,11 @@ public sealed record PartnerInvestmentProof(string Version,ulong AccountId,ulong
     PartnerInvestmentClaim[] Claims,PartnerConsumedSnapshot[] Consumed,string[] UnknownHistory,
     string HistoryBefore,string? HistoryAfter,string[] ExistingCultivationBefore);
 public sealed record PartnerInvestmentCapture(ulong AccountId,ulong HeroInstanceId,byte[] World,byte[] Partners,
-    string HistoryBefore,string[] ExistingCultivationBefore);
+    string HistoryBefore,string[] ExistingCultivationBefore)
+{
+    internal uint ClearedDestinyDay { get; init; }
+    internal byte[]? ClearedDestinyProjection { get; init; }
+}
 public sealed record PartnerRefundPlan(PartnerInvestmentClaim[] Claims,PartnerPaidCost[] Refunds,PartnerConsumedSnapshot[] Consumed);
 
 // This is an extension of the existing independently anchored receipt registry, not another payment or signing system.
@@ -27,8 +32,12 @@ public static class PartnerInvestmentLedger
 {
     public const string Version="partner-investment-proof-v3";
     public const string DevelopmentSource="07AA8F8EFD7B94337315EDA93D4C2EC16356ADBADC35BA88913C19D199EAB430";
-    public static PartnerInvestmentCapture Capture(AccountRecord account,ulong heroId,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners)=>
-        new(account.AccountId,heroId,world.ToByteArray(),partners.ToByteArray(),History(account,world,partners,heroId),Domains(account,world,partners,heroId));
+    public static PartnerInvestmentCapture Capture(AccountRecord account,ulong heroId,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners)
+    {
+        var history = ObserveHistory(account, partners, All(world).Single(x => x.HeroInstanceId == heroId));
+        return new(account.AccountId,heroId,world.ToByteArray(),partners.ToByteArray(),history.Hash,Domains(account,world,partners,heroId))
+        { ClearedDestinyDay = history.ClearedDay, ClearedDestinyProjection = history.ClearedProjection };
+    }
 
     public static void Seal(SaveData data,string key,PartnerInvestmentCapture capture,string kind,string sourceRule,
         PartnerInvestmentClaim[]? claims=null,PartnerConsumedSnapshot[]? consumed=null,PartnerPaidCost[]? exactCosts=null)
@@ -41,7 +50,9 @@ public static class PartnerInvestmentLedger
         var afterPartners=GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState);
         var costs=exactCosts??Debits(before,after,capture.HeroInstanceId,beforePartners,kind is not ("Upgrade" or "Sell" or HeroMirrorService.Kind));
         operation.PartnerInvestment=new(Version,capture.AccountId,capture.HeroInstanceId,kind,sourceRule,capture.World,account.World!,
-            capture.Partners,account.PartnerState!,costs,claims??[],consumed??[],Unknown(data,capture.AccountId,capture.HeroInstanceId,capture.HistoryBefore,capture.ExistingCultivationBefore),
+            capture.Partners,account.PartnerState!,costs,claims??[],consumed??[],
+            UnknownHistory(CurrentHistory(data), capture.AccountId, capture.HeroInstanceId, capture.ExistingCultivationBefore,
+                (capture.HistoryBefore, capture.ClearedDestinyDay, capture.ClearedDestinyProjection)),
             capture.HistoryBefore,All(after).Any(x=>x.HeroInstanceId==capture.HeroInstanceId)?History(account,after,afterPartners,capture.HeroInstanceId):null,capture.ExistingCultivationBefore);
         ValidateProof(data,key,operation);
         FormationReceiptPolicy.AddCurrent(data,key,operation);
@@ -93,7 +104,9 @@ public static class PartnerInvestmentLedger
         {
             var hero=All(world).Single(x=>x.HeroInstanceId==id);var partner=partners.States.Single(x=>x.HeroInstanceId==id);
             return new PartnerConsumedSnapshot(id,hero.ToByteArray(),partner.ToByteArray(),
-                account.TrainingInvestments?.GetValueOrDefault(id),account.PromotionInvestments?.GetValueOrDefault(id),UnknownHistory(history.Rows,account.AccountId,id,History(account,world,partners,id),Domains(account,world,partners,id)),account.HeartMethods);
+                account.TrainingInvestments?.GetValueOrDefault(id),account.PromotionInvestments?.GetValueOrDefault(id),
+                UnknownHistory(history.Rows, account.AccountId, id, Domains(account,world,partners,id), ObserveHistory(account, partners, hero)),
+                account.HeartMethods);
         }).ToArray();
         var restored=refunds.Where(x=>x.RewardType==1).Select(x=>HeroSummary.Parser.ParseFrom(x.Hero)).ToArray();
         if(restored.Select(x=>x.HeroInstanceId).Distinct().Count()!=restored.Length || restored.Any(x=>All(world).Any(y=>y.HeroInstanceId==x.HeroInstanceId)))
@@ -150,7 +163,16 @@ public static class PartnerInvestmentLedger
         var recoveryTokens=new Dictionary<(ulong Owner,string TokenSha),string>();
         foreach(var (key,record) in data.Operations)
         {
-            if(record.PartnerInvestment is not null)ValidateProof(data,key,record);
+            if(record.PartnerInvestment is not null)
+            {
+                // Even a disposal reads another operation only through its claims; current ownership is always checked below.
+                var recordLocal = record.PartnerInvestment is { Claims.Length: 0 };
+                if (!recordLocal || !SoulCoreContextAuditCache.IsVerifiedPartnerProof(data, key, record))
+                {
+                    ValidateProof(data,key,record);
+                    if (recordLocal) SoulCoreContextAuditCache.RememberPartnerProof(data, key, record);
+                }
+            }
             if(record.PartnerRecovery is { } recovery&&!recoveryTokens.TryAdd((recovery.AccountId,recovery.TokenSha256),key))
                 throw new InvalidDataException("Partner recovery preview was committed more than once for its actual owner.");
         }
@@ -218,7 +240,7 @@ public static class PartnerInvestmentLedger
         if(!All(before).Any(x=>x.HeroInstanceId==proof.HeroInstanceId))throw new InvalidDataException("Partner proof target was not actually owned before its transaction.");
         var expectedSource=proof.Kind switch
         {
-            PartnerStarService.Kind=>PartnerStarService.Version,HeroMirrorService.Kind=>HeroMirrorService.Version,
+            PartnerStarService.Kind=>PartnerStarService.Version,PartnerStarRetirement.Kind=>PartnerStarRetirement.Version,HeroMirrorService.Kind=>HeroMirrorService.Version,
             "FengshenResetConfirm"=>PartnerDevelopmentService.FengshenResetFormat,
             "Destiny" or "Breakthrough" or "FengshenUpgrade" or "SoulStarUpgrade" or "SoulStarUpgradeLevel" or "SoulGridUpgrade" or "SoulGridWash" or "AwakeningEquip" or "AwakeningAdvance" or "Upgrade" or "Sell"=>DevelopmentSource,
             "TrainingPropose" or "TrainingConfirm"=>TrainingCatalog.SourceSha256,
@@ -227,11 +249,12 @@ public static class PartnerInvestmentLedger
             "SoulSpiritUpgrade" or "SoulSpiritReset"=>"banxia-soul-spirit-gold-v1",
             _=>throw new InvalidDataException("Partner proof declares an unsupported cultivation kind.")
         };
-        var expectedCommand=proof.Kind switch {PartnerStarService.Kind=>"259",HeroMirrorService.Kind=>"190","Destiny"=>"35","Breakthrough"=>"73","AwakeningEquip"=>"111","AwakeningAdvance"=>"115","HeartMethodOpen"=>"223",_ when proof.Kind.StartsWith("HeartMethod",StringComparison.Ordinal)=>"224",_=>"228"};
+        var expectedCommand=proof.Kind switch {PartnerStarService.Kind or PartnerStarRetirement.Kind=>"259",HeroMirrorService.Kind=>"190","Destiny"=>"35","Breakthrough"=>"73","AwakeningEquip"=>"111","AwakeningAdvance"=>"115","HeartMethodOpen"=>"223",_ when proof.Kind.StartsWith("HeartMethod",StringComparison.Ordinal)=>"224",_=>"228"};
         if(proof.SourceRule!=expectedSource||parts[1]!=expectedCommand)throw new InvalidDataException("Partner proof source rule or command differs from its actual domain.");
         if(before.Profile.Baseline.Role.PlayerId!=proof.AccountId||after.Profile.Baseline.Role.PlayerId!=proof.AccountId)
             throw new InvalidDataException("Partner proof world belongs to a different account.");
-        ValidateActor(record,proof,expectedCommand);
+        if (proof.Kind == PartnerStarRetirement.Kind) PartnerStarRetirement.Validate(key, record);
+        else ValidateActor(record,proof,expectedCommand);
         if(proof.Kind is not ("Upgrade" or "Sell"))
         {
             var actual=Debits(before,after,proof.HeroInstanceId,partners,proof.Kind is not ("SoulSpiritReset" or "FengshenResetConfirm" or HeroMirrorService.Kind));
@@ -363,9 +386,8 @@ public static class PartnerInvestmentLedger
         .SelectMany(Claims).Where(x=>x.OriginalOperationKey==key&&x.CostIndex==index).Aggregate(0uL,(sum,x)=>checked(sum+x.Quantity));
     private static PartnerInvestmentClaim[] Claims(OperationRecord operation)=>
         operation.PartnerInvestment?.Claims??operation.PartnerRecovery?.Plan.Claims??[];
-    private static string[] Unknown(SaveData data,ulong accountId,ulong id,string currentHistory,string[] currentDomains)
-        =>UnknownHistory(CurrentHistory(data),accountId,id,currentHistory,currentDomains);
-    private static string[] UnknownHistory(KeyValuePair<string,OperationRecord>[] entries,ulong accountId,ulong id,string currentHistory,string[] currentDomains)
+    private static string[] UnknownHistory(KeyValuePair<string,OperationRecord>[] entries,ulong accountId,ulong id,string[] currentDomains,
+        (string Hash, uint ClearedDay, byte[]? ClearedProjection) current)
     {
         // The audit's signed append order is authoritative; dictionary order is not historical evidence.
         var history=entries.Select(x=>x.Value).ToArray();
@@ -374,17 +396,50 @@ public static class PartnerInvestmentLedger
             .Where(proof=>proof is not null&&proof.AccountId==accountId&&proof.HeroInstanceId==id).Select(proof=>proof!).ToArray();
         if(prior.Length==0)
         {
-            if(lastReset>=0)return history[lastReset].PartnerRecovery!.HistoriesAfter[id]==currentHistory?[]:["cultivation-history:unprotected-transition-after-restoration"];
+            if (lastReset >= 0)
+            {
+                var recovery = history[lastReset].PartnerRecovery!;
+                return MatchesHistory(recovery.HistoriesAfter[id], recovery.WorldAfter, id, current)
+                    ? [] : ["cultivation-history:unprotected-transition-after-restoration"];
+            }
             return currentDomains.Select(domain=>domain+":historical-cost-unproven").Order(StringComparer.Ordinal).ToArray();
         }
         var result=prior.SelectMany(proof=>proof.UnknownHistory).ToList();
-        if(prior[^1].HistoryAfter!=currentHistory)
+        if (!MatchesHistory(prior[^1].HistoryAfter, prior[^1].WorldAfter, id, current))
         {
             result.Add("cultivation-history:unprotected-transition");
             result.AddRange(currentDomains.Select(domain=>domain+":historical-cost-unproven"));
         }
         return result.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     }
+    private static bool MatchesHistory(string? expected, byte[] signedWorld, ulong id,
+        (string Hash, uint ClearedDay, byte[]? ClearedProjection) current)
+    {
+        if (expected == current.Hash) return true;
+        if (expected is null || current.ClearedProjection is null) return false;
+        var prior = All(EnterWorldResponse.Parser.ParseFrom(signedWorld)).Single(x => x.HeroInstanceId == id);
+        if (prior.DestinyProgress == 0 || !HeroDestinyService.IsBusinessDay(prior.DestinyDay) || prior.DestinyDay >= current.ClearedDay)
+            return false;
+
+        // Only the expired progress may differ from the last signed cultivation snapshot.
+        var projection = JsonNode.Parse(current.ClearedProjection)!.AsObject();
+        projection["DestinyProgress"] = prior.DestinyProgress;
+        return FormationReceiptPolicy.Hash(JsonSerializer.SerializeToUtf8Bytes(projection)) == expected;
+    }
+
+    private static (string Hash, uint ClearedDay, byte[]? ClearedProjection) ObserveHistory(AccountRecord account,
+        GetPartnerDevelopmentStateResponse partners, HeroSummary hero)
+    {
+        var projection = SerializeHistory(account, partners, hero);
+        var hash = FormationReceiptPolicy.Hash(projection);
+        var day = hero.DestinyDay;
+        if (hero.DestinyProgress != 0 || !HeroDestinyService.IsBusinessDay(day) ||
+            account.ObservedWorldInteractionAtMs is not ulong observed ||
+            day > HeroDestinyService.BusinessDay(DateTimeOffset.FromUnixTimeMilliseconds(checked((long)observed))))
+            return (hash, 0, null);
+        return (hash, day, projection);
+    }
+
     private static string[] Domains(AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,ulong id)
     {
         var hero=All(world).Single(x=>x.HeroInstanceId==id);var state=partners.States.Single(x=>x.HeroInstanceId==id);var domains=new List<string>();
@@ -401,12 +456,15 @@ public static class PartnerInvestmentLedger
         if(method is not null&&(method.Level>0||method.BreakthroughLevel>0||method.WashPreview.Count>0))domains.Add("heart-method");
         return domains.Order(StringComparer.Ordinal).ToArray();
     }
-    internal static string History(AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,ulong id)
+    internal static string History(AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,ulong id) =>
+        FormationReceiptPolicy.Hash(SerializeHistory(account, partners, All(world).Single(x => x.HeroInstanceId == id)));
+
+    private static byte[] SerializeHistory(AccountRecord account, GetPartnerDevelopmentStateResponse partners, HeroSummary hero)
     {
-        var hero=All(world).Single(x=>x.HeroInstanceId==id);
+        var id = hero.HeroInstanceId;
         var method=account.HeartMethods is null?null:DLHH.Protocol.Growth.V1.GrowthState.Parser.ParseFrom(account.HeartMethods.State).HeartMethods.SingleOrDefault(x=>x.HeroInstanceId==id);
         // Derived combat stats, EXP levels and account-shared privileges are not instance cultivation payments.
-        return FormationReceiptPolicy.Hash(JsonSerializer.SerializeToUtf8Bytes(new
+        return JsonSerializer.SerializeToUtf8Bytes(new
         {
             hero.HeroInstanceId,hero.HeroDefinitionId,hero.BreakthroughLevel,hero.StarLevel,hero.DestinyLevel,hero.DestinyProgress,
             hero.AwakeningLevel,AwakeningItems=hero.AwakeningItemIds.ToArray(),hero.AscensionLevel,hero.GoldAdvanced,
@@ -415,7 +473,7 @@ public static class PartnerInvestmentLedger
             Training=account.TrainingInvestments?.GetValueOrDefault(id),Promotion=account.PromotionInvestments?.GetValueOrDefault(id),
             Heart=method is null?null:new{method.Level,method.BreakthroughLevel,Attributes=method.Attributes.Select(x=>new{x.Row,x.AttributeId}).ToArray(),
                 Preview=method.WashPreview.Select(x=>new{x.Row,x.AttributeId}).ToArray(),Retained=account.HeartMethods!.PreviewRetainedRows.GetValueOrDefault(id)}
-        }));
+        });
     }
     private static HeroSummary[] All(EnterWorldResponse world)=>world.Heroes.SelectMany(x=>x.BaselineChunk.Heroes).ToArray();
 }

@@ -369,6 +369,8 @@ public sealed partial class OperatorMailService(LocalStore store, TimeProvider c
 
     private void ValidateItems(OperatorMailDraft draft)
     {
+        if (draft.Items.Any(item => item.ItemId == BanxiaRetirement.BoxId))
+            throw new ArgumentException("半夏大陆礼盒已停止运营投递。");
         try
         {
             if (draft.Items.Length != 0) _rewards.Value.Validate(draft.Items.Select(x => new ResourceRewardSummary

@@ -64,7 +64,7 @@ public sealed class HeroDevelopmentService
         Training = new(store, clock, this, growth, RandomNumberGenerator.GetInt32);
         Promotion = new(store, clock, this, growth);
         SoulSpirit = new(store, clock, this, growth, RandomNumberGenerator.GetInt32);
-        Stars = new(store,clock,this,growth);
+        Stars = new();
         DomainAura = new(store, clock, this, growth);
         HeartMethods = new(store, clock, this, growth, RandomNumberGenerator.GetInt32);
     }
@@ -192,7 +192,7 @@ public sealed class HeroDevelopmentService
     internal (AccountRecord Account, EnterWorldResponse World, HeroSummary Hero,
         GetPartnerDevelopmentStateResponse Partners, PartnerDevelopmentState Partner) ReadRole(SaveData data, ulong accountId, ulong heroId = 1,
             bool allowExperienceCultivation = false, DateTimeOffset? projectionTime = null, bool soulToolAuditAlreadyChecked = false,
-            IReadOnlyList<string>? committedEquipmentKeys = null)
+            IReadOnlyList<string>? committedEquipmentKeys = null, bool usePublishedPaidHistory = false)
     {
         if (accountId == 0)
             throw new CommandRejectedException(ResultCode.AuthenticationRequired, "Hero management requires an authenticated account.");
@@ -248,7 +248,8 @@ public sealed class HeroDevelopmentService
         HiddenWeaponService.ValidateState(account, world, growth.HiddenWeapons);
         SoulToolService.ValidateInvestments(account,world);
         DivineWingService.ValidateInvestments(account,world);
-        if (soulToolAuditAlreadyChecked) SoulToolService.ValidateHistoryInTransaction(data, account, world);
+        if (soulToolAuditAlreadyChecked) store.ValidateDraftPaidSoulToolHistory(data, account, world);
+        else if (usePublishedPaidHistory) store.ValidatePublishedPaidSoulToolHistory(data, account, world);
         else SoulToolService.ValidateHistory(data,account,world);
         foreach (var owned in heroes)
         {

@@ -81,10 +81,16 @@ public sealed class LuckyDrawService(LocalStore store, TimeProvider clock, strin
         return parsed;
     }
 
+    internal static void RemoveHome(EnterWorldResponse world)
+    {
+        var entries = world.Home.Baseline.Activities;
+        foreach (var entry in entries.Where(x => x.DefinitionId == DefinitionId).ToArray())
+            entries.Remove(entry);
+    }
+
     public static void RefreshHome(SaveData data, EnterWorldResponse world, DateTimeOffset now)
     {
-        var existing = world.Home.Baseline.Activities.Where(x => x.DefinitionId == DefinitionId).ToArray();
-        foreach (var entry in existing) world.Home.Baseline.Activities.Remove(entry);
+        RemoveHome(world);
 
         if (!LuckyDrawMigration.IsActivated(data)) return;
         if (world.Profile.Baseline.Role.Level < LuckyDrawCatalog.MinimumLevel ||
@@ -601,7 +607,7 @@ public sealed class LuckyDrawService(LocalStore store, TimeProvider clock, strin
         if (command != 53 ||
             record.ReceiptFormat != BoxUseReceiptFormat ||
             record.LuckyDrawBoxUseReceipt is not { BeforeAccount.Length: > 0, WireRequest.Length: > 0, Quantity: > 0 } fact ||
-            fact.ItemId != LuckyDrawCatalog.HolidayBoxItemId ||
+            fact.ItemId != LuckyDrawCatalog.HolidayBoxItemId || fact.HomePublicationRetired == false ||
             fact.SourceSha256 != RandomBoxCatalog.ManifestSha256 ||
             record.InventoryRuleVersion != RandomBoxCatalog.Version ||
             record.InventorySourceSha256 != RandomBoxCatalog.ManifestSha256 ||
@@ -652,7 +658,8 @@ public sealed class LuckyDrawService(LocalStore store, TimeProvider clock, strin
         var account = JsonSerializer.Deserialize<AccountRecord>(fact.BeforeAccount)!;
         var world = WorldService.ReadSavedWorld(account);
         var at = DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs);
-        var (mutation, _) = replayer.ExecuteHolidayBoxDirectUse(data, account, world, fact.Quantity, at);
+        var (mutation, _) = replayer.ExecuteHolidayBoxDirectUse(data, account, world, fact.Quantity, at,
+            publishLuckyDraw: fact.HomePublicationRetired is null);
         if (cursor != fact.Draws.Length ||
             !mutation.ToByteArray().AsSpan().SequenceEqual(record.Response) ||
             FormationReceiptPolicy.Hash(account.World!) != fact.AfterWorldSha256 ||

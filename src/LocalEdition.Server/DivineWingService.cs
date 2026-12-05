@@ -32,7 +32,8 @@ public sealed partial class DivineWingService(LocalStore store,TimeProvider cloc
         return store.Commit(data=>
         {
             FormationReceiptPolicy.RequireCurrent(data);
-            var (account,world,_,partners,_)=heroes.ReadRole(data,accountId);
+            var at=clock.GetUtcNow();
+            var (account,world,_,partners,_)=heroes.ReadRole(data,accountId,projectionTime:at);
             ValidateInvestments(account,world);RequireOpen(world);
             var key=OperationKey(accountId,command,request);
             if(data.Operations.TryGetValue(key,out var previous))
@@ -48,7 +49,6 @@ public sealed partial class DivineWingService(LocalStore store,TimeProvider cloc
                 return replay;
             }
             var before=world.ToByteArray();var beforeState=StateBytes(account.DivineWingState);var draws=new List<DivineWingDraw>();
-            var at=clock.GetUtcNow();
             int Draw(int upper)
             {
                 var value=_draw(upper);

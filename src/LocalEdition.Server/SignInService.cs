@@ -158,7 +158,7 @@ public sealed partial class SignInService
         }));
         detail.RouletteEntries.Add(preview.Entries.Select((reward, index) => new SignInRouletteEntry
             { Slot = checked((uint)index + 1), Reward = reward.Configured() }));
-        if (data.SignInAdvancedActivation is not null) return ProjectAdvanced(data, account, detail, today);
+        if (data.SignInAdvancedActivation is not null) return ProjectAdvanced(account, detail, today);
         detail.AdvancedDays.Add(group.Days.Select(day => new SignInAdvancedDay
             { Day = day.Day, State = 0, Rewards = { day.PremiumRewards.Select(reward => reward.Configured()) } }));
         return detail;

@@ -15,21 +15,28 @@ internal static class HistoryArchiveStorage
         string Hot, string Cold, Placement[] Placements);
     internal sealed record Bundle(byte[] ManifestBytes, byte[] Hot, byte[] Cold);
 
-    internal static Bundle SplitSocial(ReadOnlyMemory<byte> original, string identity, long cutoffMs)
+    internal static Bundle SplitSocial(ReadOnlyMemory<byte> original, string identity, long cutoffMs) =>
+        SplitSocialWithOptions(original, identity, cutoffMs, null);
+
+    internal static Bundle SplitSocialWithOptions(ReadOnlyMemory<byte> original, string identity, long cutoffMs, JsonSerializerOptions? hotOptions)
     {
-        var data = Read<SaveData>(original.Span, SaveJson);
+        hotOptions ??= SaveJson;
+        var data = Read<SaveData>(original.Span, hotOptions);
         RequireIdentity(data, identity);
-        if (!original.Span.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(data, SaveJson)))
+        if (!original.Span.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(data, hotOptions)))
             throw new InvalidDataException("Social archive source must be the exact canonical save representation.");
         var rows = SocialMailArchiveProjection.Extract(data, cutoffMs).OrderBy(row => row.Content.Key, StringComparer.Ordinal).ToArray();
-        var hot = JsonSerializer.SerializeToUtf8Bytes(data, SaveJson);
+        var hot = JsonSerializer.SerializeToUtf8Bytes(data, hotOptions);
         var cold = JsonSerializer.SerializeToUtf8Bytes(rows.Select(row => row.Content).ToArray());
         var manifest = new Manifest(Kind, identity, cutoffMs, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(original.Span)),
             FormationReceiptPolicy.Hash(hot), FormationReceiptPolicy.Hash(cold), rows.Select(row => row.Placement).ToArray());
         return new(JsonSerializer.SerializeToUtf8Bytes(manifest), hot, cold);
     }
 
-    internal static byte[] RestoreSocial(Bundle bundle, string identity, long cutoffMs, string authenticatedManifest)
+    internal static byte[] RestoreSocial(Bundle bundle, string identity, long cutoffMs, string authenticatedManifest) =>
+        RestoreSocialWithOptions(bundle, identity, cutoffMs, authenticatedManifest, null);
+
+    internal static byte[] RestoreSocialWithOptions(Bundle bundle, string identity, long cutoffMs, string authenticatedManifest, JsonSerializerOptions? hotOptions)
     {
         RequireHash(bundle.ManifestBytes, authenticatedManifest, "manifest");
         var manifest = Read<Manifest>(bundle.ManifestBytes);
@@ -48,10 +55,11 @@ internal static class HistoryArchiveStorage
                 throw new InvalidDataException("Social archive content does not have one canonical placement per signed operation.");
             rows[i] = (body, placement);
         }
-        var data = Read<SaveData>(bundle.Hot, SaveJson);
+        hotOptions ??= SaveJson;
+        var data = Read<SaveData>(bundle.Hot, hotOptions);
         RequireIdentity(data, identity);
         SocialMailArchiveProjection.Restore(data, rows, cutoffMs);
-        var full = JsonSerializer.SerializeToUtf8Bytes(data, SaveJson);
+        var full = JsonSerializer.SerializeToUtf8Bytes(data, hotOptions);
         RequireHash(full, manifest.Original, "reconstructed portable snapshot");
         return full;
     }

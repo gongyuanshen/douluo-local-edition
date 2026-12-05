@@ -61,14 +61,6 @@ public static class SignInAdvancedMigration
         return true;
     }
 
-    internal static bool ShouldProtectQualifier(SaveData data, uint definitionId, long committedAtMs)
-    {
-        if (definitionId != QualificationBox || data.SignInAdvancedActivation is not { } activation) return false;
-        if (committedAtMs < activation.AtMs)
-            throw new InvalidDataException("Advanced sign-in qualification clock predates activation.");
-        return true;
-    }
-
     internal static bool IsReceipt(OperationRecord operation) =>
         operation.ReceiptFormat is QualifierFormat or ClaimFormat || operation.SignInAdvancedClaim is not null;
 

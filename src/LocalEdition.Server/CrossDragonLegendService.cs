@@ -32,7 +32,6 @@ public sealed class CrossDragonLegendService
     private const uint DiamondsCurrency = 3;
     private const long InvitationLifetimeMs = 60_000;
     private const long FightDeadlineMs = 30_000;
-    private const long QueueLifetimeMs = 300_000;
     private const long QuickInviteCooldownMs = 60_000;
     private const ulong ActiveScoreThreshold = 60;
 
@@ -1415,22 +1414,6 @@ public sealed class CrossDragonLegendService
                 }
                 break;
             }
-            case "start-battle":
-            {
-                var room = ScopedTeam(state, id, expected, leader: true);
-                var botFill = state.BotFill is { } activation && at >= activation.AtMs;
-                if (!DragonLegendBotFill.QueueReady(room, botFill))
-                    throw Reject(RoomUnavailable, botFill
-                        ? "其余真人队员均已准备后才能开战，空席由机器人补齐。"
-                        : "需要五名队员，且四名非队长队员均已准备。");
-                if (!room.Members.Keys.All(connected.Contains) || !CanMatch(zoneReads, room))
-                    throw Reject(Changed, botFill ? "全部真人队员必须在线并确认旧战果后才能匹配。" : "五位队员必须在线并确认旧战果后才能匹配。");
-                var now = DateTimeOffset.FromUnixTimeMilliseconds(at);
-                if (!AllReady(room) && room.Members.Keys.Any(pid =>
-                        Remaining(HomePlayer(zoneReads[CrossRoleKey.Decode(pid).ZoneId], pid), now) == 0))
-                    throw Reject(RoomUnavailable, "机器人补席需要每名真人队员都有挑战次数。");
-                break;
-            }
         }
     }
 
@@ -1449,23 +1432,10 @@ public sealed class CrossDragonLegendService
     {
         switch (request.Action)
         {
-            case "create-team":
+            case "create-team" or "auto-match" or "auto-match-or-start":
             {
                 RequireUnassigned(state, id);
-                var teamId = checked((uint)sequence);
-                var team = new DragonLegendTeamRecord { Leader = id, Open = true, CreatedAtMs = at, UpdatedAtMs = at };
-                state.Teams.Add(teamId, team);
-                Join(state, teamId, team, id, sequence, at, chatWatermark, pushedPeers);
-                return;
-            }
-            case "auto-match":
-            {
-                RequireUnassigned(state, id);
-                var (teamId, team) = state.Teams
-                    .Where(p => p.Value.Open && p.Value.Members.Count < TeamSize && p.Value.Queue is null)
-                    .OrderBy(p => p.Value.CreatedAtMs).ThenBy(p => p.Key)
-                    .FirstOrDefault();
-                if (team is null) throw Reject(RoomUnavailable, "没有开放且有空席的龙神传说队伍。");
+                var (teamId, team, _) = DragonLegendService.SelectEntryRoom(state.Teams, request.Action, id, sequence, at);
                 Join(state, teamId, team, id, sequence, at, chatWatermark, pushedPeers);
                 return;
             }
@@ -1602,21 +1572,7 @@ public sealed class CrossDragonLegendService
                 break;
             }
             case "start-battle":
-                if (AllReady(current))
-                {
-                    if (current.Queue is not null || current.FightDeadlineAtMs <= at)
-                        throw Reject(Changed, "当前龙神传说队伍不再处于可开战状态。");
-                }
-                else if (state.BotFill is { } botFill && at >= botFill.AtMs && DragonLegendBotFill.PartialReady(current))
-                {
-                    // F29: one to four real roles queue without the full-team countdown.
-                    if (current.Queue is not null) throw Reject(Changed, "当前龙神传说队伍不再处于可开战状态。");
-                }
-                else throw Reject(RoomUnavailable, state.BotFill is not null
-                    ? "其余真人队员均已准备后才能开战，空席由机器人补齐。"
-                    : "需要五名队员，且四名非队长队员均已准备。");
-                current.Queue = new DragonLegendQueue("dl-queue-" + Number(sequence), at, checked(at + QueueLifetimeMs));
-                current.FightDeadlineAtMs = 0;
+                StartQueue(current);
                 break;
             case "cancel-match":
                 if (current.Queue is not { } q || q.Id != expected.QueueId)
@@ -1627,6 +1583,10 @@ public sealed class CrossDragonLegendService
                 throw new InvalidOperationException($"Unsupported CrossDragonLegend action: {request.Action}");
         }
         current.UpdatedAtMs = at;
+
+        void StartQueue(DragonLegendTeamRecord room) =>
+            DragonLegendService.StartRoomQueue(room, sequence, at, state.BotFill is { } activation && at >= activation.AtMs,
+                connected, pid => HomePlayer(zoneReads[CrossRoleKey.Decode(pid).ZoneId], pid));
     }
 
     // ========================================================================
@@ -2008,6 +1968,7 @@ public sealed class CrossDragonLegendService
                     bonus.ByMember.GetValueOrDefault(p.Key))).ToArray(),
             ["membership_generation"] = team.Members[id].Generation,
             ["queue_id"] = team.Queue?.Id ?? "",
+            ["queue_started_at"] = (team.Queue?.EnqueuedAtMs ?? 0) / 1000,
             ["queue_deadline_at"] = (team.Queue?.ExpiresAtMs ?? 0) / 1000,
             ["latest_invite_at"] = team.LatestInviteAtMs / 1000,
             ["fight_deadline_at"] = team.FightDeadlineAtMs / 1000,

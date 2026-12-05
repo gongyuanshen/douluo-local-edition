@@ -187,7 +187,8 @@ public sealed partial class WorldService
     private static HallEntry[] HallPlayers(SaveData data) => data.Accounts.Where(a => a.World is not null).Select(a =>
     {
         var w = EnterWorldResponse.Parser.ParseFrom(a.World); var role = w.Profile.Baseline.Role;
-        return new HallEntry(a, new PublicPlayerSummary { PlayerId = role.PlayerId, Name = role.Name, Level = role.Level, CombatPower = w.Formation.Baseline.CombatPower });
+        return new HallEntry(a, new PublicPlayerSummary { PlayerId = role.PlayerId, Name = role.Name, Level = role.Level,
+            AvatarId = role.AvatarId, CombatPower = w.Formation.Baseline.CombatPower });
     }).ToArray();
 
     private static HallEntry[] TopPower(HallEntry[] all) => all.OrderByDescending(x => x.Player.CombatPower).ThenBy(x => x.Player.PlayerId).Take(HallStatueSlots).ToArray();

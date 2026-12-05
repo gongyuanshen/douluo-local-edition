@@ -174,7 +174,7 @@ public sealed partial class DungeonService
             // partner IDs, capacity exception or conditional fallback is created.
             var granted = new DungeonBattleCommit(); ApplyNormalDrops(account, world, partners, granted, drops);
             ApplyLuckyDrawStageDrop(world, null, luckyDrawDrop);
-            var festivalDrop = FestivalActivityService.RollDungeonDrop(data, stage, true, now, _dropDraw);
+            var festivalDrop = FestivalActivityService.RollDungeonDrop(data, stage, true, now, _dropDraw, historical: festivalReplay is not null);
             if (festivalDrop is { Rewards.Length: > 0 })
                 ApplyBoxRewards(account, world, partners, new DLHH.Protocol.Resource.V1.ResourceGrantCommit(), NormalDropCatalog.Summaries(festivalDrop.Rewards));
             if (festivalDrop is not null)

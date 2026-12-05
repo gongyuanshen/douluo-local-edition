@@ -63,6 +63,8 @@ public sealed partial class ShopService
                 account.World = world.ToByteArray();
                 return Resources(accountId, world, original.OpId, true, original.Changes);
             }
+            if (data.FormationReceiptAudit?.BanxiaRetirement is not null && items.Any(item => item.ItemId == BanxiaRetirement.BoxId && item.Quantity != 0))
+                throw new CommandRejectedException(ResultCode.ItemNotFound, "半夏大陆礼盒已退役。");
 
             var changes = new List<ResourceChange>();
             foreach (var desired in currencies)

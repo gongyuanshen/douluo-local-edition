@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -32,6 +33,8 @@ public sealed class HeroDestinyService(LocalStore store, TimeProvider clock, Her
                 throw new CommandRejectedException(ResultCode.RequestConflict,
                     "Destiny action ID was committed with different parameters.");
             var (account, world, hero, partners, partner) = heroes.ReadRole(data, accountId, request.HeroInstanceId, allowExperienceCultivation: true);
+            var now = clock.GetUtcNow();
+            var day = BusinessDay(now);
             if (committed is not null)
             {
                 var (audit, response) = ParseReceipt(committed.Response, request.ActionId);
@@ -45,6 +48,7 @@ public sealed class HeroDestinyService(LocalStore store, TimeProvider clock, Her
                     audit.MaxExperience != originalRule.MaxExperience || audit.DirectThreshold != originalThreshold?.Threshold ||
                     audit.DirectProbability != originalThreshold?.Probability)
                     throw new InvalidDataException("Committed destiny audit differs from its verified source level rule.");
+                SettleDay(hero, day);
                 Reconcile(response, world, hero, audit.StoneItemId);
                 response.Replayed = true;
                 return response;
@@ -65,6 +69,7 @@ public sealed class HeroDestinyService(LocalStore store, TimeProvider clock, Her
                     $"Destiny level {hero.DestinyLevel} requires {row.ItemCost} stones {row.ItemId}.");
 
             var investmentCapture=PartnerInvestmentLedger.Capture(account,hero.HeroInstanceId,world,partners);
+            SettleDay(hero, day);
             var beforeHero = hero.HeroInstanceId == 1 ? null : hero.ToByteArray();
             var previousLevel = hero.DestinyLevel;
             var previousProgress = hero.DestinyProgress;
@@ -91,10 +96,9 @@ public sealed class HeroDestinyService(LocalStore store, TimeProvider clock, Her
                 hero.DestinyProgress = 0;
             }
             else hero.DestinyProgress = checked((uint)progress);
-            var now = clock.GetUtcNow();
-            var operationDay = now.ToOffset(TimeSpan.FromHours(8));
-            hero.DestinyDay = checked((uint)(operationDay.Year * 10000 + operationDay.Month * 100 + operationDay.Day));
-            growth.ApplyFormation(world, partners, HeartMethodService.Context(account, clock.GetUtcNow()));
+            hero.DestinyDay = day;
+            growth.ApplyFormation(world, partners, HeartMethodService.Context(account, now));
+            WorldService.ObserveWorldInteractionOnAccount(account, world.Ready.ServerTimeMs, now);
             account.World = world.ToByteArray();
             var result = new AdvanceHeroDestinyResponse
             {
@@ -122,6 +126,26 @@ public sealed class HeroDestinyService(LocalStore store, TimeProvider clock, Her
             if(hero.HeroInstanceId>1) PartnerInvestmentLedger.Seal(data,key,investmentCapture,"Destiny",PartnerInvestmentLedger.DevelopmentSource);
             return result;
         });
+    }
+
+    internal static uint BusinessDay(DateTimeOffset now)
+    {
+        var local = now.ToOffset(TimeSpan.FromHours(8));
+        return checked((uint)(local.Year * 10000 + local.Month * 100 + local.Day));
+    }
+
+    internal static bool IsBusinessDay(uint day) => day >= 19700101 &&
+        DateOnly.TryParseExact(day.ToString(CultureInfo.InvariantCulture), "yyyyMMdd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out _);
+
+    internal static void SettleDay(HeroSummary hero, uint day)
+    {
+        // A pristine or legacy undated hero has no proven earlier progress day.
+        if (hero.DestinyDay < 19700101 || hero.DestinyDay == day) return;
+        if (!IsBusinessDay(hero.DestinyDay) || hero.DestinyDay > day)
+            throw new InvalidDataException($"Hero {hero.HeroInstanceId} destiny day {hero.DestinyDay} is invalid at business day {day}.");
+        hero.DestinyProgress = 0;
+        hero.DestinyDay = day;
     }
 
     public static void ValidateReceipt(byte[] receipt, ByteString operationId) => ParseReceipt(receipt, operationId);

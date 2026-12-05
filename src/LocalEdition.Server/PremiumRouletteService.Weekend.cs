@@ -19,8 +19,6 @@ public sealed partial class PremiumRouletteService
         {
             var world = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, accountId));
             var now = clock.GetUtcNow();
-            if (data.WeekendDiamondRouletteActivation is { } paid && now.ToUnixTimeMilliseconds() < paid.AtMs)
-                throw new InvalidDataException("Weekend diamond detail clock predates its explicit activation.");
             var window = RequireWeekendOpen(data, request.WindowId, now);
             var catalog = WeekendRouletteCatalog.Shared;
             var detail = new PremiumRouletteDetail
@@ -35,10 +33,10 @@ public sealed partial class PremiumRouletteService
             {
                 var tier = new PremiumRouletteTier
                 {
-                    Id = index == 0 ? WeekendRule : $"weekend-diamond-{index + 1}", Name = index == 0 ? "每日免费" : $"{WeekendDiamondCost((uint)index + 1)}钻石购买",
-                    RechargeThresholdFen = 0,
-                    Reached = index == 0 || data.WeekendDiamondRouletteActivation is not null &&
-                        world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 3).Balance >= WeekendDiamondCost((uint)index + 1),
+                    Id = $"weekend-{index + 1}",
+                    Name = index == 0 ? "每日免费" : FormattableString.Invariant($"累计充值{catalog.RechargeThresholds[index] / 100}元"),
+                    RechargeThresholdFen = catalog.RechargeThresholds[index],
+                    Reached = index == 0,
                     Drawn = index == 0 ? WeekendHistory(data).Any(row => row.Owner == accountId && row.Fact.DayId == DayId(now)) :
                         WeekendDiamondHistory(data).Any(row => row.Owner == accountId && row.Fact.DayId == DayId(now) && row.Fact.TierId == (uint)index + 1)
                 };
@@ -143,10 +141,7 @@ public sealed partial class PremiumRouletteService
         if (existing is null) { existing = new ActivityEntry { DefinitionId = DefinitionId, ActivityId = ActivityId }; entries.Add(existing); }
         existing.WindowId = WeekendWindow(now).Id;
         var owner = world.Profile.Baseline.Role.PlayerId;
-        existing.RedDot = !WeekendHistory(data).Any(row => row.Owner == owner && row.Fact.DayId == DayId(now)) ||
-            data.WeekendDiamondRouletteActivation is not null && Enumerable.Range(2, 3).Any(tier =>
-                world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 3).Balance >= WeekendDiamondCost((uint)tier) &&
-                !WeekendDiamondHistory(data).Any(row => row.Owner == owner && row.Fact.DayId == DayId(now) && row.Fact.TierId == (uint)tier));
+        existing.RedDot = !WeekendHistory(data).Any(row => row.Owner == owner && row.Fact.DayId == DayId(now));
         var next = Stamp(LocalDay(now).AddDays(1));
         if (world.Home.Baseline.NextBoundaryMs <= Stamp(now) || world.Home.Baseline.NextBoundaryMs > next) world.Home.Baseline.NextBoundaryMs = next;
     }

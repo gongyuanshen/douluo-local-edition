@@ -25,7 +25,7 @@ public sealed partial class BeastService
         {
             state_version = checked((long)(state.StateVersion+(data.WorldBosses?.StateVersion??0))), server_time = now.ToUnixTimeSeconds(),
             policy_id = BeastCatalog.Version, policy_label = data.WorldBosses is null ? "本地兽族入侵" : "本地兽族入侵与世界Boss",
-            policy_boundary = data.WorldBosses is null ? "共享对象仅为同一本地服务的真实账号；世界Boss未启用。" : "同一本地服务真实账号；世界Boss采用本地规则与战斗形态，个人双榜真实结算，宗门榜待N11。",
+            policy_boundary = data.WorldBosses is null ? "共享对象仅为同一本地服务的真实账号；世界Boss未启用。" : "同一本地服务真实账号；世界Boss按本地规则提供战斗，真实个人双榜及已启用的宗门榜保留。",
             beast = new
             {
                 open, merit = checked((long)(participant?.Merit ?? 0)), damage = checked((long)(participant?.Damage ?? 0)),
@@ -36,7 +36,7 @@ public sealed partial class BeastService
                 merit_rewards = open ? _catalog.MeritRewards.Where(rule => rule.Conditions[_catalog.MeritTier(rewardLevel)] > 0)
                     .Select(rule => MeritView(account, participant, rewardLevel, rule)).ToArray() : [],
                 merit_rank = RankingView(data, today, merit: true), damage_rank = RankingView(data, today, merit: false),
-                shop_offers = _catalog.PublishedShopOffers.Values.Where(offer=>account.BeastDay!.ShopDailyPurchases.ContainsKey(offer.DefinitionId)).OrderBy(offer => offer.DefinitionId).Select(offer => ShopView(account, world, offer)).ToArray(),
+                shop_offers = _catalog.ShopOffers.Values.OrderBy(offer => offer.DefinitionId).Select(offer => ShopView(account, world, offer)).ToArray(),
                 rank_rewards = _catalog.RankRewards.Select(rule => new { start_rank = rule.From, end_rank = rule.To,
                     merit_reward = GrantView(Reward(60, 0, rule.MeritWarMerit)), damage_reward = GrantView(Reward(60, 0, rule.DamageWarMerit)) }).ToArray()
             },
@@ -65,7 +65,7 @@ public sealed partial class BeastService
             ? growth.Partners.Definitions.SingleOrDefault(definition => definition.FragmentId == offer.Reward.DefinitionId) : null;
         return new
         {
-            local_rule = offer.DefinitionId==12, local_rule_version=offer.DefinitionId==12?"local-beast-24511-v1":null,
+            local_rule = false, local_rule_version = (string?)null,
             definition_id = offer.DefinitionId, tab = 1, required_level = offer.MinimumLevel,
             daily_limit = offer.DailyLimit, total_limit = offer.TotalLimit,
             daily_bought = checked((int)daily), total_bought = checked((int)total), max_purchase_count = checked((long)maximum),

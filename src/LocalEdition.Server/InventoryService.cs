@@ -93,7 +93,7 @@ public sealed partial class InventoryService
             if (request.ItemId == LuckyDrawCatalog.HolidayBoxItemId)
             {
                 FormationReceiptPolicy.RequireCurrent(data);
-                LuckyDrawMigration.RequireActivated(data);
+                var publishLuckyDraw = LuckyDrawMigration.IsActivated(data);
                 var wire = request.ToByteArray();
                 var canonical = new UseDirectItemRequest
                 {
@@ -105,7 +105,7 @@ public sealed partial class InventoryService
                     throw new CommandRejectedException(ResultCode.BadPayload, "40305 direct use requires canonical protobuf bytes.");
                 account.World = world.ToByteArray();
                 var beforeAccount = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(account);
-                var (boxMutation, draws) = ExecuteHolidayBoxDirectUse(data, account, world, request.Quantity, now);
+                var (boxMutation, draws) = ExecuteHolidayBoxDirectUse(data, account, world, request.Quantity, now, publishLuckyDraw);
                 var boxReceipt = new LuckyDrawBoxUseReceipt(
                     RandomBoxCatalog.ManifestSha256,
                     account.AccountId,
@@ -115,7 +115,8 @@ public sealed partial class InventoryService
                     wire,
                     beforeAccount,
                     FormationReceiptPolicy.Hash(account.World!),
-                    FormationReceiptPolicy.Hash(account.PartnerState!));
+                    FormationReceiptPolicy.Hash(account.PartnerState!),
+                    HomePublicationRetired: publishLuckyDraw ? null : true);
                 var boxOperation = new OperationRecord
                 {
                     ReceiptFormat = LuckyDrawService.BoxUseReceiptFormat,
@@ -177,7 +178,8 @@ public sealed partial class InventoryService
         AccountRecord account,
         EnterWorldResponse world,
         uint quantity,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        bool publishLuckyDraw)
     {
         var rule = _randomBoxes.Boxes[LuckyDrawCatalog.HolidayBoxItemId];
         DebitItem(world, LuckyDrawCatalog.HolidayBoxItemId, quantity);
@@ -211,8 +213,11 @@ public sealed partial class InventoryService
             _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, now));
         ResourceRecovery.AfterMutation(world);
         Reconcile(mutation, world);
-        if (LuckyDrawMigration.IsActivated(data))
+        // A signed 53 from the isolated withdrawal still needs the then-suppressed Home projection.
+        if (publishLuckyDraw)
             LuckyDrawService.RefreshHome(data, world, now);
+        else
+            LuckyDrawService.RemoveHome(world);
         account.PartnerState = partners.ToByteArray();
         account.World = world.ToByteArray();
         return (mutation, draws);

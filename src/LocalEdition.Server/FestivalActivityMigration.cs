@@ -76,7 +76,7 @@ public static class FestivalActivityMigration
         var audit = data.FormationReceiptAudit;
         if (audit?.FestivalExchange is not { } activation)
         {
-            if (data.Operations.Values.Any(FestivalActivityService.HasAnyFestivalEvidence))
+            if (audit?.BanxiaRetirement is not null || data.Operations.Values.Any(FestivalActivityService.HasAnyFestivalEvidence))
                 throw new InvalidDataException("Festival exchange or SpecialReward (2000-2003) receipts require explicit signed F06 activation.");
             return;
         }
@@ -87,6 +87,7 @@ public static class FestivalActivityMigration
             activation.BeforeAuditSha256 != FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts[..activation.BeforeAuditCount]))
             throw new InvalidDataException("Festival exchange activation differs from its signed source or prior receipt prefix.");
 
+        BanxiaRetirement.Validate(data, audit, activation);
         var catalog = FestivalActivityCatalog.Shared;
         var cumulative = new Dictionary<(ulong AccountId, uint WindowId, uint OfferId), uint>();
         var lastAtByAccount = new Dictionary<ulong, long>();
@@ -103,7 +104,7 @@ public static class FestivalActivityMigration
             }
             if (record.FestivalExchangeTransaction is { } tx)
             {
-                if (entry.Command != 158 || record.CommittedAtMs < activation.AtMs ||
+                if (entry.Command != 158 || record.CommittedAtMs < activation.AtMs || BanxiaRetirement.ClosedWeek(data, record.CommittedAtMs) ||
                     record.CommittedAtMs < lastAtByAccount.GetValueOrDefault(entry.AccountId))
                     throw new InvalidDataException($"Festival exchange receipt {entry.OperationKey} violates signed activation/clock chronology.");
                 var window = catalog.ActiveWindow(DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs));
@@ -118,15 +119,15 @@ public static class FestivalActivityMigration
                 cumulative[key] = tx.PurchasedAfter;
                 lastAtByAccount[entry.AccountId] = record.CommittedAtMs;
             }
-            if (record.FestivalDrop is { } drop && record.CommittedAtMs < activation.AtMs)
-                throw new InvalidDataException($"Festival dungeon drop receipt {entry.OperationKey} predates F06 activation.");
-            if (record.PrivilegeSweepAudit is { } sweep && sweep.Runs.Any(r => r.FestivalDrop is not null) &&
-                sweep.Runs.Any(r => r.FestivalDrop is null || r.AtMs < activation.AtMs))
-                throw new InvalidDataException($"Privilege sweep receipt {entry.OperationKey} carries partial or pre-activation F06 drop runs.");
-            if (record.ArenaReceipt is { FestivalWindowId: not null } arena && arena.AtMs < activation.AtMs)
-                throw new InvalidDataException($"Arena receipt {entry.OperationKey} carries F06 drops before F06 activation.");
-            if (FestivalActivityService.HasSoulBoneRobDrop(record) && record.CommittedAtMs < activation.AtMs)
-                throw new InvalidDataException($"SoulBoneRob receipt {entry.OperationKey} carries F06 drops before F06 activation.");
+            bool OpenAt(long at) => at >= activation.AtMs && !BanxiaRetirement.ClosedWeek(data, at);
+            if (record.FestivalDrop is not null && !OpenAt(record.CommittedAtMs))
+                throw new InvalidDataException($"Festival dungeon drop receipt {entry.OperationKey} is outside an open F06 window.");
+            if (record.PrivilegeSweepAudit is { } sweep && sweep.Runs.Any(r => (r.FestivalDrop is not null) != OpenAt(r.AtMs)))
+                throw new InvalidDataException($"Privilege sweep receipt {entry.OperationKey} has the wrong F06 evidence for its run times.");
+            if (record.ArenaReceipt is { FestivalWindowId: not null } arena && !OpenAt(arena.AtMs))
+                throw new InvalidDataException($"Arena receipt {entry.OperationKey} carries F06 drops outside an open window.");
+            if (FestivalActivityService.HasSoulBoneRobDrop(record) && !OpenAt(record.CommittedAtMs))
+                throw new InvalidDataException($"SoulBoneRob receipt {entry.OperationKey} carries F06 drops outside an open window.");
         }
         ActivityReceiptReadIndex.RecordFestival(data, cumulative);
     }

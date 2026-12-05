@@ -156,7 +156,7 @@ public sealed class RecruitService
                 if (rule.GuaranteeCycle != 0)
                     pool.GuaranteeRemaining = selected.Quality >= rule.GuaranteeMinimumQuality ? rule.GuaranteeCycle : checked(pool.GuaranteeRemaining - 1);
             }
-            _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, _clock.GetUtcNow()));
+            _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, now));
             ResourceRecovery.AfterMutation(world);
             Reconcile(response.Mutation, world);
             DailyTaskService.Record(account, request.PoolId == 1 ? DailyTaskService.OrdinaryRecruitCounter : DailyTaskService.PremiumRecruitCounter, request.DrawCount);

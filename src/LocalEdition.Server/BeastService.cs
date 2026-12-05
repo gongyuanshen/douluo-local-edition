@@ -215,11 +215,10 @@ public sealed partial class BeastService
     private void Purchase(AccountRecord account, EnterWorldResponse world, BeastActionPayload payload, BeastActionOutcome result)
     {
         var id = payload.definition_ids.Single();
-        if (!_catalog.PublishedShopOffers.TryGetValue(id, out var offer)) throw Reject(ResultCode.BadPayload, "This beast-shop definition has no source or explicitly approved local offer.");
+        if (id == 12) throw Reject(ResultCode.ActivityUnavailable, "兽族商店的本地新增兑换已下架。");
+        if (!_catalog.ShopOffers.TryGetValue(id, out var offer)) throw Reject(ResultCode.BadPayload, "Unknown source beast-shop offer.");
         if (world.Profile.Baseline.Role.Level < offer.MinimumLevel) throw Reject(ResultCode.ActivityUnavailable, "The beast-shop source level has not been reached.");
         var quantity = checked((ulong)payload.count); var day = account.BeastDay!;
-        if(!day.ShopDailyPurchases.ContainsKey(id)||!day.ShopLifetimePurchases.ContainsKey(id))
-            throw Reject(ResultCode.UnsupportedCommand,"The local24511 offer requires --migrate-beast-experience-offer with an explicit backed-up save; no historical quota was synthesized.");
         if (offer.DailyLimit != 0 && checked(day.ShopDailyPurchases[id] + quantity) > offer.DailyLimit ||
             offer.TotalLimit != 0 && checked(day.ShopLifetimePurchases[id] + quantity) > offer.TotalLimit)
             throw Reject(ResultCode.ShopPurchaseLimit, "The beast-shop source purchase limit would be exceeded.");

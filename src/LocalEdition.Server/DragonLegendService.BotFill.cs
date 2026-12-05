@@ -53,12 +53,4 @@ public sealed partial class DragonLegendService
         return null;
     }
 
-    private static void RequirePartialStart(DragonLegendWorldState state, DragonLegendTeamRecord team, long at)
-    {
-        var now = DateTimeOffset.FromUnixTimeMilliseconds(at);
-        if (team.Members.Keys.Any(id => state.Players.GetValueOrDefault(id)?.Pending is not null))
-            throw Reject(Changed, "队员确认旧战果后才能开战。");
-        if (team.Members.Keys.Any(id => Remaining(state.Players.GetValueOrDefault(id), now) == 0))
-            throw Reject(RoomUnavailable, "机器人补席需要每名真人队员都有挑战次数。");
-    }
 }

@@ -336,7 +336,7 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         Arena.SettleDue(data, now);
         var account = RequireAccount(data, accountId);
         var world = ReadSavedWorld(account);
-        SoulToolService.ValidateHistoryInTransaction(data,account,world);
+        store.ValidateDraftPaidSoulToolHistory(data, account, world);
         TitleService.RefreshWorld(data,account,world,now);
         if(data.FormationReceiptAudit?.Mine is not null)Mine.RefreshWorld(data, account, world, now, currentClock: true);
         ResourceRecovery.SettleCurrent(world, now);
@@ -385,6 +385,9 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         
         world = GuildResearchEffects.RefreshSavedWorld(account, world, GuildResearchEffects.Capture(data, accountId));
         _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, now));
+        var destinyDay = HeroDestinyService.BusinessDay(now);
+        foreach (var hero in world.Heroes.SelectMany(block => block.BaselineChunk.Heroes))
+            HeroDestinyService.SettleDay(hero, destinyDay);
         ObserveWorldInteraction(account, world, now);
         if (data.Forbidden is not null) world.Social = Friends.Project(data, accountId, world);
         if (data.Guilds is not null) world.Guild.Snapshot = Guilds.Entry(data, accountId);

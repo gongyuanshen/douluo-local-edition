@@ -33,11 +33,11 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
             now = clock.GetUtcNow(); RequireClock(data, now);
             var account = WorldService.RequireAccount(data, owner);
             _ = WorldService.ReadSavedWorld(account);
-            return HasDue(data, now) ? null : new() { OreMining = Detail(account, SourceMineMigration.RequireCurrent(data).AtMs, now.ToUnixTimeMilliseconds()) };
+            return HasDue(data, now) ? null : new() { OreMining = Detail(account, SourceMineMigration.RequireCurrent(data).AtMs, now.ToUnixTimeMilliseconds(), live: true) };
         }, data =>
         {
             SettleDue(data, now);
-            return new() { OreMining = Detail(WorldService.RequireAccount(data, owner), SourceMineMigration.RequireCurrent(data).AtMs, now.ToUnixTimeMilliseconds()) };
+            return new() { OreMining = Detail(WorldService.RequireAccount(data, owner), SourceMineMigration.RequireCurrent(data).AtMs, now.ToUnixTimeMilliseconds(), live: true) };
         });
     }
 
@@ -53,7 +53,7 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
             var replay = ExecuteActivityActionResponse.Parser.ParseFrom(record.Response);
             var account = WorldService.RequireAccount(data, owner);
             rewards.Value.Reconcile(replay.Grant, WorldService.ReadSavedWorld(account));
-            replay.OreMining = Detail(account, SourceMineMigration.RequireCurrent(data).AtMs, clock.GetUtcNow().ToUnixTimeMilliseconds());
+            replay.OreMining = Detail(account, SourceMineMigration.RequireCurrent(data).AtMs, clock.GetUtcNow().ToUnixTimeMilliseconds(), live: true);
             replay.Replayed = true; return replay;
         }, data =>
         {
@@ -64,19 +64,22 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
             var before = Snapshot(account, world); var samples = new List<int>();
             int Draw(int bound) { var value = (random ?? RandomNumberGenerator.GetInt32)(bound); if (value < 0 || value >= bound) throw new InvalidDataException("Source-mine RNG returned an out-of-range sample."); samples.Add(value); return value; }
             var opening = SourceMineMigration.RequireCurrent(data).AtMs;
-            var result = Apply(account, world, request, key, opening, now.ToUnixTimeMilliseconds(), Draw);
+            var result = Apply(account, world, request, key, opening, now.ToUnixTimeMilliseconds(), Draw, live: true);
             RefreshHome(data, world, now); account.World = world.ToByteArray();
             var audit = data.FormationReceiptAudit!;
             var fact = new SourceMineTransaction(SourceMineCatalog.SourceSha256, before, wire, opening, samples.ToArray(), audit.CurrentReceipts.Length, FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts));
             var record = new OperationRecord { ReceiptFormat = Version, RequestSha256 = hash, CommittedAtMs = now.ToUnixTimeMilliseconds(),
                 SourceMineTransaction = fact, Response = result.ToByteArray(), ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256 };
-            data.Operations.Add(key, record); store.RegisterFinalReceipt(data, key, record); return result;
+            data.Operations.Add(key, record); store.RegisterFinalReceipt(data, key, record);
+            // Keep the signed response in its exact historical shape; the client sees only current choices.
+            result.OreMining = Detail(account, opening, now.ToUnixTimeMilliseconds(), live: true);
+            return result;
         });
     }
 
-    private ExecuteActivityActionResponse Apply(AccountRecord account, EnterWorldResponse world, ExecuteActivityActionRequest request, string key, long opening, long at, Func<int,int> draw)
+    private ExecuteActivityActionResponse Apply(AccountRecord account, EnterWorldResponse world, ExecuteActivityActionRequest request, string key, long opening, long at, Func<int,int> draw, bool live = false)
     {
-        var rows = Change(account, world, request, key, opening, at, draw);
+        var rows = Change(account, world, request, key, opening, at, draw, live);
         rewards.Value.Validate(rows);
         var grant = rewards.Value.Grant(account, world, DateTimeOffset.FromUnixTimeMilliseconds(at), rows);
         return Response(account, request, opening, at, grant);
@@ -88,7 +91,7 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
         ActionId = request.ActionId, TargetType = request.TargetType, ActionCount = 1, Grant = grant, OreMining = Detail(account, opening, at)
     };
 
-    private static ResourceRewardSummary[] Change(AccountRecord account, EnterWorldResponse world, ExecuteActivityActionRequest request, string key, long opening, long at, Func<int,int> draw)
+    private static ResourceRewardSummary[] Change(AccountRecord account, EnterWorldResponse world, ExecuteActivityActionRequest request, string key, long opening, long at, Func<int,int> draw, bool live = false)
     {
         var state = account.SourceMine ?? throw new InvalidDataException("Activated role has no source-mine state.");
         if (at < opening) throw new InvalidDataException("Source-mine clock predates activation.");
@@ -116,6 +119,8 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
             var tier = ProjectTier(state, kind, wireRow);
             var row = wireRow == 4 ? 1u : wireRow;
             var project = Catalog.GetProject(kind, row, tier);
+            if (live && project.SourceType == "charge")
+                throw Reject(ResultCode.ActivityUnavailable, "源矿充值档不再接受钻石开采。");
             var daily = IsDaily(kind, row, tier); var day = daily ? Day(at) : 0;
             RequireToken(request, SelectToken(kind, wireRow, tier, project.PrincipalDiamonds, day));
             if (daily ? state.Attempts.Any(x => IsDaily(x.Kind,x.Row,x.Tier) && x.DailyDay == day) : state.Attempts.Any(x=>x.Kind==kind && x.Row==row && x.Tier==tier))
@@ -179,7 +184,7 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
     private static byte[] Snapshot(AccountRecord account,EnterWorldResponse world) => ZeroPurchaseService.Snapshot(account,world);
     private static AccountRecord Before(byte[] bytes) => ZeroPurchaseService.Before(bytes);
 
-    private static OreMiningDetail Detail(AccountRecord account,long opening,long at)
+    private static OreMiningDetail Detail(AccountRecord account,long opening,long at,bool live = false)
     {
         var state=account.SourceMine ?? throw new InvalidDataException("Source-mine projection lacks activated state.");
         var detail=new OreMiningDetail { ActivityId=ActivityId,WindowId=WindowId,StartsAtMs=checked((ulong)opening),EndsAtMs=checked((ulong)Catalog.WindowEndsAtMs(opening)),ServerTimeMs=checked((ulong)at),
@@ -190,7 +195,10 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
         {
             var attempt=new[]{active,pending}.FirstOrDefault(x=>x is not null && x.Kind==kind && x.WireRow==row);
             var tier=attempt?.Tier ?? ProjectTier(state,kind,row); var sourceRow=row==4?1u:row; var p=Catalog.GetProject(kind,sourceRow,tier);
-            var used=IsDaily(kind,sourceRow,tier) ? state.Attempts.Any(x=>IsDaily(x.Kind,x.Row,x.Tier)&&x.DailyDay==Day(at)) : Completed(state,kind,sourceRow,tier);
+            var retired = live && attempt is null && p.SourceType == "charge";
+            // The original paid-independent row remains sold out, without advertising a synthetic next tier.
+            if (retired) { tier = 1; p = Catalog.GetProject(kind, sourceRow, tier); }
+            var used=!retired && IsDaily(kind,sourceRow,tier) ? state.Attempts.Any(x=>IsDaily(x.Kind,x.Row,x.Tier)&&x.DailyDay==Day(at)) : Completed(state,kind,sourceRow,tier);
             var project=new OreMiningProject { Kind=kind,Row=row,Stage=tier,Name=row==4 ? p.Name+"（每日）" : p.Name, Icon=FormattableString.Invariant($"icon/item/{p.Icon}.png"),Quality=p.Color,
                 DiamondCost=p.PrincipalDiamonds,Principal=p.PrincipalDiamonds,RechargeFen=0,Completed=used,State=0 };
             if(attempt is not null)

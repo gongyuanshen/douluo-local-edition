@@ -2,7 +2,6 @@ using System.Diagnostics.Tracing;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Catalog.V1;
 using DLHH.Protocol.Chat.V1;
-using DLHH.Protocol.ShenYu.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
 
@@ -15,7 +14,6 @@ public sealed class SystemBarrageService
     public const string Version = "SE-roulette-local-v1";
     public const string LuckyDrawVersion = FestivalPlayerSendCatalog.LuckyDrawBarrageVersion;
     public const uint LocalTemplateId = 20001;
-    public const uint ShenyuTemplateId = 20002;
     public const uint LuckyDrawTemplateId = FestivalPlayerSendCatalog.LuckyDrawTemplateId;
     public const uint FestivalPlayerTemplateId = FestivalPlayerSendCatalog.FestivalPlayerTemplateId;
     public const uint MinimumLevel = 15;
@@ -100,31 +98,6 @@ public sealed class SystemBarrageService
         {
             var row = rows[index];
             var operation = data.Operations[row.OperationKey];
-            if (RecruitU06Service.IsReceipt(operation))
-            {
-                // The store validates signatures/source replay; recheck each claimed new source, never replay all history per poll.
-                RecruitU06Service.ValidateCommitted(operation, row.OperationKey);
-                var fact = operation.RecruitU06Receipt!;
-                if (row.AccountId != fact.AccountId || row.Command != fact.Command)
-                    throw new InvalidDataException("A system-barrage U06 source conflicts with its protected owner or command.");
-                if (fact.Command != 251) continue;
-                var world = EnterWorldResponse.Parser.ParseFrom(fact.WorldBefore);
-                var shenyuName = world.Profile.Baseline.Role.Name;
-                var protagonist = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).Single(hero => hero.HeroInstanceId == 1);
-                var shenyuColor = _growth.PartnerBattle.Appearance(protagonist.HeroDefinitionId, protagonist.BreakthroughLevel, protagonist.AscensionLevel).DisplayQuality;
-                var request = RedeemShenYuRequest.Parser.ParseFrom(fact.Request);
-                var target = _growth.Partners.ByDefinition(request.PartnerDefinitionId).Name;
-                if (operation.CommittedAtMs <= 0 || string.IsNullOrWhiteSpace(shenyuName) || shenyuColor == 0 || string.IsNullOrWhiteSpace(target))
-                    throw new InvalidDataException("A Shenyu system event lost its actual timestamp or frozen player/target identity.");
-                batch.Messages.Add(new SystemBarrageMessage
-                {
-                    EventId = checked((ulong)index + 1), TemplateId = ShenyuTemplateId,
-                    Player = new SystemBarrageActor { PlayerId = fact.AccountId, Name = shenyuName, Quality = shenyuColor },
-                    OccurredAtMs = checked((ulong)operation.CommittedAtMs),
-                    Text = FormattableString.Invariant($"修罗【{shenyuName}】在神谕中成功兑换红色魂师【{target}】x1")
-                });
-                continue;
-            }
             if (LuckyDrawService.IsReceipt(operation))
             {
                 LuckyDrawService.ValidateOperation(operation, row.OperationKey, row.Command, _growth);

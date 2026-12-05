@@ -34,28 +34,31 @@ public sealed partial class SoulToolService
     internal static void ValidateHistory(SaveData data,AccountRecord account,EnterWorldResponse world,SoulCoreBattleRoleInputs.HistorySelection? historyKeys,
         FormationReceiptPolicy.StartupAudit? startupAudit = null)
     {
-        var receipts=SelectHistory(data,account.AccountId,historyKeys);
+        var keys = HistoryKeys(data, account.AccountId).Where(key => historyKeys is null || historyKeys.Contains(key)).ToArray();
         // Empty legacy histories never required an activated receipt domain.
-        if(receipts.Length!=0)FormationReceiptPolicy.RequireCurrent(data, startupAudit);
-        ValidateHistoryBody(data,account,world,receipts);
+        if(keys.Length!=0)FormationReceiptPolicy.RequireCurrent(data, startupAudit);
+        ValidateHistoryBody(data, account, world, HistoryReceipts(data, account.AccountId, keys));
     }
 
     // Only store transactions use this; their final full ledger validation remains mandatory.
     internal static void ValidateHistoryInTransaction(SaveData data, AccountRecord account, EnterWorldResponse world,
         IEnumerable<string>? exactKeys = null)
-        => ValidateHistoryBody(data, account, world, HistoryReceipts(data, account.AccountId, exactKeys: exactKeys).ToArray());
-    private static void ValidateHistoryBody(SaveData data,AccountRecord account,EnterWorldResponse world,HistoryReceipt[] receipts)
+        => ValidateHistoryBody(data, account, world, HistoryReceipts(data, account.AccountId, exactKeys));
+    private static void ValidateHistoryBody(SaveData data, AccountRecord account, EnterWorldResponse world,
+        IEnumerable<HistoryReceipt> receipts, Action<SoulToolFrozenReceipt>? validateSource = null)
     {
         ValidateInvestments(account,world);
-        ValidateCurrentHistory(account, world, ReadPaidPrefix(data, account.AccountId, receipts));
+        ValidateCurrentHistory(account, world, ReadPaidPrefix(data, account.AccountId, receipts, validateSource));
     }
 
-    private static Dictionary<string,PaidState> ReadPaidPrefix(SaveData data, ulong owner, HistoryReceipt[] receipts)
+    private static Dictionary<string,PaidState> ReadPaidPrefix(SaveData data, ulong owner, IEnumerable<HistoryReceipt> receipts,
+        Action<SoulToolFrozenReceipt>? validateSource = null)
     {
         var states = new Dictionary<string,PaidState>(StringComparer.Ordinal);
         foreach(var (operation,id,command,receipt) in receipts)
         {
             var (before,after,preview)=ValidateCommittedBody(data,operation,id,owner,command,receipt);
+            validateSource?.Invoke(receipt);
             if(command==82)continue;
             if(command==83)
             {
@@ -172,8 +175,6 @@ public sealed partial class SoulToolService
         foreach(var key in states.Keys)Visit(key);
     }
     private readonly record struct HistoryReceipt(OperationRecord Operation,ByteString Id,ushort Command,SoulToolFrozenReceipt Receipt);
-    private static HistoryReceipt[] SelectHistory(SaveData data,ulong accountId,SoulCoreBattleRoleInputs.HistorySelection? historyKeys)
-        =>HistoryReceipts(data,accountId,historyKeys).ToArray();
     private static IEnumerable<string> HistoryKeys(SaveData data, ulong accountId)
     {
         var index = ActivityReceiptReadIndex.SoulToolKeys(data);
@@ -181,21 +182,27 @@ public sealed partial class SoulToolService
         var prefix = FormattableString.Invariant($"{accountId}/");
         return data.Operations.Where(pair => IsReceiptFormat(pair.Value.ReceiptFormat) && pair.Key.StartsWith(prefix, StringComparison.Ordinal)).Select(pair => pair.Key);
     }
-    private static IEnumerable<HistoryReceipt> HistoryReceipts(SaveData data, ulong accountId,
-        SoulCoreBattleRoleInputs.HistorySelection? selection = null, IEnumerable<string>? exactKeys = null)
+    private static IEnumerable<HistoryReceipt> HistoryReceipts(SaveData data, ulong accountId, IEnumerable<string>? exactKeys = null)
     {
         foreach (var key in exactKeys ?? HistoryKeys(data, accountId))
         {
-            if (selection is not null && !selection.Contains(key)) continue;
             var operation = data.Operations[key];
             var parts = key.Split('/');
             var command = ushort.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
             var id = ByteString.CopyFrom(Convert.FromHexString(parts[2]));
+            // Stream one verified receipt at a time; the thawed world and material ancestry can be large.
             var receipt = JsonSerializer.Deserialize<SoulToolFrozenReceipt>(operation.Response)
                 ?? throw new InvalidDataException("Soul tool paid-history receipt is malformed.");
             yield return new(operation, id, command, receipt);
         }
     }
+    // Each current world must close against its own graph, without changing historical counts.
+    private static Dictionary<string,PaidState> CopyPaidGraph(Dictionary<string,PaidState> prefix) =>
+        prefix.ToDictionary(row => row.Key, row => new PaidState(row.Value.InstanceId, row.Value.Pristine)
+        {
+            Produced = row.Value.Produced, Consumed = row.Value.Consumed, Inputs = row.Value.Inputs
+        }, StringComparer.Ordinal);
+
     // Only one live arena action owns this scope. Cold/frozen callers and authorized v1 receipts use the full source path.
     internal sealed class BattlePaidHistory
     {
@@ -207,21 +214,13 @@ public sealed partial class SoulToolService
         {
             var keys = HistoryKeys(data, account.AccountId).ToArray();
             var prefix = scope?.Match(data, account.AccountId, keys);
-            var receipts = prefix is null ? HistoryReceipts(data, account.AccountId, exactKeys: keys).ToArray() : [];
             if (keys.Length != 0) FormationReceiptPolicy.RequireCurrent(data);
             ValidateInvestments(account, world);
-            var states = prefix is null ? ReadPaidPrefix(data, account.AccountId, receipts) : Copy(prefix);
+            var states = prefix is null ? ReadPaidPrefix(data, account.AccountId, HistoryReceipts(data, account.AccountId, keys)) : CopyPaidGraph(prefix);
             if (prefix is null) scope?.Remember(data, account.AccountId, keys, states);
             ValidateCurrentHistory(account, world, states);
             BattleInputAudit.Log.SoulToolHistory(keys.Length, prefix is not null);
         }
-
-        // Each current world must close against its own graph, without changing historical counts.
-        private static Dictionary<string,PaidState> Copy(Dictionary<string,PaidState> prefix) =>
-            prefix.ToDictionary(row => row.Key, row => new PaidState(row.Value.InstanceId, row.Value.Pristine)
-            {
-                Produced = row.Value.Produced, Consumed = row.Value.Consumed, Inputs = row.Value.Inputs
-            }, StringComparer.Ordinal);
 
         private Dictionary<string,PaidState>? Match(SaveData data, ulong owner, string[] keys)
         {
@@ -247,7 +246,7 @@ public sealed partial class SoulToolService
             {
                 var row = data.Operations[key];
                 return new Input(key, row.ReceiptFormat!, row.RequestSha256, row.CommittedAtMs, row.Response.ToArray());
-            }).ToArray(), Copy(states));
+            }).ToArray(), CopyPaidGraph(states));
         }
     }
 
@@ -271,13 +270,20 @@ public sealed partial class SoulToolService
         FormationReceiptPolicy.Validate(data, startupAudit);
         foreach(var account in data.Accounts)
         {
-            var receipts=SelectHistory(data,account.AccountId,null);
-            if(account.World is not null)ValidateHistoryBody(data,account,EnterWorldResponse.Parser.ParseFrom(account.World),receipts);
-            else if(account.SoulToolInvestments is not null || account.NextSoulToolInstanceId is not null)
-                throw new InvalidDataException("Soul tool allocation or investment exists without an owned role.");
-            foreach(var (operation,id,command,receipt) in receipts)
+            var receipts = HistoryReceipts(data, account.AccountId);
+            if (account.World is not null)
             {
-                ValidateCommittedBody(data,operation,id,account.AccountId,command);ValidateSourceReceipt(receipt);
+                var world = EnterWorldResponse.Parser.ParseFrom(account.World);
+                if (startupAudit is null) ValidateHistoryBody(data, account, world, receipts, ValidateSourceReceipt);
+                else store.SeedPaidSoulToolHistory(data, account, world, ValidateSourceReceipt);
+                continue;
+            }
+            if (account.SoulToolInvestments is not null || account.NextSoulToolInstanceId is not null)
+                throw new InvalidDataException("Soul tool allocation or investment exists without an owned role.");
+            foreach (var (operation, id, command, receipt) in receipts)
+            {
+                ValidateCommittedBody(data, operation, id, account.AccountId, command, receipt);
+                ValidateSourceReceipt(receipt);
             }
         }
     }

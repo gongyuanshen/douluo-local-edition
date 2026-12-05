@@ -13,20 +13,6 @@ public sealed record LevelGiftDiamondPurchase(string SourceSha256, uint TierId, 
 public sealed partial class LevelGiftService
 {
     internal const string DiamondReceiptFormat = LevelGiftDiamondProtocol.Version;
-    private LevelGiftTier[] ProjectDiamond(SaveData data, AccountRecord account, EnterWorldResponse world, DateTimeOffset now, IEnumerable<LevelGiftTier> tiers)
-    {
-        var enabled = data.LevelGiftDiamondActivation is not null; var purchased = DiamondPurchases(data, account.AccountId);
-        if (data.LevelGiftDiamondActivation is { } activation && now.ToUnixTimeMilliseconds() < activation.AtMs)
-            throw new InvalidDataException("Level gift diamond detail clock predates explicit activation.");
-        var level = world.Profile.Baseline.Role.Level; var diamonds = world.Wallet.Baseline.Currencies.Single(r => r.CurrencyId == 3).Balance;
-        return tiers.Select(row =>
-        {
-            var tier = LevelGiftDiamondCatalog.Shared.Tier(row.TierId);
-            if (tier.Level != row.Level) throw new InvalidDataException("Level gift diamond and free sources disagree on tier identity.");
-            var count = purchased.Contains(tier.TierId) ? 1u : 0u;
-            return LevelGiftDiamondProtocol.Bind(row, new(enabled, tier.Project(enabled && count == 0 && level >= tier.Level && diamonds >= LevelGiftDiamondCatalog.Price, count)));
-        }).ToArray();
-    }
     private ExecuteActivityActionResponse ExecuteDiamond(ulong owner, ExecuteActivityActionRequest request)
     {
         if (request.OpId.Length != 16 || request.ActionId is < 1 or > 9 || !request.Equals(LevelGiftDiamondProtocol.Request(request.OpId, request.ActionId)))
@@ -35,39 +21,18 @@ public sealed partial class LevelGiftService
         var hash = FormationReceiptPolicy.Hash(request.ToByteArray()); _store.BindTemporaryVipClock(_clock);
         return _store.Commit(data =>
         {
+            if (!data.Operations.TryGetValue(key, out var prior))
+                throw Reject(ResultCode.ActivityUnavailable, "本地钻石等级特惠已下线。");
             if (data.LevelGiftDiamondActivation is not { } activation) throw Reject(ResultCode.ActivityUnavailable, "等级特惠尚未显式启用。");
             var account = RequireAccount(data, owner); var world = WorldService.ReadSavedWorld(account);
             var now = data.TemporaryVipActivation is null ? _clock.GetUtcNow() : _store.TemporaryVipMutationTime(); var at = now.ToUnixTimeMilliseconds();
             if (at < activation.AtMs || account.ObservedWorldInteractionAtMs > (ulong)at || data.Operations.Any(p => p.Key.StartsWith(owner + "/179/", StringComparison.Ordinal) && IsDiamondReceipt(p.Value) && p.Value.CommittedAtMs > at))
                 throw new InvalidDataException("Level gift diamond purchase clock predates activation or a saved observation.");
             ResourceRecovery.Settle(world, now);
-            if (data.Operations.TryGetValue(key, out var prior))
-            {
-                if (prior.RequestSha256 != hash) throw Reject(ResultCode.RequestConflict, "等级礼包操作编号已用于其他参数。");
-                if (prior.ReceiptFormat != DiamondReceiptFormat) throw new InvalidDataException("Level gift diamond replay lacks its independent receipt.");
-                var replay = ExecuteActivityActionResponse.Parser.ParseFrom(prior.Response); _exchangeRewards.Value.Reconcile(replay.Grant, world);
-                SetExchangeView(replay, account, world); replay.Replayed = true; account.World = world.ToByteArray(); return replay;
-            }
-            var tier = LevelGiftDiamondCatalog.Shared.Tier(request.ActionId); var level = world.Profile.Baseline.Role.Level;
-            if (level < tier.Level) throw Reject(ResultCode.ActivityUnavailable, "尚未达到该等级特惠的角色等级。");
-            if (DiamondPurchases(data, owner).Contains(tier.TierId)) throw Reject(ResultCode.ShopPurchaseLimit, "该等级特惠终身只可购买一次。");
-            var diamondsBefore = world.Wallet.Baseline.Currencies.Single(r => r.CurrencyId == 3).Balance;
-            account.World = world.ToByteArray();
-            var input = new LevelGiftExchangeGrantInput(account.World, account.PartnerState!.ToArray(), account.NextHeroInstanceId, account.NextSoulBoneInstanceId,
-                account.SoulBoneInvestments is null ? null : new(account.SoulBoneInvestments), account.HeartMethods, account.SoulCore, account.Titles);
-            var response = new ExecuteActivityActionResponse
-            {
-                OpId = request.OpId, ActivityId = ActivityId, WindowId = 1, ActionKind = request.ActionKind, ActionId = tier.TierId, ActionCount = 1,
-                RuleId = LevelGiftDiamondProtocol.RuleId, Grant = GrantDiamond(account, world, now, tier)
-            };
-            SetExchangeView(response, account, world); account.World = world.ToByteArray();
-            var fact = new LevelGiftDiamondPurchase(LevelGiftDiamondCatalog.SourceSha256, tier.TierId, level, LevelGiftDiamondCatalog.Price, diamondsBefore,
-                account.LevelGiftClaimedMask ?? 0, input, FormationReceiptPolicy.Hash(account.World), FormationReceiptPolicy.Hash(account.PartnerState!),
-                account.NextHeroInstanceId, account.NextSoulBoneInstanceId, SoulBoneHash(account));
-            var operation = new OperationRecord { RequestSha256 = hash, Response = response.ToByteArray(), CommittedAtMs = at, ReceiptFormat = DiamondReceiptFormat,
-                ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256, LevelGiftDiamondPurchase = fact };
-            ValidateDiamondOperation(operation, key, (ushort)CommandId.ExecuteActivityAction);
-            data.Operations.Add(key, operation); _store.RegisterFinalReceipt(data, key, operation); return response;
+            if (prior.RequestSha256 != hash) throw Reject(ResultCode.RequestConflict, "等级礼包操作编号已用于其他参数。");
+            if (prior.ReceiptFormat != DiamondReceiptFormat) throw new InvalidDataException("Level gift diamond replay lacks its independent receipt.");
+            var replay = ExecuteActivityActionResponse.Parser.ParseFrom(prior.Response); _exchangeRewards.Value.Reconcile(replay.Grant, world);
+            SetExchangeView(replay, account, world); replay.Replayed = true; account.World = world.ToByteArray(); return replay;
         });
     }
     private ResourceGrantCommit GrantDiamond(AccountRecord account, EnterWorldResponse world, DateTimeOffset now, LevelGiftDiamondTier tier)
@@ -117,6 +82,4 @@ public sealed partial class LevelGiftService
                 throw new InvalidDataException("Level gift diamond receipt cannot be reproduced from exact gross debit, complete awards and frozen assets.");
         }
     }
-    private static HashSet<uint> DiamondPurchases(SaveData data, ulong owner) => data.LevelGiftDiamondActivation is null ? [] : data.FormationReceiptAudit!.CurrentReceipts
-        .Where(r => r.AccountId == owner && r.Command == 179).Select(r => data.Operations[r.OperationKey].LevelGiftDiamondPurchase).OfType<LevelGiftDiamondPurchase>().Select(f => f.TierId).ToHashSet();
 }

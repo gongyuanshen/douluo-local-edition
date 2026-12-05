@@ -56,11 +56,18 @@ internal static class CrossSaveSet
     internal static void BackupDurableOwned(LocalStore store, string archivePath, string catalogRoot) =>
         BackupOwned(store, archivePath, catalogRoot, verifyArchive: true, writeThrough: true);
 
-    private static void BackupOwned(LocalStore store, string archivePath, string catalogRoot, bool verifyArchive, bool writeThrough)
+    internal static void BackupHistoryGroupOwned(LocalStore store, string archivePath, string catalogRoot, ZoneRegistry registry)
+    {
+        if (!ReferenceEquals(registry.RequireZone(1).Store, store))
+            throw new InvalidOperationException("History backup must reuse the leased registry that owns this primary.");
+        BackupOwned(store, archivePath, catalogRoot, verifyArchive: true, writeThrough: OperatingSystem.IsWindows(), openedRegistry: registry);
+    }
+
+    private static void BackupOwned(LocalStore store, string archivePath, string catalogRoot, bool verifyArchive, bool writeThrough, ZoneRegistry? openedRegistry = null)
     {
         var primary = store.SavePath;
         var archive = Path.GetFullPath(archivePath);
-        var (registry, _) = Validate(store, catalogRoot);
+        var (registry, _) = Validate(store, catalogRoot, openedRegistry: openedRegistry);
         var root = Path.GetDirectoryName(primary)!;
         var set = new List<FilePin>();
         var pending = archive + ".pending-" + Guid.NewGuid().ToString("N");
@@ -178,9 +185,9 @@ internal static class CrossSaveSet
     }
 
     private static (ZoneRegistry Registry, RestoreReplayProof? Proof) Validate(LocalStore store, string catalogRoot,
-        bool restoreAudit = false, RestoreReplayProof? prior = null)
+        bool restoreAudit = false, RestoreReplayProof? prior = null, ZoneRegistry? openedRegistry = null)
     {
-        var registry = ZoneRegistry.OpenFromPrimary(store, TimeProvider.System, catalogRoot);
+        var registry = openedRegistry ?? ZoneRegistry.OpenFromPrimary(store, TimeProvider.System, catalogRoot);
         var primary = registry.RequireZone(1).Worlds;
         CrossDragonLegendService.VerifiedBattleSources? dragon = null;
         if (restoreAudit)

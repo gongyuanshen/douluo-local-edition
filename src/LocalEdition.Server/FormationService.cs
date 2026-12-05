@@ -8,7 +8,8 @@ public sealed class FormationService(LocalStore store, HeroDevelopmentService he
 {
     public UpdateFormationResponse Update(ulong accountId, UpdateFormationRequest request) => store.Commit(data =>
     {
-        var (account, world, _, partners, _) = heroes.ReadRole(data, accountId);
+        // Formation edits do not change paid soul-tool receipts; the owning commit still validates all signatures.
+        var (account, world, _, partners, _) = heroes.ReadRole(data, accountId, soulToolAuditAlreadyChecked: true);
         var owned = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).ToArray();
         var error = FormationRules.Error(request.Formation, owned, world.Profile.Baseline.Role.Level);
         if (error is not null) throw new CommandRejectedException(ResultCode.InvalidFormation, error);

@@ -52,10 +52,10 @@ public sealed partial class ShopService
         Inventory = new InventoryService(store, clock, Path.GetDirectoryName(Path.GetFullPath(shopCatalogPath))!);
         var catalogRoot = Path.GetDirectoryName(Path.GetFullPath(shopCatalogPath))!;
         _arena = new(() => new(_store, _clock, catalogRoot));
-        _cores=new(()=>new(_store,_clock,catalogRoot));
         _forbidden = new(() => new(_store, _clock, catalogRoot));
         _normalShops = new NormalShopCatalog(catalogRoot);
         _rewards = new AcquisitionRewards(catalogRoot);
+        _cores = new(() => new(_store, _clock, catalogRoot, _rewards, new(() => this)));
         _offers = new Dictionary<uint, ShopRuntimeOffer>();
         Recruitment = new RecruitService(store, clock, catalogRoot,
             new HeroGrowth(Path.Combine(catalogRoot, "formation-catalog.json"), Path.Combine(catalogRoot, "partner-development-catalog.json")));
@@ -140,6 +140,9 @@ public sealed partial class ShopService
 
         void AddLiveOffers(GetShopConfigResponse projected, EnterWorldResponse world, DateTimeOffset now)
         {
+            // Retire only from the live wire; old SoulCore201 settlement replays keep their frozen catalogue.
+            foreach (var retired in projected.Config.Offers.Where(offer => IsRetiredLocalSupply(offer.OfferId)).ToArray())
+                projected.Config.Offers.Remove(retired);
             // B06: VIP gift tiers are a wire-only overlay so signed SoulCore201 publication inputs stay unchanged.
             projected.Config.VipGifts.Add(RuntimeVipGifts());
             if (peak)
@@ -196,6 +199,9 @@ public sealed partial class ShopService
         foreach(var offer in config.Offers.Where(x=>SoulCoreCatalog.IsScoreOffer(x.OfferId)))offer.Enabled=account.SoulCore is not null;
         return new GetShopConfigResponse { Config = config, Shop = world.Shop.Clone() };
     }
+
+    private static bool IsRetiredLocalSupply(uint offerId) =>
+        offerId is 63040203 or 63040393;
 
     public PurchaseShopItemResponse Purchase(ulong accountId, PurchaseShopItemRequest request)
     {
@@ -262,6 +268,8 @@ public sealed partial class ShopService
                 replay.Mutation.Replayed = true;
                 return replay;
             }
+            if (IsRetiredLocalSupply(request.OfferId))
+                throw new CommandRejectedException(ResultCode.ActivityUnavailable, "本地补给商品已下线。");
             if (!_offers.TryGetValue(request.OfferId, out var offer))
                 throw new CommandRejectedException(ResultCode.UnsupportedCommand, $"Offer {request.OfferId} is not implemented by the local server.");
             if (ancient)

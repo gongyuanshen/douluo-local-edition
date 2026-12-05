@@ -81,6 +81,118 @@ function Assert-PublicContentTree {
     }
 }
 
+function Resolve-DeploymentApkPath([string]$ApkPath, [string]$BaseRoot = $packageRoot) {
+    if ([string]::IsNullOrWhiteSpace($ApkPath)) {
+        throw 'ApkPath must be a non-empty file path.'
+    }
+    $candidate = if ([IO.Path]::IsPathRooted($ApkPath)) { $ApkPath } else { Join-Path $BaseRoot $ApkPath }
+    $resolved = Get-DeploymentFullPath $candidate
+    if (!(Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw "Configured APK file not found: $resolved"
+    }
+    $item = Get-Item -LiteralPath $resolved -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Expected a real APK file, not a link: $resolved"
+    }
+    return $item.FullName
+}
+
+function Resolve-DotnetSdkExecutable([string]$DotnetExe = '') {
+    if (![string]::IsNullOrWhiteSpace($DotnetExe)) {
+        $resolved = Get-DeploymentFullPath $DotnetExe
+        if (!(Test-Path -LiteralPath $resolved -PathType Leaf)) { throw "dotnet executable not found: $resolved" }
+        return $resolved
+    }
+    $command = Get-Command dotnet.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$command) { throw 'Install .NET SDK 8.0.425 and put dotnet.exe on PATH, or pass -DotnetExe.' }
+    return $command.Source
+}
+
+function Get-ClientPackageTool([string]$DotnetExe = '') {
+    $dotnet = Resolve-DotnetSdkExecutable $DotnetExe
+    $sdks = & $dotnet --list-sdks
+    if ($LASTEXITCODE -ne 0 -or !($sdks -match '^8\.0\.')) {
+        throw ".NET 8.0 SDK is required to build ClientPackageTool ($dotnet)."
+    }
+    $project = Join-Path $packageRoot 'ClientPackageTool/ClientPackageTool.csproj'
+    if (!(Test-Path -LiteralPath $project -PathType Leaf)) {
+        throw "ClientPackageTool project not found: $project"
+    }
+    $outDir = Join-Path $packageRoot '.tools-bin/ClientPackageTool'
+    $dll = Join-Path $outDir 'ClientPackageTool.dll'
+    $source = Join-Path $packageRoot 'ClientPackageTool/Program.cs'
+    $needsBuild = !(Test-Path -LiteralPath $dll -PathType Leaf)
+    if (!$needsBuild) {
+        $dllTime = (Get-Item -LiteralPath $dll).LastWriteTimeUtc
+        if ((Get-Item -LiteralPath $source).LastWriteTimeUtc -gt $dllTime -or
+            (Get-Item -LiteralPath $project).LastWriteTimeUtc -gt $dllTime) {
+            $needsBuild = $true
+        }
+    }
+    if ($needsBuild) {
+        New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $buildOut = & $dotnet build $project -c Release -o $outDir 2>&1
+            $buildExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        if ($buildExit -ne 0) {
+            throw ("Failed to build ClientPackageTool:`n" + ($buildOut -join "`n"))
+        }
+    }
+    return [pscustomobject]@{ dotnet = $dotnet; dll = $dll }
+}
+
+function Resolve-JavaTool([string]$ToolName, [string]$JavaHome = '') {
+    $candidates = [Collections.Generic.List[string]]::new()
+    if (![string]::IsNullOrWhiteSpace($JavaHome)) {
+        $candidates.Add((Join-Path (Get-DeploymentFullPath $JavaHome) "bin\$ToolName"))
+    } else {
+        $envJava = [Environment]::GetEnvironmentVariable('JAVA_HOME')
+        if (![string]::IsNullOrWhiteSpace($envJava)) {
+            $candidates.Add((Join-Path $envJava "bin\$ToolName"))
+        }
+        $cmd = Get-Command $ToolName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { $candidates.Add($cmd.Source) }
+    }
+    foreach ($p in $candidates) {
+        if (Test-Path -LiteralPath $p -PathType Leaf) { return (Get-Item -LiteralPath $p).FullName }
+    }
+    throw "Required JDK tool '$ToolName' was not found. Set JAVA_HOME or pass -JavaHome."
+}
+
+function Resolve-AndroidBuildToolsDir([string]$AndroidBuildTools = '') {
+    $dir = $AndroidBuildTools
+    if ([string]::IsNullOrWhiteSpace($dir)) {
+        $dir = [Environment]::GetEnvironmentVariable('ANDROID_BUILD_TOOLS')
+    }
+    if ([string]::IsNullOrWhiteSpace($dir)) {
+        foreach ($envName in @('ANDROID_HOME', 'ANDROID_SDK_ROOT')) {
+            $sdk = [Environment]::GetEnvironmentVariable($envName)
+            if (![string]::IsNullOrWhiteSpace($sdk)) {
+                $btRoot = Join-Path $sdk 'build-tools'
+                if (Test-Path -LiteralPath $btRoot -PathType Container) {
+                    $latest = Get-ChildItem -LiteralPath $btRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
+                    if ($latest) { $dir = $latest.FullName; break }
+                }
+            }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($dir)) {
+        throw 'Android SDK build-tools directory was not found. Pass -AndroidBuildTools or set ANDROID_BUILD_TOOLS.'
+    }
+    $full = Get-DeploymentFullPath $dir
+    foreach ($req in @('zipalign.exe', 'aapt2.exe', 'lib/apksigner.jar')) {
+        if (!(Test-Path -LiteralPath (Join-Path $full $req) -PathType Leaf)) {
+            throw "Android SDK build-tools is missing '$req' under: $full"
+        }
+    }
+    return $full
+}
+
 function Invoke-DeploymentCore([string]$Dotnet, [string[]]$CoreArguments, [string]$DataDirectory) {
     $overrides = @{
         ASPNETCORE_CONTENTROOT = $serverDirectory

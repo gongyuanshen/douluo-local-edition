@@ -39,16 +39,20 @@ public sealed partial class PartnerRecoveryService
     }
     private PreviewHeroRecoveryResponse EligibilityPublished(ulong accountId,HeroRecoveryMode mode)
     {
-        var capture=store.ReadPublished(accountId,(data,stamp)=>
+        return PreviewHeroRecoveryResponse.Parser.ParseFrom(store.ReadRecoveryEligibility(this,accountId,mode));
+    }
+
+    internal byte[] EligibilityWire(SaveData data,WorldPublicationStamp stamp,HeroRecoveryMode mode)
+    {
+        PartnerRecoveryMigration.RequireActive(data);
+        var(account,world,_,partners,_)=heroes.ReadRole(data,stamp.AccountId,usePublishedPaidHistory:true);
+        var history=new PartnerInvestmentLedger.HistoryPrefix(PartnerInvestmentLedger.CurrentHistory(data));
+        var rows=new List<object>();foreach(var hero in All(world).Where(x=>x.HeroInstanceId!=1))
         {
-            PartnerRecoveryMigration.RequireActive(data);var(account,world,_,partners,_)=heroes.ReadRole(data,accountId);var history=PartnerInvestmentLedger.CurrentHistory(data);
-            var rows=new List<object>();foreach(var hero in All(world).Where(x=>x.HeroInstanceId!=1))
-            {
-                try{_=Plan(history,account,world,partners,mode,[hero.HeroInstanceId]);rows.Add(new{Id=hero.HeroInstanceId,CanConfirm=true,Reason=""});}
-                catch(CommandRejectedException error) when(error.ResultCode is ResultCode.RequestConflict or ResultCode.ItemResourceAtLimit or ResultCode.UnsupportedCommand or ResultCode.EquipmentWorn or ResultCode.SoulBoneWorn or ResultCode.SoulToolWorn or ResultCode.DivineWingLoadoutInvalid){rows.Add(new{Id=hero.HeroInstanceId,CanConfirm=false,Reason=error.Message});}
-            }
-            return PreviewPublication(account,stamp,new PreviewHeroRecoveryResponse(),JsonSerializer.Serialize(new{Intent="list-eligibility-v1",Mode=(int)mode,Rows=rows}));
-        });return PreviewHeroRecoveryResponse.Parser.ParseFrom(capture.Payload.ToArray());
+            try{_=Plan(history,account,world,partners,mode,[hero.HeroInstanceId]);rows.Add(new{Id=hero.HeroInstanceId,CanConfirm=true,Reason=""});}
+            catch(CommandRejectedException error) when(error.ResultCode is ResultCode.RequestConflict or ResultCode.ItemResourceAtLimit or ResultCode.UnsupportedCommand or ResultCode.EquipmentWorn or ResultCode.SoulBoneWorn or ResultCode.SoulToolWorn or ResultCode.DivineWingLoadoutInvalid){rows.Add(new{Id=hero.HeroInstanceId,CanConfirm=false,Reason=error.Message});}
+        }
+        return PreviewPublication(account,stamp,new PreviewHeroRecoveryResponse(),JsonSerializer.Serialize(new{Intent="list-eligibility-v1",Mode=(int)mode,Rows=rows}));
     }
     public ConfirmHeroRecoveryResponse ConfirmPublished(ulong accountId,ConfirmHeroRecoveryRequest request)
     {

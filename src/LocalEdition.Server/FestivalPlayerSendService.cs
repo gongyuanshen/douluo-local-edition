@@ -93,42 +93,16 @@ public sealed class FestivalPlayerSendService
                 return replay;
             }
 
+            // Candy remains an event ingredient; only previously signed direct-use receipts replay.
+            if (FestivalPlayerSendCatalog.IsCandyItem(request.ItemId))
+                throw new CommandRejectedException(ResultCode.ActivityUnavailable, "糖果背包直用已下线。");
+
             FormationReceiptPolicy.RequireCurrent(data);
             FestivalPlayerSendMigration.RequireActivated(data);
 
             var world = EnterWorldResponse.Parser.ParseFrom(account.World);
             ResourceRecovery.Settle(world, now);
             account.World = world.ToByteArray();
-
-            if (FestivalPlayerSendCatalog.IsCandyItem(request.ItemId))
-            {
-                var beforeBytes = JsonSerializer.SerializeToUtf8Bytes(account);
-                var mutation = ApplyCandyUse(world, request.Quantity);
-                account.World = world.ToByteArray();
-                var candyReceipt = new FestivalCandyUseReceipt(
-                    FestivalPlayerSendCatalog.SourceSha256,
-                    accountId,
-                    request.ItemId,
-                    request.Quantity,
-                    wire,
-                    beforeBytes,
-                    FormationReceiptPolicy.Hash(account.World),
-                    FormationReceiptPolicy.Hash(account.PartnerState!));
-                var candyOp = new OperationRecord
-                {
-                    ReceiptFormat = CandyUseReceiptFormat,
-                    FestivalCandyUseReceipt = candyReceipt,
-                    RequestSha256 = hash,
-                    Response = mutation.ToByteArray(),
-                    CommittedAtMs = now.ToUnixTimeMilliseconds(),
-                    ResourceRuleVersion = BanxiaResourceCatalog.Version,
-                    ResourceSourceSha256 = _resources.SourceSha256
-                };
-                ValidateCandyOperation(candyOp, key, 53, _allItemIds);
-                data.Operations.Add(key, candyOp);
-                _store.RegisterFinalReceipt(data, key, candyOp);
-                return mutation;
-            }
 
             var rule = FestivalPlayerSendCatalog.Shared.SendItems[request.ItemId];
             var beforeSender = JsonSerializer.SerializeToUtf8Bytes(account);

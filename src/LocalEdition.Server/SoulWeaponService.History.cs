@@ -96,6 +96,7 @@ public sealed partial class SoulWeaponService
         }
         var response = Apply(command, request, account, before, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs), Draw, data.TicketSigningKey);
         Refresh(before); CompleteWash(command, request, account, before);
+        NightMarketBuffEffects.Evaluate(before, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs));
         if (index != receipt.Draws.Length || !StateBytes(account.SoulWeaponState).SequenceEqual(receipt.StateAfter) || !EconomicWorld(before).SequenceEqual(EconomicWorld(after)))
             throw new InvalidDataException("Soul-weapon actual paid transition, frozen draw or private investment differs from exact source execution.");
         Reconcile(Mutation(response), after, false, EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore).Inventory.Baseline.Items.Select(x => x.ItemId));
@@ -120,7 +121,7 @@ public sealed partial class SoulWeaponService
             throw new InvalidDataException("Current soul-weapon domain and private state are not terminal signed payment history.");
     }
     private static byte[] EconomicWorld(EnterWorldResponse world)
-    { var copy = world.Clone(); copy.Heroes.Clear(); copy.Formation.Baseline.CombatPower = 0; return copy.ToByteArray(); }
+    { var copy = world.Clone(); copy.Heroes.Clear(); copy.Formation.Baseline = FormationHiddenWeaponPower.Attach(copy.Formation.Baseline, null, 0); return copy.ToByteArray(); }
     private static byte[] WeaponsOnly(byte[] bytes)
     { var copy = new EnterWorldResponse(); copy.SoulWeapons.Add(EnterWorldResponse.Parser.ParseFrom(bytes).SoulWeapons.Select(x => x.Clone())); return copy.ToByteArray(); }
     private static IMessage ParseRequest(ushort command, byte[] bytes) => command switch

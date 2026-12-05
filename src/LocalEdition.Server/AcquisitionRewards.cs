@@ -42,8 +42,7 @@ public sealed class AcquisitionRewards
                 2 => _game.EquipmentDefinitions.Any(row => row.DefinitionId == reward.DefinitionId),
                 3 => _growth.SoulBones.Definitions.ContainsKey(reward.DefinitionId),
                 4 => _grantableItems.Contains(reward.DefinitionId),
-                5 or 8 or 52 or 57 or 58 or 59 or 60 or 61 or 62 or 65 or 72 or 75 or 83 or 84 or 85 or 86 or 87 or 89 or 91 or 93 or 95 or 1095 or 1096 or 1097 => reward.DefinitionId == 0,
-                _ => false
+                _ => WalletCurrencyId(reward.RewardType) != 0 && reward.DefinitionId == 0
             };
             if (!known || reward.Quantity == 0)
                 throw new InvalidDataException($"Acquisition reward {reward.RewardType}/{reward.DefinitionId}/{reward.Quantity} has no complete supported source mapping.");
@@ -79,13 +78,13 @@ public sealed class AcquisitionRewards
                     result.SoulBoneUpserts.Add(InventoryRewards.GrantSoulBones(account, world, _growth.SoulBones,
                         reward.DefinitionId, checked((uint)reward.Quantity)));
                     break;
-                case 5 or 8 or 52 or 57 or 58 or 59 or 60 or 61 or 62 or 65 or 72 or 75 or 83 or 84 or 85 or 86 or 87 or 89 or 91 or 93 or 95 or 1095 or 1096 or 1097:
-                    var id = reward.RewardType switch { 52 => 2u, 95 => 3u, _ => reward.RewardType };
+                default:
+                    var id = WalletCurrencyId(reward.RewardType);
+                    if (id == 0) throw new InvalidDataException($"Unpublished acquisition reward type {reward.RewardType} reached the grant path.");
                     var balance = world.Wallet.Baseline.Currencies.SingleOrDefault(row => row.CurrencyId == id);
                     if (balance is null) { balance = new CurrencyBalance { CurrencyId = id }; world.Wallet.Baseline.Currencies.Add(balance); }
                     balance.Balance = checked(balance.Balance + reward.Quantity);
                     break;
-                default: throw new InvalidDataException($"Unpublished acquisition reward type {reward.RewardType} reached the grant path.");
             }
             result.Rewards.Add(reward.Clone());
         }
@@ -95,6 +94,14 @@ public sealed class AcquisitionRewards
         Reconcile(result, world, publishMediumResourcePackZeroColumn);
         return result;
     }
+
+    internal static uint WalletCurrencyId(uint rewardType) => rewardType switch
+    {
+        52 => 2,
+        95 => 3,
+        5 or 8 or 57 or 58 or 59 or 60 or 61 or 62 or 65 or 72 or 75 or 83 or 84 or 85 or 86 or 87 or 89 or 91 or 93 or 1095 or 1096 or 1097 => rewardType,
+        _ => 0
+    };
 
     public void Reconcile(ResourceGrantCommit result, EnterWorldResponse world, bool publishMediumResourcePackZeroColumn = false)
     {

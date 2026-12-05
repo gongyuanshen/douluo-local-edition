@@ -132,7 +132,9 @@ public sealed partial class OperatorMailService
     }
 
     private static DateOnly Next(OperatorMailCycle cycle) => cycle.CompletedThrough?.AddDays(7) ?? cycle.Schedule.StartsOn;
-    private static bool IsDue(OperatorMailCycle cycle, long at) => at < At(cycle.Schedule.EndsBefore) && At(Next(cycle)) <= at;
+    internal static bool HasRemainingDeliveries(OperatorMailCycle cycle, long at) =>
+        at < At(cycle.Schedule.EndsBefore) && Next(cycle) < cycle.Schedule.EndsBefore;
+    private static bool IsDue(OperatorMailCycle cycle, long at) => HasRemainingDeliveries(cycle, at) && At(Next(cycle)) <= at;
     private static long At(DateOnly day) => new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), CycleOffset).ToUnixTimeMilliseconds();
 
     private static Guid PeriodId(Guid id, DateOnly period)

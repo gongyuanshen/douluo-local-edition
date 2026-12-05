@@ -22,12 +22,22 @@ foreach ($address in @('0.0.0.0', '1.1.1.1', '172.15.0.1', '172.32.0.1', '100.64
 $start = Join-Path $PSScriptRoot 'start.ps1'
 Assert-Rejected { & $start -ListenAddress '127.0.0.1' -ClientAddress '192.168.1.20' -CheckOnly } '^ListenAddress and ClientAddress must both be '
 $config = [IO.Path]::GetTempFileName()
+$dummyApk = [IO.Path]::GetTempFileName()
 try {
     Set-Content -LiteralPath $config -Encoding UTF8 -Value '{"listenAddress":"127.0.0.1"}'
     Assert-Rejected { & $start -ConfigPath $config -CheckOnly } '^Deployment JSON must contain '
     Set-Content -LiteralPath $config -Encoding UTF8 -Value '{"listenAddress":"127.0.0.1","clientAddress":"192.168.1.20"}'
     Assert-Rejected { & $start -ConfigPath $config -CheckOnly } '^ListenAddress and ClientAddress must both be '
+    Set-Content -LiteralPath $config -Encoding UTF8 -Value '{"listenAddress":"127.0.0.1","clientAddress":"127.0.0.1","apkPath":123}'
+    Assert-Rejected { & $start -ConfigPath $config -CheckOnly } '^Deployment JSON apkPath must be '
+    Set-Content -LiteralPath $config -Encoding UTF8 -Value '{"listenAddress":"127.0.0.1","clientAddress":"127.0.0.1","apkPath":"missing-client.apk"}'
+    Assert-Rejected { & $start -ConfigPath $config -CheckOnly } '^Configured APK file not found:'
+
+    $resolved = Resolve-DeploymentApkPath $dummyApk
+    if ($resolved -ne (Get-Item -LiteralPath $dummyApk).FullName) {
+        throw "Unexpected resolved APK path: $resolved"
+    }
 } finally {
-    Remove-Item -LiteralPath $config
+    Remove-Item -LiteralPath $config, $dummyApk -ErrorAction SilentlyContinue
 }
-Write-Output 'PASS: canonical IPv4, allowed address ranges, config schema and mixed route rejection.'
+Write-Output 'PASS: canonical IPv4, allowed address ranges, config schema, optional apkPath validation and mixed route rejection.'

@@ -35,6 +35,8 @@ public sealed partial class PremiumRouletteService
         store.BindTemporaryVipClock(clock);
         return store.Commit(data =>
         {
+            if (!data.Operations.TryGetValue(key, out var saved))
+                throw Reject(ResultCode.ActivityUnavailable, "本地钻石付费转盘已下线。");
             if (data.WeekendDiamondRouletteActivation is not { } activation)
                 throw Reject(ResultCode.ActivityUnavailable, "周末钻石转盘规则尚未启用。");
             var account = WorldService.RequireAccount(data, accountId);
@@ -46,54 +48,14 @@ public sealed partial class PremiumRouletteService
                 throw new InvalidDataException("Weekend diamond roulette clock predates activation or a saved role observation.");
             ResourceRecovery.Settle(world, now);
             // A prior paid request replays across day/week boundaries without spending, drawing or appending again.
-            if (data.Operations.TryGetValue(key, out var saved))
-            {
-                if (saved.RequestSha256 != hash) throw Reject(ResultCode.RequestConflict, "操作编号已用于其他活动参数。");
-                if (saved.ReceiptFormat != WeekendDiamondVersion) throw new InvalidDataException("Weekend diamond replay lacks its signed paid draw receipt.");
-                var replay = ExecuteActivityActionResponse.Parser.ParseFrom(saved.Response);
-                _rewards.Value.Reconcile(replay.Grant, world);
-                replay.Replayed = true;
-                RefreshHome(data, world, now);
-                account.World = world.ToByteArray();
-                return replay;
-            }
-            var window = RequireWeekendOpen(data, request.WindowId, now);
-            if (WeekendDiamondHistory(data).Any(row => row.Owner == accountId && row.Fact.DayId == DayId(now) && row.Fact.TierId == tier))
-                throw Reject(ResultCode.ActivityUnavailable, "今日该档周末钻石抽奖已购买。");
-            var cost = WeekendDiamondCost(tier);
-            var diamonds = world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 3);
-            if (diamonds.Balance < cost) throw Reject(ResultCode.ShopCurrencyNotEnough, "钻石不足以购买该档周末抽奖。");
-            var pool = WeekendRouletteCatalog.Shared.Pools[checked((int)tier - 1)];
-            var roll = _draw(pool.TotalWeight);
-            var prize = pool.Select(roll);
-            var diamondsBefore = diamonds.Balance;
-            diamonds.Balance -= cost;
-            var awardBefore = prize.Reward.RewardType == 4
-                ? world.Inventory.Baseline.Items.SingleOrDefault(row => row.ItemId == prize.Reward.DefinitionId)?.Quantity ?? 0
-                : world.Wallet.Baseline.Currencies.SingleOrDefault(row => row.CurrencyId == prize.Reward.CurrencyId)?.Balance ?? 0;
-            var role = world.Profile.Baseline.Role;
-            var protagonist = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).Single(hero => hero.HeroInstanceId == 1);
-            var color = _rewards.Value.Growth.PartnerBattle.Appearance(protagonist.HeroDefinitionId, protagonist.BreakthroughLevel, protagonist.AscensionLevel).DisplayQuality;
-            var fact = new WeekendDiamondRouletteDraw(WeekendDiamondSourceSha256, window.Id, DayId(now), tier,
-                cost, diamondsBefore, pool.TotalWeight, roll, prize.Slot, awardBefore, role.Name, color);
-            var response = new ExecuteActivityActionResponse
-            {
-                OpId = request.OpId, ActivityId = ActivityId, WindowId = window.Id, ActionKind = request.ActionKind,
-                ActionId = request.ActionId, ActionCount = 1, RuleId = request.RuleId, DrawSlot = prize.Slot,
-                Grant = _rewards.Value.Grant(account, world, now, [prize.Reward.Summary()])
-            };
-            var operation = new OperationRecord
-            {
-                RequestSha256 = hash, Response = response.ToByteArray(), CommittedAtMs = at, ReceiptFormat = WeekendDiamondVersion,
-                ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256,
-                WeekendDiamondRouletteDraw = fact
-            };
-            ValidateWeekendDiamondOperation(operation, key, (ushort)CommandId.ExecuteActivityAction);
-            data.Operations.Add(key, operation);
-            FormationReceiptPolicy.AddCurrent(data, key, operation);
+            if (saved.RequestSha256 != hash) throw Reject(ResultCode.RequestConflict, "操作编号已用于其他活动参数。");
+            if (saved.ReceiptFormat != WeekendDiamondVersion) throw new InvalidDataException("Weekend diamond replay lacks its signed paid draw receipt.");
+            var replay = ExecuteActivityActionResponse.Parser.ParseFrom(saved.Response);
+            _rewards.Value.Reconcile(replay.Grant, world);
+            replay.Replayed = true;
             RefreshHome(data, world, now);
             account.World = world.ToByteArray();
-            return response;
+            return replay;
         });
     }
 

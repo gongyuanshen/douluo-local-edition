@@ -42,7 +42,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
         RequireSelection(request.Mode,request.HeroInstanceIds);
         PartnerRecoveryMigration.RequireActive(data);
         var(account,world,_,partners,_)=heroes.ReadRole(data,accountId);
-        var plan=Plan(PartnerInvestmentLedger.CurrentHistory(data),account,world,partners,request.Mode,request.HeroInstanceIds.ToArray());
+        var plan=Plan(new(PartnerInvestmentLedger.CurrentHistory(data)),account,world,partners,request.Mode,request.HeroInstanceIds.ToArray());
         var expiry=checked((ulong)clock.GetUtcNow().AddMinutes(5).ToUnixTimeMilliseconds());
         var quote=new PartnerRecoveryPreview(PreviewVersion,accountId,request.Mode,request.HeroInstanceIds.ToArray(),expiry,
             Fingerprint(PreviewVersion,account,world,partners,plan,OperationKeys(data,accountId,plan,PreviewVersion)));
@@ -71,7 +71,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
                 return Replay(data,data.Operations[priorKey].PartnerRecovery!);
             var now=clock.GetUtcNow();var quote=ReadQuote(data,accountId,request.PreviewToken,now);
             var(account,world,_,partners,_)=heroes.ReadRole(data,accountId,projectionTime:now);
-            var plan=Plan(PartnerInvestmentLedger.CurrentHistory(data),account,world,partners,quote.Mode,quote.HeroIds);
+            var plan=Plan(new(PartnerInvestmentLedger.CurrentHistory(data)),account,world,partners,quote.Mode,quote.HeroIds);
             var operationKeys=OperationKeys(data,accountId,plan,quote.Version);
             if(quote.Fingerprint!=Fingerprint(quote.Version,account,world,partners,plan,operationKeys))throw Reject(ResultCode.RequestConflict,"Partner recovery state, placement, investment or capacity changed; preview again.");
             var worldBefore=world.ToByteArray();var partnersBefore=partners.ToByteArray();var cultivationBefore=CaptureCultivation(account);
@@ -111,7 +111,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
                     Quantity=RequireRow(world.Inventory.Baseline.Items.Where(item=>item.ItemId==id),key,$"after recovery refunded item {id}").Quantity})}};
             return response;
     }
-    private PartnerRecoveryPlan Plan(KeyValuePair<string,OperationRecord>[] history,AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,HeroRecoveryMode mode,ulong[] ids)
+    private PartnerRecoveryPlan Plan(PartnerInvestmentLedger.HistoryPrefix prefix,AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,HeroRecoveryMode mode,ulong[] ids)
     {
         RequireSelection(mode,ids);
         foreach(var id in ids)
@@ -124,7 +124,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
             if(mode==HeroRecoveryMode.Rebirth&&definition.Color is not(5 or 6)&&PartnerDevelopmentService.Pristine(hero,partners.States.Single(x=>x.HeroInstanceId==id),account))
                 throw Reject(ResultCode.UnsupportedCommand,"This source partner has no cultivation to reset.");
         }
-        var prefix=new PartnerInvestmentLedger.HistoryPrefix(history);
+
         var paid=PartnerInvestmentLedger.PrepareHistory(prefix,account,world,partners,ids);
         if(paid.Consumed.Any(x=>x.UnknownHistory.Length!=0))throw Reject(ResultCode.RequestConflict,"Recovery history is unproved: "+string.Join(";",paid.Consumed.SelectMany(x=>x.UnknownHistory)));
         var refunds=paid.Refunds.ToList();var claims=paid.Claims.ToList();var materialReturns=new List<PartnerLevelMaterialReturn>();
@@ -246,7 +246,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
             var request=ConfirmHeroRecoveryRequest.Parser.ParseFrom(receipt.Request);ValidateCommitted(data,record,request.OperationId,receipt.AccountId);
             var quote=JsonSerializer.Deserialize<PartnerRecoveryPreview>(request.PreviewToken.Span[..^32])!;
             var account=FrozenAccount(receipt);var world=ReadRecoveryWorld(receipt.WorldBefore,key,"before recovery");var partners=ReadRecoveryPartners(receipt.PartnersBefore,key,"before recovery");
-            var plan=Plan(history[..index],account,world,partners,quote.Mode,quote.HeroIds);
+            var plan=Plan(new(history[..index]),account,world,partners,quote.Mode,quote.HeroIds);
             if(!JsonSerializer.SerializeToUtf8Bytes(plan).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(receipt.Plan))||quote.Fingerprint!=Fingerprint(quote.Version,account,world,partners,plan,receipt.AccountOperationKeysBefore))
                 throw new InvalidDataException("Recovery plan differs from exact source bodies, original unpaid inputs, direct material snapshots or frozen preview.");
             var response=Apply(account,world,partners,plan,DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs),key);

@@ -98,10 +98,11 @@ public static class LuckyDrawMigration
         {
             if (data.Operations.Values.Any(row =>
                     LuckyDrawService.IsReceipt(row) ||
-                    LuckyDrawService.IsBoxUseReceipt(row) ||
+                    (LuckyDrawService.IsBoxUseReceipt(row) && row.LuckyDrawBoxUseReceipt?.HomePublicationRetired != true) ||
                     row.LuckyDrawStageDrop is not null ||
                     (row.PrivilegeSweepAudit?.Runs.Any(r => r.LuckyDrawDrop is not null) ?? false)))
                 throw new InvalidDataException("LuckyDraw receipt or stage-drop audit exists without explicit domain activation.");
+            LuckyDrawService.ValidateState(data);
             return;
         }
         ValidateActivation(data, activation);

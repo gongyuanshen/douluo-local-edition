@@ -104,7 +104,7 @@ public sealed partial class VoucherCommerceService(LocalStore store, TimeProvide
             return new PurchaseWithVouchersResponse { Mutation = mutation };
         }, data =>
         {
-            var now = clock.GetUtcNow();
+            var now = store.TemporaryVipMutationTime();
             RequirePurchaseTime(data, now);
             var account = WorldService.RequireAccount(data, owner);
             var world = WorldService.ReadSavedWorld(account);
@@ -136,6 +136,7 @@ public sealed partial class VoucherCommerceService(LocalStore store, TimeProvide
             ValidateOperation(record, key, Command);
             data.Operations.Add(key, record);
             store.RegisterFinalReceipt(data, key, record);
+            TemporaryVipService.CreditVoucherPurchase(store, data, account, world, key, now, result.Mutation);
             return result;
         });
     }

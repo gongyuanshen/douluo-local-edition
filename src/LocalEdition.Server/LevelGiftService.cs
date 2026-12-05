@@ -71,7 +71,7 @@ public sealed partial class LevelGiftService
                     RewardType = reward.RewardType, Quantity = reward.Quantity
                 }) }
             });
-            detail.Tiers.Add(ProjectDiamond(data, account, world, now, ProjectExchange(data, account, world, now, tiers)));
+            detail.Tiers.Add(ProjectExchange(data, account, world, now, tiers));
             return new GetHomeActivityDetailResponse { LevelGift = detail };
         });
     }

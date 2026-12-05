@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Redeem.V1;
+using DLHH.Protocol.Resource.V1;
 using Google.Protobuf;
 
 namespace LocalEdition.Server;
@@ -13,16 +14,17 @@ namespace LocalEdition.Server;
 public sealed record VoucherRedemptionTransaction(ulong Owner, uint HomeZoneId, string CodeSha256,
     uint[] ZoneIds, ulong Amount, long StartsAtMs, long ExpiresAtMs, ulong PreviousBalance);
 
-public sealed class VoucherRedemptionService(LocalStore store, TimeProvider clock, string catalogRoot)
+public sealed partial class VoucherRedemptionService(LocalStore store, TimeProvider clock, string catalogRoot)
 {
     public const string CatalogFileName = "voucher-redeem-codes.json";
     internal const string Version = "local-voucher-redemption-v1";
     internal const ushort Command = 34;
     // The original native economy store cannot project a larger balance.
     internal const ulong BalanceLimit = int.MaxValue;
-    private sealed record CodeRule(uint[] ZoneIds, ulong Amount, long StartsAtMs, long ExpiresAtMs);
+    private sealed record CodeRule(uint[] ZoneIds, ulong Amount, long StartsAtMs, long ExpiresAtMs, ResourceRewardSummary[]? Gifts);
     private sealed record Config(byte[] ExactBytes, FrozenDictionary<string, CodeRule> Rules);
     private Config? _config;
+    private readonly Lazy<AcquisitionRewards> _giftRewards = new(() => new(catalogRoot));
 
     public RedeemCodeResponse Redeem(ulong owner, uint homeZoneId, RedeemCodeRequest request, ReadOnlySpan<byte> wire)
     {
@@ -30,7 +32,7 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
         var code = request.Code.Trim();
         if (request.OpId.Length != 16 || code.Length == 0 || !canonical.Equals(request) ||
             !wire.SequenceEqual(canonical.ToByteArray()))
-            throw Reject(ResultCode.RedeemCodeInvalid, "代金券兑换码请求无效。");
+            throw Reject(ResultCode.RedeemCodeInvalid, "兑换码请求无效。");
 
         if (CrossRoleKey.Decode(owner).ZoneId != homeZoneId)
             throw new InvalidDataException("Voucher session role is not bound to its selected home zone.");
@@ -44,9 +46,16 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
         {
             if (!data.Operations.TryGetValue(key, out var operation)) return null;
             var account = RequireRole(data, owner);
+            if (operation.ReceiptFormat == GiftVersion)
+            {
+                var gift = ValidateGiftReceipt(operation, key);
+                CheckReplay(operation, requestSha, gift.CodeSha256, codeSha);
+                var world = WorldService.ReadSavedWorld(account);
+                ResourceRecovery.SettleCurrent(world, clock.GetUtcNow());
+                return GiftResponse(gift.Rewards, world, replayed: true);
+            }
             var fact = ValidateReceipt(operation, key);
-            if (operation.RequestSha256 != requestSha || fact.CodeSha256 != codeSha)
-                throw Reject(ResultCode.RequestConflict, "操作编号已用于其他兑换码。");
+            CheckReplay(operation, requestSha, fact.CodeSha256, codeSha);
             var replay = RedeemCodeResponse.Parser.ParseFrom(operation.Response);
             // Original clients apply the absolute balance even on a replay.
             replay.Rewards.Single().Voucher.AccountBalance = account.VoucherBalance;
@@ -56,17 +65,22 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
         {
             var account = RequireRole(data, owner);
             var rule = FindCode(Path.Combine(catalogRoot, CatalogFileName), code);
-            var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
+            var at = clock.GetUtcNow();
+            var now = at.ToUnixTimeMilliseconds();
+            var kind = rule.Gifts is null ? "代金券兑换码" : "礼包码";
             if (!rule.ZoneIds.Contains(homeZoneId))
-                throw Reject(ResultCode.RedeemCodeInactive, "此代金券兑换码不适用于角色归属区服。");
+                throw Reject(ResultCode.RedeemCodeInactive, $"此{kind}不适用于角色归属区服。");
             if (now < rule.StartsAtMs)
-                throw Reject(ResultCode.RedeemCodeInactive, "此代金券兑换码尚未生效。");
+                throw Reject(ResultCode.RedeemCodeInactive, $"此{kind}尚未生效。");
             if (now >= rule.ExpiresAtMs)
-                throw Reject(ResultCode.RedeemCodeInactive, "此代金券兑换码已过期。");
+                throw Reject(ResultCode.RedeemCodeInactive, $"此{kind}已过期。");
             var used = ActivityReceiptReadIndex.VoucherCodes(data);
             if (used is not null ? used.Contains((owner, codeSha)) : data.Operations.Values.Any(o =>
-                o.VoucherRedemptionTransaction is { } prior && prior.Owner == owner && prior.CodeSha256 == codeSha))
-                throw Reject(ResultCode.RedeemCodeUsed, "此角色已使用此代金券兑换码。");
+                o.VoucherRedemptionTransaction is { } prior && prior.Owner == owner && prior.CodeSha256 == codeSha ||
+                o.GiftCodeRedemptionTransaction is { } gift && gift.Owner == owner && gift.CodeSha256 == codeSha))
+                throw Reject(ResultCode.RedeemCodeUsed, $"此角色已使用此{kind}。");
+            if (rule.Gifts is { } gifts)
+                return CommitGift(data, account, owner, homeZoneId, rule, gifts, requestSha, codeSha, key, at);
             if (account.VoucherBalance > BalanceLimit - rule.Amount)
                 throw Reject(ResultCode.ItemResourceAtLimit, "代金券余额达到上限，未领取。");
 
@@ -86,17 +100,21 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
     }
 
     internal static bool IsReceipt(OperationRecord record) =>
-        record.ReceiptFormat == Version || record.VoucherRedemptionTransaction is not null;
+        record.ReceiptFormat is Version or GiftVersion ||
+        record.VoucherRedemptionTransaction is not null || record.GiftCodeRedemptionTransaction is not null;
 
     internal static void ValidateOperation(OperationRecord record, string key, ushort command)
     {
-        if (command == Command || IsReceipt(record)) _ = ValidateReceipt(record, key);
+        if (command != Command && !IsReceipt(record)) return;
+        if (record.ReceiptFormat == GiftVersion) _ = ValidateGiftReceipt(record, key);
+        else _ = ValidateReceipt(record, key);
     }
 
     internal static void ValidateState(SaveData data, FormationReceiptAudit audit)
     {
         var balances = new Dictionary<ulong, (ulong Balance, long At)>();
         var codes = new HashSet<(ulong Owner, string CodeSha256)>();
+        var giftOwners = new HashSet<ulong>();
         foreach (var entry in audit.CurrentReceipts)
         {
             var operation = data.Operations[entry.OperationKey];
@@ -104,6 +122,14 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
             long delta;
             if (entry.Command == Command)
             {
+                if (operation.ReceiptFormat == GiftVersion)
+                {
+                    var gift = ValidateGiftReceipt(operation, entry.OperationKey);
+                    if (!codes.Add((gift.Owner, gift.CodeSha256)))
+                        throw new InvalidDataException("Gift receipt sequence repeats a redemption code.");
+                    giftOwners.Add(gift.Owner);
+                    continue;
+                }
                 var fact = ValidateReceipt(operation, entry.OperationKey);
                 if (!codes.Add((fact.Owner, fact.CodeSha256)))
                     throw new InvalidDataException("Voucher receipt sequence repeats a redemption code.");
@@ -130,17 +156,18 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
         foreach (var account in data.Accounts)
         {
             var recorded = balances.Remove(account.AccountId, out var ending);
-            if (account.VoucherBalance != ending.Balance || (recorded && account.World is null))
+            if (account.VoucherBalance != ending.Balance || ((giftOwners.Remove(account.AccountId) || recorded) && account.World is null))
                 throw new InvalidDataException("Voucher balance or role differs from the signed redemption and claim history.");
         }
-        if (balances.Count != 0)
-            throw new InvalidDataException("A signed voucher receipt belongs to a missing role.");
+        if (balances.Count != 0 || giftOwners.Count != 0)
+            throw new InvalidDataException("A signed redemption receipt belongs to a missing role.");
         ActivityReceiptReadIndex.RecordVoucherCodes(data, codes);
     }
 
     private static VoucherRedemptionTransaction ValidateReceipt(OperationRecord operation, string key)
     {
         if (operation.ReceiptFormat != Version || operation.VoucherRedemptionTransaction is not { } fact ||
+            operation.GiftCodeRedemptionTransaction is not null ||
             key.Split('/') is not [var owner, "34", { Length: 32 } op] || !UpperHex(op, 32) ||
             owner != fact.Owner.ToString(CultureInfo.InvariantCulture) ||
             !CrossRoleKey.TryDecode(fact.Owner, out var zone, out _, out _) || zone != fact.HomeZoneId ||
@@ -152,6 +179,12 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
             !operation.Response.AsSpan().SequenceEqual(Grant(fact.Amount, fact.PreviousBalance + fact.Amount).ToByteArray()))
             throw new InvalidDataException("Voucher redemption receipt lost its exact role, source, timing or balance facts.");
         return fact;
+    }
+
+    private static void CheckReplay(OperationRecord operation, string requestSha, string savedCodeSha, string codeSha)
+    {
+        if (operation.RequestSha256 != requestSha || savedCodeSha != codeSha)
+            throw Reject(ResultCode.RequestConflict, "操作编号已用于其他兑换码。");
     }
 
     private CodeRule FindCode(string path, string candidate)
@@ -216,7 +249,7 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
         }
     }
 
-    private static FrozenDictionary<string, CodeRule> ParseCodes(byte[] bytes)
+    private FrozenDictionary<string, CodeRule> ParseCodes(byte[] bytes)
     {
         using var catalog = JsonDocument.Parse(bytes);
         RequireFields(catalog.RootElement, root: true);
@@ -226,12 +259,13 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
             RequireFields(row, root: false);
             var code = row.GetProperty("code").GetString();
             var zones = row.GetProperty("zoneIds").EnumerateArray().Select(value => value.GetUInt32()).ToArray();
-            var amount = row.GetProperty("amount").GetUInt64();
+            var amount = row.TryGetProperty("amount", out var voucher) ? voucher.GetUInt64() : 0;
+            var gifts = row.TryGetProperty("rewards", out var rewards) ? ParseGifts(rewards) : null;
             var starts = ExplicitTime(row.GetProperty("startsAt"));
             var expires = ExplicitTime(row.GetProperty("expiresAt"));
             if (string.IsNullOrWhiteSpace(code) || code != code.Trim() ||
-                !ValidZones(zones) || amount is 0 or > BalanceLimit || starts <= 0 || expires <= starts ||
-                !rules.TryAdd(code, new(zones, amount, starts, expires)))
+                !ValidZones(zones) || (gifts is null && amount is (0 or > BalanceLimit)) || starts <= 0 || expires <= starts ||
+                !rules.TryAdd(code, new(zones, amount, starts, expires, gifts)))
                 throw new InvalidDataException("Voucher code settings have invalid or duplicate identity, zones, amount or expiry.");
         }
         return rules.ToFrozenDictionary(StringComparer.Ordinal);
@@ -252,6 +286,7 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
                 : property.NameEquals("amount"u8) ? 4
                 : property.NameEquals("startsAt"u8) ? 8
                 : property.NameEquals("expiresAt"u8) ? 16
+                : property.NameEquals("rewards"u8) ? 32
                 : 0;
             if (field == 0)
             {
@@ -263,7 +298,7 @@ public sealed class VoucherRedemptionService(LocalStore store, TimeProvider cloc
                 throw new InvalidDataException(shapeError);
             seen |= field;
         }
-        if (seen != (root ? 1 : 31))
+        if (root ? seen != 1 : seen is not (31 or 59))
             throw new InvalidDataException(shapeError);
     }
 

@@ -44,7 +44,8 @@ public sealed record LuckyDrawBoxUseReceipt(
     byte[] WireRequest,
     byte[] BeforeAccount,
     string AfterWorldSha256,
-    string AfterPartnersSha256);
+    string AfterPartnersSha256,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HomePublicationRetired = null);
 
 public sealed record LuckyDrawStageDropAudit(
     string RuleVersion,

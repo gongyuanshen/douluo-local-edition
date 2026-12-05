@@ -15,6 +15,7 @@ namespace LocalEdition.Server;
 public sealed partial class AncientRuinsService
 {
     public const string ReceiptFormat="ancient-ruins-receipt-v1";
+    private const int RankingCombatPowerField=8;
     private readonly LocalStore store;
     private readonly TimeProvider clock;
     private readonly AncientRuinsCatalog catalog;
@@ -60,15 +61,27 @@ public sealed partial class AncientRuinsService
     public ListAncientRuinsRankingsResponse ListRankings(ulong accountId,ListAncientRuinsRankingsRequest request)
     {
         if(!request.Equals(new ListAncientRuinsRankingsRequest()))throw Reject(ResultCode.BadPayload,"Ancient-ruins ranking query has unknown fields.");
+        if(AncientRuinsRankingEntry.Descriptor.FindFieldByNumber(RankingCombatPowerField) is not null)
+            throw new InvalidDataException("The installed ancient-ruins rank protocol already owns field 8.");
         var data=store.Read();Gate(World(Account(data,accountId)));var result=new ListAncientRuinsRankingsResponse{BusinessDay=Day(clock.GetUtcNow())};
         var rows=data.Accounts.Where(a=>a.AncientRuins is not null).OrderByDescending(a=>a.AncientRuins!.HighestScore).ThenBy(a=>a.AccountId).ToArray();
         var equipmentHistory=new SoulCoreBattleRoleInputs.BeforeCurrentAction(data);
         for(var index=0;index<rows.Length;index++){
             var row=rows[index];var world=World(row);var main=battle.PrepareCurrentBattlePlayersWithEquipmentKeys(data,row,world,clock.GetUtcNow(),equipmentHistory.EquipmentKeys(row.AccountId),dressPvp:true).Single(a=>a.HiddenWeapon is null&&a.Hero.HeroInstanceId==1);
             var entry=new AncientRuinsRankingEntry{Rank=checked((uint)index+1),PlayerId=row.AccountId,PlayerName=world.Profile.Baseline.Role.Name,AvatarId=world.Profile.Baseline.Role.AvatarId,Level=world.Profile.Baseline.Role.Level,Quality=main.DisplayQuality,HighestScore=row.AncientRuins!.HighestScore};
+            WriteRankingCombatPower(entry,world.Formation.Baseline.CombatPower);
             result.Entries.Add(entry);if(row.AccountId==accountId)result.Mine=entry.Clone();
         }
         return result;
+    }
+
+    private static void WriteRankingCombatPower(AncientRuinsRankingEntry entry,ulong power)
+    {
+        // The pinned APK Protocol has fields 1–7; preserve its ABI and append power only to the live ranking reply.
+        var wire=new byte[CodedOutputStream.ComputeTagSize(RankingCombatPowerField)+CodedOutputStream.ComputeUInt64Size(power)];
+        using var output=new CodedOutputStream(wire);
+        output.WriteTag(RankingCombatPowerField,WireFormat.WireType.Varint);output.WriteUInt64(power);output.CheckNoSpaceLeft();
+        entry.MergeFrom(wire);
     }
 
     private BattleResult Reduce(SaveData history,AccountRecord account,EnterWorldResponse world,ExecuteAncientRuinsRequest request,DateTimeOffset now,Func<int,int> rewardRandom,Func<int,int> combatRandom,SoulCoreBattleRoleInputs.HistorySelection? historyKeys,out DungeonBattleActorSnapshot[] actorInputs,IReadOnlyList<string>? equipmentKeys=null)

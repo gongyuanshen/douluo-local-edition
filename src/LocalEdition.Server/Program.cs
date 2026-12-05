@@ -59,6 +59,7 @@ if (DailyDungeonMigration.TryRun(args)) return;
 if (PeakRoadMigration.TryRun(args)) return;
 if (SausageFeastMigration.TryRun(args)) return;
 if (FestivalActivityMigration.TryRun(args)) return;
+if (BanxiaRetirement.TryRun(args, catalogRoot)) return;
 if (NightMarketMigration.TryRun(args)) return;
 if (NightMarketBuffMigration.TryRun(args)) return;
 if (VoucherChainMigration.TryRun(args)) return;
@@ -93,6 +94,8 @@ if (DragonLegendBotFillMigration.TryRun(args)) return;
 if (WorldBossGuildMigration.TryRun(args)) return;
 if (SoulCoreMigration.TryRun(args,catalogRoot))return;
 if (PartnerRecoveryMigration.TryRun(args))return;
+if (PartnerStarRetirement.TryRun(args,catalogRoot))return;
+if (PartnerStarCrossRetirement.TryRun(args, catalogRoot)) return;
 if (RecruitU06Migration.TryRun(args))return;
 if (BeastMigration.TryRun(args, catalogRoot)) return;
 if (WorldBossMigration.TryRun(args,catalogRoot)) return;
@@ -117,10 +120,12 @@ if (args.Contains("--initialize-store", StringComparer.Ordinal))
     Console.WriteLine($"Created independent local save at {savePath}");
     return;
 }
+CheckpointMaintenance.OptimizeBeforeServe(savePath, backupRoot, catalogRoot, writerLease);
 var store = LocalStore.Open(savePath);
 using var crossHostLease = CrossHostWriterLeases.Acquire(store);
 if (CrossWorldStore.RecoverPendingBatch(store))
     store = LocalStore.Open(savePath);
+PartnerStarCrossRetirement.RequireReady(store);
 AccountService accounts;
 WorldService worlds;
 ShopService shop;

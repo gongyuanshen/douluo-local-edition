@@ -721,7 +721,7 @@ public static class SevenDayRebateSpending
             var hegTx = record.HegemonyHomeAction ?? throw Missing("259 CrossServerHegemony source");
             return hegTx.DiamondSpent;
         }
-        if (record.ReceiptFormat is BeastCatalog.Version or BeastService.CoreContextReceiptFormat or SourceSalesService.Version or TitleAcquisitionService.ReceiptFormat or PartnerStarService.Version or FunAnswerRules.Version or CrossFieldFightService.Version) return 0;
+        if (record.ReceiptFormat is BeastCatalog.Version or BeastService.CoreContextReceiptFormat or SourceSalesService.Version or TitleAcquisitionService.ReceiptFormat or PartnerStarService.Version or PartnerStarRetirement.Version or FunAnswerRules.Version or CrossFieldFightService.Version) return 0;
         throw Missing("259 feature format");
     }
 
@@ -733,7 +733,7 @@ public static class SevenDayRebateSpending
     private static bool KnownNonSpendingFormat(ushort command, string? format) => format is null || (command, format) switch
     {
         (155, SevenDayRebateCatalog.Version) => true,
-        (VoucherRedemptionService.Command, VoucherRedemptionService.Version) => true,
+        (VoucherRedemptionService.Command, VoucherRedemptionService.Version or VoucherRedemptionService.GiftVersion) => true,
         (201 or 223 or 261, SoulCoreService.ReceiptFormat or SoulCoreService.BattleReceiptFormat) => true,
         (72, TitleService.ReceiptFormat or TitleService.LegacyReceiptFormat) => true,
         (266, TitleService.BadgeReceiptFormat) => true,

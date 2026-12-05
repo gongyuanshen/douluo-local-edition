@@ -18,16 +18,22 @@ internal sealed class SaveCheckpointStorage
     private const int MaxEmbeddedBytes = 32768;
     private const int MaxPointerLength = 65536;
     private const string Domain = "douluo-local-checkpoint-v1";
+    private const string HistoryDomain = "douluo-local-checkpoint-history-v3";
+    internal const int HistoryGrowthThreshold = 128 * 1024 * 1024;
     private const string ArchiveDomain = "douluo-local-checkpoint-social-v2";
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record Root(string Format, string Store, ulong Sequence, string Checkpoint, int CheckpointLength,
         string[] Deltas, string Snapshot, int SnapshotLength, string Signature,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, byte[]>? Embedded = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ArchiveParts? SocialArchive = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ArchiveParts? SocialArchive = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? HistoryDictionary = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? HistoryBaseLength = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PortableMinified = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ZoneCatalogEntry[]? HistoryZones = null);
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record ArchiveParts(string Hot, string Cold, string Manifest, long CutoffMs);
-    private sealed record Generation(Root Root, byte[] Wire, ReadOnlyMemory<byte> Snapshot);
+    private sealed record Generation(Root Root, byte[] Wire, ReadOnlyMemory<byte> Snapshot, HistorySnapshotDictionary? Dictionary);
     private sealed record CompactionResult(Root? Checkpoint, ExceptionDispatchInfo? Failure);
     private sealed record Compaction(Root Origin, TaskCompletionSource<CompactionResult> Written);
 
@@ -54,14 +60,19 @@ internal sealed class SaveCheckpointStorage
         new(path, authority, Materialize(path, wire, authority));
 
     internal static byte[] ValidatePublishedRoot(string logicalTarget, string pointerFile, FormationReceiptAuthority authority) =>
-        Materialize(logicalTarget, ReadRootWire(pointerFile), authority).Snapshot.ToArray();
+        Portable(Materialize(logicalTarget, ReadRootWire(pointerFile), authority));
+
+    internal HistorySnapshotDictionary? HistoryDictionary => _head.Dictionary;
+
+    private static byte[] Portable(Generation state) => state.Dictionary is { } dictionary
+        ? LocalStore.ExpandHistorySnapshot(state.Snapshot, dictionary, state.Root.PortableMinified == true) : state.Snapshot.ToArray();
 
     internal ReadOnlyMemory<byte> Snapshot => _head.Snapshot;
 
     internal byte[] Export()
     {
         CheckPublishedRoot();
-        return Materialize(_path, _head.Wire, _authority).Snapshot.ToArray();
+        return Portable(Materialize(_path, _head.Wire, _authority));
     }
 
     internal static byte[] StageActivation(string path, byte[] exactSnapshot, FormationReceiptAuthority authority)
@@ -69,6 +80,37 @@ internal sealed class SaveCheckpointStorage
         var checkpoint = WriteSegment(path, exactSnapshot);
         return Seal(new Root(Domain, authority.StoreIdentity, 1, checkpoint, exactSnapshot.Length,
             [], checkpoint, exactSnapshot.Length, ""), authority);
+    }
+
+    // Called only under the single writer or complete group leases. Segments are installed
+    // first; the existing single-root or cross-journal publisher commits the returned pointer.
+    internal static byte[] StageHistoryRoot(string path, SaveCheckpointStorage? old, FormationReceiptAuthority authority,
+        HistorySnapshotDictionary? dictionary, ReadOnlyMemory<byte> encoded, string portableSha, bool minified, ZoneCatalogEntry[]? zones)
+    {
+        var prior = old?._head.Root;
+        var anchor = dictionary is null ? null : WriteSegment(path, dictionary.Wire);
+        var digest = Hash(encoded.Span);
+        // The historic v2 reader only reconstructs indented portable JSON. A restored
+        // minified save has no old v2 encoding; unpack it as complete ordinary v1.
+        var archive = (dictionary is not null || !minified) && prior?.SocialArchive is { } a ? WriteArchive(path, encoded, authority.StoreIdentity, a.CutoffMs, dictionary) : null;
+        if (archive is null) _ = WriteSegment(path, encoded, digest);
+        var format = dictionary is not null ? HistoryDomain : archive is not null ? ArchiveDomain : Domain;
+        var root = new Root(format, authority.StoreIdentity, checked((prior?.Sequence ?? 0) + 1), digest, encoded.Length,
+            [], digest, encoded.Length, "", SocialArchive: archive, HistoryDictionary: anchor,
+            HistoryBaseLength: dictionary is null ? null : encoded.Length, PortableMinified: dictionary is not null && minified ? true : null, HistoryZones: dictionary is null ? null : zones ?? []);
+        var wire = Seal(root, authority);
+        if (Hash(Portable(Materialize(path, wire, authority))) != portableSha)
+            throw new InvalidDataException("Staged history storage does not reproduce the exact current portable save.");
+        return wire;
+    }
+
+    internal static (long Growth, ZoneCatalogEntry[]? Zones) HistorySchedule(string path)
+    {
+        if (!HasPointer(path)) return (new FileInfo(path).Length, null);
+        var authority = FormationReceiptPolicy.LoadAuthority(path)
+            ?? throw new InvalidDataException("Checkpoint storage requires its independent formation authority.");
+        var root = VerifyRoot(ReadRootWire(path), authority);
+        return ((long)root.SnapshotLength - (root.HistoryBaseLength ?? 0), root.HistoryZones);
     }
 
     // Offline opt-in only: the caller acquires the writer leases, verifies the portable
@@ -84,14 +126,16 @@ internal sealed class SaveCheckpointStorage
             throw new InvalidDataException("Social archive cutoff must advance on an explicit refresh.");
         ReadOnlyMemory<byte> snapshot = old?.Snapshot ?? File.ReadAllBytes(path);
         var digest = Hash(snapshot.Span);
-        if (!string.Equals(backedUpSnapshotSha256, digest, StringComparison.OrdinalIgnoreCase))
+        var portable = old?.Dictionary is { } d ? LocalStore.ExpandHistorySnapshot(snapshot, d, old.Root.PortableMinified == true) : snapshot;
+        if (!string.Equals(backedUpSnapshotSha256, Hash(portable.Span), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Social archive activation requires the exact backed-up portable snapshot SHA256.");
-        _ = LocalStore.ValidateSnapshot(snapshot.Span, authority, requireAuthority: true);
-        var parts = WriteArchive(path, snapshot, authority.StoreIdentity, cutoffMs);
-        var root = new Root(ArchiveDomain, authority.StoreIdentity, checked((old?.Root.Sequence ?? 0) + 1), digest, snapshot.Length,
-            [], digest, snapshot.Length, "", SocialArchive: parts);
+        _ = LocalStore.ValidateSnapshot(portable.Span, authority, requireAuthority: true);
+        var parts = WriteArchive(path, snapshot, authority.StoreIdentity, cutoffMs, old?.Dictionary);
+        var root = new Root(old?.Dictionary is null ? ArchiveDomain : HistoryDomain, authority.StoreIdentity, checked((old?.Root.Sequence ?? 0) + 1), digest, snapshot.Length,
+            [], digest, snapshot.Length, "", SocialArchive: parts, HistoryDictionary: old?.Root.HistoryDictionary, HistoryBaseLength: old?.Root.HistoryBaseLength, PortableMinified: old?.Root.PortableMinified, HistoryZones: old?.Root.HistoryZones);
         var wire = Seal(root, authority);
-        _ = Materialize(path, wire, authority);
+        if (Hash(Portable(Materialize(path, wire, authority))) != backedUpSnapshotSha256.ToUpperInvariant())
+            throw new InvalidDataException("Archived social mail did not reproduce the current portable snapshot.");
         return wire;
     }
 
@@ -129,7 +173,7 @@ internal sealed class SaveCheckpointStorage
         CheckPublishedRoot();
         if (_head.Root.SocialArchive is not null && _prewrite is not null)
             throw new InvalidOperationException("Reopen this store offline before pruning an archive with a reserved prewrite.");
-        _ = Materialize(_path, _head.Wire, _authority);
+        _ = Portable(Materialize(_path, _head.Wire, _authority));
         var active = ExternalSegments(_head.Root).ToHashSet(StringComparer.Ordinal);
         var removed = 0;
         foreach (var path in Directory.EnumerateFiles(OwnedSegmentDirectory(_path), "*.part"))
@@ -165,6 +209,7 @@ internal sealed class SaveCheckpointStorage
         if (_prewrite is not { } plan) return current;
         var basis = plan.Origin;
         var sameBranch = current.Checkpoint == basis.Checkpoint && current.SocialArchive == basis.SocialArchive &&
+            current.HistoryDictionary == basis.HistoryDictionary && current.HistoryBaseLength == basis.HistoryBaseLength &&
             current.Deltas.Length >= basis.Deltas.Length && current.Deltas.AsSpan(0, basis.Deltas.Length).SequenceEqual(basis.Deltas);
         var mustRebase = sameBranch && current.Deltas.Length == MaxDeltas;
 
@@ -184,7 +229,7 @@ internal sealed class SaveCheckpointStorage
         if (!mustRebase) return current;
 
         var checkpoint = written ?? throw new InvalidDataException("A prewritten checkpoint did not produce its complete base.");
-        _ = ReadCheckpoint(_path, checkpoint);
+        _ = ReadCheckpoint(_path, checkpoint, HistoryDictionary);
         var suffix = current.Deltas[basis.Deltas.Length..];
         var embedded = current.Embedded?.Where(pair => suffix.Contains(pair.Key, StringComparer.Ordinal))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
@@ -196,16 +241,16 @@ internal sealed class SaveCheckpointStorage
     private Root WriteCheckpoint(Root continuation, ReadOnlyMemory<byte> snapshot)
     {
         var archive = continuation.SocialArchive is { } prior
-            ? WriteArchive(_path, snapshot, continuation.Store, prior.CutoffMs)
+            ? WriteArchive(_path, snapshot, continuation.Store, prior.CutoffMs, HistoryDictionary)
             : null;
         if (archive is null) _ = WriteSegment(_path, snapshot, continuation.Snapshot);
         return continuation with { Checkpoint = continuation.Snapshot, CheckpointLength = continuation.SnapshotLength,
             Deltas = [], Embedded = null, SocialArchive = archive };
     }
 
-    private static ArchiveParts WriteArchive(string path, ReadOnlyMemory<byte> snapshot, string store, long cutoffMs)
+    private static ArchiveParts WriteArchive(string path, ReadOnlyMemory<byte> snapshot, string store, long cutoffMs, HistorySnapshotDictionary? dictionary)
     {
-        var archive = HistoryArchiveStorage.SplitSocial(snapshot, store, cutoffMs);
+        var archive = HistoryArchiveStorage.SplitSocialWithOptions(snapshot, store, cutoffMs, dictionary is null ? null : LocalStore.HistoryOptions(dictionary));
         return new(WriteSegment(path, archive.Hot), WriteSegment(path, archive.Cold),
             WriteSegment(path, archive.ManifestBytes), cutoffMs);
     }
@@ -224,7 +269,7 @@ internal sealed class SaveCheckpointStorage
             {
                 if (timing is not null) { timing.FullCheckpoint = true; timing.Prepare = timing.Split(); }
                 next = WriteCheckpoint(next, snapshot);
-                if (allowEmbedded && next.SocialArchive is not null) _ = ReadCheckpoint(_path, next);
+                if (allowEmbedded && next.SocialArchive is not null) _ = ReadCheckpoint(_path, next, HistoryDictionary);
                 if (timing is not null) timing.CheckpointIo = timing.Split();
             }
             else if (allowEmbedded && patch.Length <= MaxEmbeddedDelta &&
@@ -238,18 +283,25 @@ internal sealed class SaveCheckpointStorage
             else
                 next = next with { Deltas = [..old.Deltas, WriteSegment(_path, patch, patchHash)] };
         }
-        return new(next, Seal(next, _authority), snapshot);
+        return new(next, Seal(next, _authority), snapshot, HistoryDictionary);
     }
 
-    private static Generation Materialize(string path, byte[] wire, FormationReceiptAuthority authority)
+    private static Root VerifyRoot(byte[] wire, FormationReceiptAuthority authority)
     {
         if (!IsPointer(wire) || wire.Length > MaxPointerLength)
             throw new InvalidDataException("Checkpoint root magic or size is invalid.");
         Root root;
         try { root = JsonSerializer.Deserialize<Root>(wire.AsSpan(Magic.Length)) ?? throw new InvalidDataException("Checkpoint root is null."); }
         catch (JsonException error) { throw new InvalidDataException("Checkpoint root is not valid JSON.", error); }
-        if (!(root.Format == Domain && root.SocialArchive is null || root.Format == ArchiveDomain &&
-            root.SocialArchive is { CutoffMs: > 0 } archive && IsHash(archive.Hot) && IsHash(archive.Cold) && IsHash(archive.Manifest)) ||
+        var archiveValid = root.SocialArchive is { CutoffMs: > 0 } a && IsHash(a.Hot) && IsHash(a.Cold) && IsHash(a.Manifest);
+        var formatValid = root.Format switch
+        {
+            Domain => root.SocialArchive is null && root.HistoryDictionary is null && root.HistoryBaseLength is null && root.PortableMinified is null && root.HistoryZones is null,
+            ArchiveDomain => archiveValid && root.HistoryDictionary is null && root.HistoryBaseLength is null && root.PortableMinified is null && root.HistoryZones is null,
+            HistoryDomain => IsHash(root.HistoryDictionary) && root.HistoryBaseLength > 0 && root.PortableMinified != false && root.HistoryZones is not null && (root.SocialArchive is null || archiveValid),
+            _ => false,
+        };
+        if (!formatValid ||
             root.Store != authority.StoreIdentity || root.Sequence == 0 ||
             !IsHash(root.Checkpoint) || !IsHash(root.Snapshot) || !IsHash(root.Signature) ||
             root.CheckpointLength <= 0 || root.SnapshotLength <= 0 ||
@@ -261,7 +313,14 @@ internal sealed class SaveCheckpointStorage
                 embedded.Values.Sum(value => value.Length) > MaxEmbeddedBytes) ||
             !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(root.Signature), Signature(root, authority)))
             throw new InvalidDataException("Checkpoint root does not match its independent signed authority or has invalid lineage.");
-        var full = ReadCheckpoint(path, root);
+        return root;
+    }
+
+    private static Generation Materialize(string path, byte[] wire, FormationReceiptAuthority authority)
+    {
+        var root = VerifyRoot(wire, authority);
+        var dictionary = root.HistoryDictionary is { } anchor ? HistorySnapshotDictionary.ParseOwned(ReadSegment(path, anchor)) : null;
+        var full = ReadCheckpoint(path, root, dictionary);
         var hash = root.Checkpoint;
         foreach (var delta in root.Deltas)
         {
@@ -270,7 +329,7 @@ internal sealed class SaveCheckpointStorage
         }
         if (full.Length != root.SnapshotLength || hash != root.Snapshot)
             throw new InvalidDataException("Checkpoint replay did not reconstruct the signed final snapshot.");
-        return new(root, wire, full);
+        return new(root, wire, full, dictionary);
     }
 
     private static byte[] Seal(Root value, FormationReceiptAuthority authority) =>
@@ -304,13 +363,15 @@ internal sealed class SaveCheckpointStorage
         : [root.Checkpoint];
 
     private static IEnumerable<string> ExternalSegments(Root root) =>
-        root.Deltas.Where(digest => root.Embedded?.ContainsKey(digest) != true).Concat(BaseSegments(root));
+        root.Deltas.Where(digest => root.Embedded?.ContainsKey(digest) != true).Concat(BaseSegments(root))
+            .Concat(root.HistoryDictionary is { } anchor ? [anchor] : Array.Empty<string>());
 
-    private static byte[] ReadCheckpoint(string path, Root root)
+    private static byte[] ReadCheckpoint(string path, Root root, HistorySnapshotDictionary? dictionary)
     {
         var full = root.SocialArchive is { } archive
-            ? HistoryArchiveStorage.RestoreSocial(new(ReadSegment(path, archive.Manifest), ReadSegment(path, archive.Hot),
-                ReadSegment(path, archive.Cold)), root.Store, archive.CutoffMs, archive.Manifest)
+            ? HistoryArchiveStorage.RestoreSocialWithOptions(new(ReadSegment(path, archive.Manifest), ReadSegment(path, archive.Hot),
+                ReadSegment(path, archive.Cold)), root.Store, archive.CutoffMs, archive.Manifest,
+                dictionary is null ? null : LocalStore.HistoryOptions(dictionary))
             : ReadSegment(path, root.Checkpoint);
         if (full.Length != root.CheckpointLength || root.SocialArchive is not null && Hash(full) != root.Checkpoint)
             throw new InvalidDataException("Checkpoint logical bytes differ from the signed base length or digest.");
@@ -325,7 +386,7 @@ internal sealed class SaveCheckpointStorage
             if (!File.Exists(SegmentPath(directory, digest))) throw new InvalidDataException($"Required checkpoint segment is missing: {digest}.");
             // Do not publish a new reference to a damaged archive lineage; hash by stream,
             // rather than rehydrating the complete mailbox and receipt graph every commit.
-            if (_head.Root.SocialArchive is not null) RequireSegmentDigest(directory, digest);
+            if (_head.Root.SocialArchive is not null && digest != _head.Root.HistoryDictionary) RequireSegmentDigest(directory, digest);
         }
     }
     private static void RequireSegmentDigest(string directory, string digest)

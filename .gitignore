@@ -2,6 +2,9 @@ bin/
 bin-*/
 obj/
 obj-*/
+.tools-bin/
+__pycache__/
+*.pyc
 vendor/
 data/
 secrets/
@@ -10,8 +13,10 @@ artifacts/
 *.dll
 *.pdb
 *.pfx
+*.p12
 *.pem
 *.keystore
+*.password
 *.formation-authority
 *.cross-authority
 *.writer-lock

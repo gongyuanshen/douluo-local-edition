@@ -103,6 +103,7 @@ public sealed class GatewaySession
     private object? _lastTimedDressPollVersion;
     private LuckyDrawHomeStamp? _lastLuckyDrawHome;
     private LuckyDrawService.HomePollPoint? _lastLuckyDrawPoll;
+    private uint _lastPublishedDestinyDay;
     private (ulong Owner, uint Level, ulong Experience)? _lastTemporaryVipProfile;
     private DLHH.Protocol.GodKing.V1.GodKingChangedPush? _lastGodKing;
     private ArenaService.GodKingPollPoint? _lastGodKingPoll;
@@ -126,6 +127,8 @@ public sealed class GatewaySession
         {
             SingleReader = true, SingleWriter = true, AllowSynchronousContinuations = false
         });
+        // Tracks only the latest queued heartbeat in a contiguous run of Pings.
+        TaskCompletionSource? pendingTailHeartbeat = null;
         var failures = new List<Exception>();
         Exception? processorFailure = null;
         var processing = Task.Run(ProcessAsync);
@@ -180,8 +183,15 @@ public sealed class GatewaySession
                         await RejectAsync(header, error);
                         continue;
                     }
+                    if (Volatile.Read(ref pendingTailHeartbeat) is not null)
+                    {
+                        await RespondAsync(header, messages);
+                        logger.LogInformation("TCP heartbeat follow-up coalesced sequence={Sequence}", header.Sequence);
+                        continue;
+                    }
                     var acknowledged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    await requests.Writer.WriteAsync(new(header, payload, Stopwatch.GetTimestamp(), PingAcknowledged: acknowledged.Task), cancellationToken);
+                    Volatile.Write(ref pendingTailHeartbeat, acknowledged);
+                    await requests.Writer.WriteAsync(new(header, payload, Stopwatch.GetTimestamp(), PingAcknowledged: acknowledged), cancellationToken);
                     try
                     {
                         await RespondAsync(header, messages);
@@ -193,6 +203,8 @@ public sealed class GatewaySession
                     { acknowledged.TrySetException(error); _ = acknowledged.Task.Exception; throw; }
                     continue;
                 }
+                // Ordinary requests are barriers: never merge a later Ping across one.
+                Volatile.Write(ref pendingTailHeartbeat, null);
                 var hello = header.CommandId == CommandId.ClientHello
                     ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
                 await requests.Writer.WriteAsync(new(header, payload, Stopwatch.GetTimestamp(), HelloCompleted: hello), cancellationToken);
@@ -256,10 +268,13 @@ public sealed class GatewaySession
                     var queueMs = Stopwatch.GetElapsedTime(request.EnqueuedAt).TotalMilliseconds;
                     try
                     {
-                        if (request.PingAcknowledged is not null)
+                        if (request.PingAcknowledged is { } acknowledged)
                         {
+                            // Once this work starts, a later Ping can queue another observation.
+                            // Clearing an older marker must not erase a newer one after a request barrier.
+                            Interlocked.CompareExchange(ref pendingTailHeartbeat, null, acknowledged);
                             var ackStarted = Stopwatch.GetTimestamp();
-                            await request.PingAcknowledged.WaitAsync(cancellationToken);
+                            await acknowledged.Task.WaitAsync(cancellationToken);
                             cancellationToken.ThrowIfCancellationRequested();
                             var ackWaitMs = Stopwatch.GetElapsedTime(ackStarted).TotalMilliseconds;
                             var worldMs = 0d;
@@ -275,7 +290,12 @@ public sealed class GatewaySession
                                     Home = world.Home.Clone(), ServerTimeMs = world.Ready.ServerTimeMs,
                                     RecoveredCurrencies = { world.Wallet.Baseline.Currencies.Where(row => row.CurrencyId is 5 or 8 or 9).Select(row => row.Clone()) }
                                 };
-                                await WriteRecoveryPushAsync(stream, recoveryPush, writeGate, cancellationToken);
+                                var destinyDay = DestinyBusinessDay(world.Ready.ServerTimeMs);
+                                // Only current-day rows belong in this publication; storage may retain untouched/legacy day markers.
+                                var destinyRows = destinyDay == _lastPublishedDestinyDay ? null :
+                                    world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).Where(hero => hero.DestinyDay == destinyDay);
+                                await WriteRecoveryPushAsync(stream, recoveryPush, writeGate, cancellationToken, destinyRows);
+                                _lastPublishedDestinyDay = destinyDay;
                                 if (worlds.LuckyDraw.IsActivated) _lastLuckyDrawHome = LuckyDrawService.StampFromWorld(world);
                             }
                             await WriteArenaPushAsync(stream, writeGate, cancellationToken);
@@ -352,6 +372,8 @@ public sealed class GatewaySession
             var dispatchMs = Stopwatch.GetElapsedTime(dispatchStarted).TotalMilliseconds;
             var responseStarted = Stopwatch.GetTimestamp();
             await RespondAsync(request.Header, messages);
+            if (request.Header.CommandId == CommandId.LoadOptionalWorld)
+                _lastPublishedDestinyDay = DestinyBusinessDay(((EnterWorldChunk)messages[^1]).Ready.ServerTimeMs);
             try
             {
                 await WriteArenaPushAsync(stream, writeGate, cancellationToken);
@@ -389,7 +411,7 @@ public sealed class GatewaySession
         }
     }
 
-    private sealed record SessionRequest(FrameHeader Header, byte[] Payload, long EnqueuedAt, TaskCompletionSource? HelloCompleted = null, Task? PingAcknowledged = null);
+    private sealed record SessionRequest(FrameHeader Header, byte[] Payload, long EnqueuedAt, TaskCompletionSource? HelloCompleted = null, TaskCompletionSource? PingAcknowledged = null);
 
     private static async Task WriteFrameAsync(Stream stream, ReadOnlyMemory<byte> frame, SemaphoreSlim writeGate, CancellationToken cancellationToken)
     {
@@ -1579,7 +1601,7 @@ public sealed class GatewaySession
                 {
                     PartnerDevelopmentAction.SoulStarUpgrade or PartnerDevelopmentAction.SoulStarUpgradeLevel or
                         PartnerDevelopmentAction.SoulGridUpgrade or PartnerDevelopmentAction.SoulGridWash => heroes.Soul.Execute(_boundAccountId, development),
-                    PartnerDevelopmentAction.TrainingPropose or PartnerDevelopmentAction.TrainingConfirm => heroes.Training.Execute(_boundAccountId, development),
+                    PartnerDevelopmentAction.TrainingPropose or PartnerDevelopmentAction.TrainingConfirm => throw new CommandRejectedException(ResultCode.UnsupportedCommand, "独立训练已关闭，请使用原魂格页面。"),
                     PartnerDevelopmentAction.SoulSpiritUpgrade or PartnerDevelopmentAction.SoulSpiritResetPreview or PartnerDevelopmentAction.SoulSpiritResetConfirm => heroes.SoulSpirit.Execute(_boundAccountId, development),
                     PartnerDevelopmentAction.PromotionTalentUpgrade or PartnerDevelopmentAction.PromotionResetPreview or
                         PartnerDevelopmentAction.PromotionResetConfirm => heroes.Promotion.Execute(_boundAccountId, development),
@@ -1796,12 +1818,45 @@ public sealed class GatewaySession
         await WriteFrameAsync(stream, response, writeGate, cancellationToken);
     }
 
-    private async Task WriteRecoveryPushAsync(Stream stream, HomeChangedPush push, SemaphoreSlim writeGate, CancellationToken cancellationToken)
+    private static uint DestinyBusinessDay(ulong worldTimeMs) =>
+        HeroDestinyService.BusinessDay(DateTimeOffset.FromUnixTimeMilliseconds(checked((long)worldTimeMs)));
+
+    private async Task WriteRecoveryPushAsync(Stream stream, HomeChangedPush push, SemaphoreSlim writeGate,
+        CancellationToken cancellationToken, IEnumerable<HeroSummary>? destinyRows = null)
     {
-        var body = push.ToByteArray();
+        var body = destinyRows is null ? push.ToByteArray() : EncodeHomeDestiny(push, destinyRows);
         var frame = new byte[FrameCodec.HeaderSize + body.Length];
         FrameCodec.Encode(body.Length, CommandId.HomeChangedPush, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
         body.CopyTo(frame, FrameCodec.HeaderSize);
         await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
+    }
+
+    private static byte[] EncodeHomeDestiny(HomeChangedPush push, IEnumerable<HeroSummary> destinyRows)
+    {
+        using var body = new MemoryStream();
+        using (var output = new CodedOutputStream(body, leaveOpen: true))
+        {
+            push.WriteTo(output);
+            // CMD14's existing fields 1–3 remain unchanged; old clients skip repeated field 4.
+            foreach (var hero in destinyRows)
+            {
+                var length = CodedOutputStream.ComputeTagSize(1) + CodedOutputStream.ComputeUInt64Size(hero.HeroInstanceId)
+                    + CodedOutputStream.ComputeTagSize(2) + CodedOutputStream.ComputeUInt32Size(hero.DestinyDay);
+                if (hero.DestinyProgress != 0)
+                    length += CodedOutputStream.ComputeTagSize(3) + CodedOutputStream.ComputeUInt32Size(hero.DestinyProgress);
+                output.WriteTag(4, WireFormat.WireType.LengthDelimited);
+                output.WriteLength(length);
+                output.WriteTag(1, WireFormat.WireType.Varint);
+                output.WriteUInt64(hero.HeroInstanceId);
+                output.WriteTag(2, WireFormat.WireType.Varint);
+                output.WriteUInt32(hero.DestinyDay);
+                if (hero.DestinyProgress != 0)
+                {
+                    output.WriteTag(3, WireFormat.WireType.Varint);
+                    output.WriteUInt32(hero.DestinyProgress);
+                }
+            }
+        }
+        return body.ToArray();
     }
 }

@@ -11,7 +11,7 @@ using Google.Protobuf;
 namespace LocalEdition.Server;
 
 public sealed record PartnerStarReceipt(string RuleVersion,string SourceSha256,byte[] Request,byte[] Response);
-public sealed class PartnerStarService(LocalStore store,TimeProvider clock,HeroDevelopmentService heroes,HeroGrowth growth)
+public sealed class PartnerStarService
 {
     public const string Feature="partner-star";
     public const string Version="partner-star-local-v1";
@@ -31,58 +31,11 @@ public sealed class PartnerStarService(LocalStore store,TimeProvider clock,HeroD
         return rules;
     });
 
-    public GetFeatureViewResponse GetView(ulong accountId,GetFeatureViewRequest request)
-    {
-        if(request.Feature!=Feature||!request.View.StartsWith("hero/",StringComparison.Ordinal)||
-            !TryId(request.View[5..],out var id)||!request.Equals(new GetFeatureViewRequest{Feature=Feature,View=request.View}))
-            throw Reject(ResultCode.BadPayload,"伙伴星级需要精确的hero/实例ID。");
-        var capture=store.CommitPublished(accountId,data=>clock.GetUtcNow(),(data,now,stamp)=>
-        {
-            var(account,world,hero,partners,_)=heroes.ReadRole(data,accountId,id,allowExperienceCultivation:true,projectionTime:now);
-            ResourceRecovery.Settle(world,now);account.World=world.ToByteArray();
-            var result=new GetFeatureViewResponse{ProjectionJson=Json(Projection(account,world,hero,partners,now))};
-            return PartnerStarProtocol.Stamp(result,258,world,stamp);
-        });return GetFeatureViewResponse.Parser.ParseFrom(capture.Payload.Span);
-    }
+    public GetFeatureViewResponse GetView(ulong accountId, GetFeatureViewRequest request) =>
+        throw Reject(ResultCode.UnsupportedCommand, "伙伴星级已下线。");
 
-    public ExecuteFeatureActionResponse Execute(ulong accountId,ExecuteFeatureActionRequest request)
-    {
-        var(id,expected)=Parse(request);var hash=FormationReceiptPolicy.Hash(request.ToByteArray());
-        var key=$"{accountId}/259/{Convert.ToHexString(request.OperationId.Span)}";
-        var capture=store.CommitPublished(accountId,data=>
-        {
-            FormationReceiptPolicy.RequireCurrent(data);var now=clock.GetUtcNow();
-            var(account,world,hero,partners,_)=heroes.ReadRole(data,accountId,id,allowExperienceCultivation:true,projectionTime:now);
-            ResourceRecovery.Settle(world,now);
-            if(data.Operations.TryGetValue(key,out var old))
-            {
-                if(old.ReceiptFormat!=Version||old.RequestSha256!=hash)throw Reject(ResultCode.RequestConflict,"该操作编号已用于其他请求。");
-                ValidateOperation(key,old);
-                return (Replayed:true,At:now);
-            }
-            if(!Eligible(hero,growth.Partners))throw Reject(ResultCode.UnsupportedCommand,"仅蓝紫橙红普通战斗伙伴可升星。");
-            if(hero.StarLevel!=expected)throw Reject(ResultCode.RequestConflict,"伙伴星级已变化，请重新读取报价。");
-            if(hero.StarLevel==5)throw Reject(ResultCode.UnsupportedCommand,"伙伴已满5星。");
-            var definition=growth.Partners.ByDefinition(hero.HeroDefinitionId);var cost=Cost(definition,hero.StarLevel+1);
-            var fragment=world.Inventory.Baseline.Items.SingleOrDefault(x=>x.ItemId==definition.FragmentId);
-            var coins=world.Wallet.Baseline.Currencies.Single(x=>x.CurrencyId==2);
-            if(fragment is null||fragment.Quantity<cost.Fragments||coins.Balance<cost.Coins)
-                throw Reject(ResultCode.ItemNotEnough,$"升星需要自身碎片{cost.Fragments}和魂币{cost.Coins}。");
-            var investment=PartnerInvestmentLedger.Capture(account,id,world,partners);
-            fragment.Quantity-=cost.Fragments;if(fragment.Quantity==0)world.Inventory.Baseline.Items.Remove(fragment);
-            coins.Balance-=cost.Coins;hero.StarLevel++;
-            growth.ApplyFormation(world,partners,HeartMethodService.Context(account,now));account.World=world.ToByteArray();
-            var response=Response(account,world,hero,partners,now,false);
-            var record=new OperationRecord{ReceiptFormat=Version,RequestSha256=hash,CommittedAtMs=now.ToUnixTimeMilliseconds(),Response=JsonSerializer.SerializeToUtf8Bytes(new PartnerStarReceipt(Version,PartnerInvestmentLedger.DevelopmentSource,request.ToByteArray(),response.ToByteArray()))};
-            data.Operations.Add(key,record);PartnerInvestmentLedger.Seal(data,key,investment,Kind,Version);
-            return (Replayed:false,At:now);
-        },(data,result,stamp)=>
-        {
-            var(account,world,hero,partners,_)=heroes.ReadRole(data,accountId,id,allowExperienceCultivation:true,projectionTime:result.At);
-            ResourceRecovery.Settle(world,result.At);account.World=world.ToByteArray();
-            return PartnerStarProtocol.Stamp(Response(account,world,hero,partners,result.At,result.Replayed),259,world,stamp);
-        });return ExecuteFeatureActionResponse.Parser.ParseFrom(capture.Payload.Span);
-    }
+    public ExecuteFeatureActionResponse Execute(ulong accountId, ExecuteFeatureActionRequest request) =>
+        throw Reject(ResultCode.UnsupportedCommand, "伙伴星级已下线。");
 
     public static bool Eligible(HeroSummary hero,PartnerCatalog catalog)=>hero.HeroInstanceId>1&&!PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId)&&
         catalog.ByDefinition(hero.HeroDefinitionId) is {Color:>=3 and <=6,FragmentId:>0,FragmentsPerHero:>0,ExperienceType:0};
@@ -92,36 +45,6 @@ public sealed class PartnerStarService(LocalStore store,TimeProvider clock,HeroD
             throw new InvalidDataException("Partner star cost is outside the approved original partner composition rules.");
         var fragments=checked((ulong)definition.FragmentsPerHero*target);return(fragments,checked(fragments*1000));
     }
-    private ExecuteFeatureActionResponse Response(AccountRecord account,EnterWorldResponse world,HeroSummary hero,GetPartnerDevelopmentStateResponse partners,DateTimeOffset now,bool replayed)
-    {
-        var response=new ExecuteFeatureActionResponse{ResultJson=Json(new{replayed,projection=Projection(account,world,hero,partners,now)})};
-        response.CurrencyBalances.Add(world.Wallet.Baseline.Currencies.Select(x=>x.Clone()));
-        var fragment=hero.HeroInstanceId==1?0:growth.Partners.ByDefinition(hero.HeroDefinitionId).FragmentId;
-        if(fragment!=0)response.ItemStacks.Add(new ItemStack{ItemId=fragment,Quantity=world.Inventory.Baseline.Items.SingleOrDefault(x=>x.ItemId==fragment)?.Quantity??0});
-        return response;
-    }
-    private object Projection(AccountRecord account,EnterWorldResponse world,HeroSummary hero,GetPartnerDevelopmentStateResponse partners,DateTimeOffset now)
-    {
-        var eligible=Eligible(hero,growth.Partners);var available=eligible&&hero.StarLevel<5;
-        var fragment=hero.HeroInstanceId==1?0:growth.Partners.ByDefinition(hero.HeroDefinitionId).FragmentId;
-        var owned=world.Inventory.Baseline.Items.SingleOrDefault(x=>x.ItemId==fragment)?.Quantity??0;
-        var coins=world.Wallet.Baseline.Currencies.Single(x=>x.CurrencyId==2).Balance;
-        var cost=available?Cost(growth.Partners.ByDefinition(hero.HeroDefinitionId),hero.StarLevel+1):(0UL,0UL);
-        HeroSummary? next=null;
-        if(available)
-        {
-            var preview=world.Clone();next=All(preview).Single(x=>x.HeroInstanceId==hero.HeroInstanceId);next.StarLevel++;
-            growth.ApplyFormation(preview,partners,HeartMethodService.Context(account,now));
-        }
-        return new{rule_version=Version,hero_id=N(hero.HeroInstanceId),definition_id=hero.HeroDefinitionId,eligible,
-            can_upgrade=available&&owned>=cost.Item1&&coins>=cost.Item2,
-            reason=!eligible?"仅蓝紫橙红普通战斗伙伴可升星":!available?"已满5星":owned<cost.Item1||coins<cost.Item2?"自身碎片或魂币不足":"",
-            star_level=hero.StarLevel,maximum_star_level=5u,next_star_level=available?(uint?)(hero.StarLevel+1):null,
-            fragment_id=fragment,fragment_required=N(cost.Item1),fragment_owned=N(owned),coin_required=N(cost.Item2),coin_owned=N(coins),
-            multiplier_basis_points=10000u+500u*hero.StarLevel,next_multiplier_basis_points=available?(uint?)(10000u+500u*(hero.StarLevel+1)):null,
-            current=Four(hero),next=next is null?null:Four(next)};
-    }
-    private static object Four(HeroSummary hero)=>new{attack=N(hero.Attack),health=N(hero.Health),physical_defense=N(hero.PhysicalDefense),magic_defense=N(hero.MagicDefense)};
     internal static (ulong Id,uint Expected) Parse(ExecuteFeatureActionRequest request)
     {
         if(request.Feature!=Feature||request.Action!="upgrade"||request.OperationId.Length!=16||
@@ -171,14 +94,24 @@ public sealed class PartnerStarService(LocalStore store,TimeProvider clock,HeroD
     internal static void ValidateState(SaveData data,ulong accountId,EnterWorldResponse world)
     {
         var state=new Dictionary<ulong,(uint Definition,uint Star)>();
-        foreach(var entry in data.FormationReceiptAudit?.CurrentReceipts??[])
+        var history = data.FormationReceiptAudit?.CurrentReceipts ?? [];
+        for (var index = 0; index < history.Length; index++)
         {
+            var entry = history[index];
             if(entry.AccountId!=accountId)continue;var record=data.Operations[entry.OperationKey];
             if(record.PartnerInvestment is{} proof)
             {
                 var before=All(EnterWorldResponse.Parser.ParseFrom(proof.WorldBefore));var after=All(EnterWorldResponse.Parser.ParseFrom(proof.WorldAfter));
                 foreach(var hero in before)Check(hero);if(proof.Kind==HeroMirrorService.Kind&&state.TryGetValue(proof.HeroInstanceId,out var mirrored))state[proof.HeroInstanceId]=(HeroMirrorService.Target(proof),mirrored.Star);
                 if(proof.Kind==Kind){ValidateOperation(entry.OperationKey,record);var target=after.Single(x=>x.HeroInstanceId==proof.HeroInstanceId);state[target.HeroInstanceId]=(target.HeroDefinitionId,target.StarLevel);}
+                if (proof.Kind == PartnerStarRetirement.Kind)
+                {
+                    var prefix = new PartnerInvestmentLedger.HistoryPrefix(history[..index]
+                        .Select(row => KeyValuePair.Create(row.OperationKey, data.Operations[row.OperationKey])).ToArray());
+                    if (!PartnerStarRetirement.Claims(prefix, accountId, proof.HeroInstanceId).SequenceEqual(proof.Claims)
+                        || !state.Remove(proof.HeroInstanceId))
+                        throw new InvalidDataException("Partner star retirement did not settle the exact unsettled owned star costs.");
+                }
                 foreach(var hero in after)Check(hero);
                 foreach(var removed in before.Where(x=>after.All(y=>y.HeroInstanceId!=x.HeroInstanceId)))state.Remove(removed.HeroInstanceId);
             }
@@ -200,7 +133,6 @@ public sealed class PartnerStarService(LocalStore store,TimeProvider clock,HeroD
         }
     }
     private static bool TryId(string text,out ulong id)=>ulong.TryParse(text,NumberStyles.None,CultureInfo.InvariantCulture,out id)&&id>0&&N(id)==text;
-    private static ByteString Json(object value)=>ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(value));
     private static string N(ulong value)=>value.ToString(CultureInfo.InvariantCulture);
     private static HeroSummary[] All(EnterWorldResponse world)=>world.Heroes.SelectMany(x=>x.BaselineChunk.Heroes).ToArray();
     private static CommandRejectedException Reject(ResultCode code,string message)=>new(code,message);

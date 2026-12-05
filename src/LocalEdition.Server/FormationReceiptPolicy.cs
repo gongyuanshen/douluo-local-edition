@@ -35,7 +35,8 @@ public sealed record FormationReceiptAudit(string Version, string StoreIdentity,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CrossHomeZoneBinding? CrossHomeZone=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CrossGroupDupActivation? CrossGroupDup=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CrossDragonLegendActivation? CrossDragonLegend=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CrossFieldFightActivation? CrossFieldFight=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] CrossFieldFightActivation? CrossFieldFight=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] BanxiaRetirementStamp? BanxiaRetirement=null);
 internal sealed record FormationReceiptAuthority(string Version, string StoreIdentity, string RegistrySha256, byte[] SigningKey,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PublicationActivationId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TitleActivationSha256 = null,
@@ -151,12 +152,14 @@ public static class FormationReceiptPolicy
         WonderlandCheckpointService.ValidateState(data);
         // The same current receipt can also be a rebate expense; authenticate its unchanged bytes once per call.
         var rebateDigests = data.SevenDayRebate is null ? null : new Dictionary<OperationRecord, string>();
+        var packedRecordHash = RecordHashMemo.Begin(data);
+        string ExactHash(OperationRecord record) => packedRecordHash is null ? RecordHash(record) : packedRecordHash(record);
         SevenDayRebateService.ValidateState(data, rebateDigests is null ? null : Digest);
         string Digest(OperationRecord record)
         {
-            if (rebateDigests is null) return RecordHash(record);
+            if (rebateDigests is null) return ExactHash(record);
             if (!rebateDigests.TryGetValue(record, out var hash))
-                rebateDigests.Add(record, hash = RecordHash(record));
+                rebateDigests.Add(record, hash = ExactHash(record));
             return hash;
         }
         if(data.FormationReceiptAuthority is{} titleAnchor&&titleAnchor.TitleActivationSha256!=(data.FormationReceiptAudit?.Titles is{} titleActivation?TitleMigration.ActivationHash(titleActivation):null))throw new InvalidDataException("Title activation differs from the independently loaded paired authority; restore or reopen the exact complete pair.");
@@ -238,6 +241,8 @@ public static class FormationReceiptPolicy
             if(!validatedLegacyKeys.Contains(key))
                 throw new InvalidDataException("This v1 formation receipt has no independently frozen genuine-legacy authorization.");
         var validatedCurrentKeys = new HashSet<string>(audit.CurrentReceipts.Length, StringComparer.Ordinal);
+        using var runtimeScope = SoulCoreContextAuditCache.EnterRuntime(data, out var publishAuditProjections);
+        var verifiedRows = SoulCoreContextAuditCache.NewVerifiedRows(data);
         var lastSocialMailBySender = new Dictionary<ulong, long>();
         foreach(var row in audit.CurrentReceipts)
         {
@@ -249,6 +254,7 @@ public static class FormationReceiptPolicy
                 CrossGroupDupService.IsLeaderReceipt(record) && row.Command != 221)
                 throw new InvalidDataException("A real v2 formation receipt was deleted, rolled back, moved or relabeled.");
             validatedCurrentKeys.Add(row.OperationKey);
+            verifiedRows?.Add(row.OperationKey, new(record, row.RecordSha256));
             if (row.Command == SocialMailService.Command) lastSocialMailBySender[row.AccountId] = record.CommittedAtMs;
         }
         var soulToolKeys = new Dictionary<ulong, List<string>>();
@@ -273,6 +279,7 @@ public static class FormationReceiptPolicy
                 owned.Add(key);
             }
         }
+        using var verifiedReceiptBinding = SoulCoreContextAuditCache.BindVerifiedRows(data, verifiedRows);
         GuildWarIncome.Validate(data);
         PartnerInvestmentLedger.Validate(data);
         SoulCoreService.ValidateState(data);
@@ -310,6 +317,7 @@ public static class FormationReceiptPolicy
         ActivityReceiptReadIndex.RecordEquipmentKeys(data, equipmentKeys);
         ActivityReceiptReadIndex.RecordHiddenLifecycleKeys(data, lifecycleKeys);
         ActivityReceiptReadIndex.RecordForbiddenShopKeys(data, forbiddenShopKeys);
+        publishAuditProjections?.Invoke();
     }
     internal static void ActivateCrossGroupDup(SaveData data, CrossGroupDupActivation activation)
     {
@@ -422,6 +430,15 @@ public static class FormationReceiptPolicy
         var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Festival exchange activation requires the independent authority.");
         var next = audit with { FestivalExchange = activation, Signature = "" };
         data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(AuditSignature(authority,next)) };
+        Validate(data);
+    }
+    internal static void RecordBanxiaRetirement(SaveData data, BanxiaRetirementStamp stamp)
+    {
+        RequireCurrent(data);
+        var audit = data.FormationReceiptAudit!;
+        if (audit.BanxiaRetirement is not null) throw new InvalidDataException("Cannot replace the signed Banxia retirement.");
+        var next = audit with { BanxiaRetirement = stamp, Signature = "" };
+        data.FormationReceiptAudit = next with { Signature = Convert.ToHexString(AuditSignature(data.FormationReceiptAuthority!, next)) };
         Validate(data);
     }
     internal static void ActivateTemporaryVip(SaveData data, TemporaryVipActivation activation)

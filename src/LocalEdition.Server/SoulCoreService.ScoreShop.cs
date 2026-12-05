@@ -124,8 +124,12 @@ public sealed partial class SoulCoreService
                     previous.Core, previous.World, account.PartnerState!,
                     shop.ProjectFrozenCoreShop(account, world, ShopPublications.Length - 1).ToByteArray(), previous.Draws, now);
             }
-            FormationReceiptPolicy.Validate(data);
-            if (!changed) stamp = _store.ResolveUnchangedShopStamp(data, stamp);
+            if (!changed)
+            {
+                // An unchanged shop read can return without FinishMutation; changed drafts receive its complete final audit.
+                FormationReceiptPolicy.Validate(data);
+                stamp = _store.ResolveUnchangedShopStamp(data, stamp);
+            }
             return (Publish(response, account, world, stamp, now), changed);
         }, data => ShopService.TryCaptureStableRead(data, accountId, _clock, out observedAt));
         return GetShopConfigResponse.Parser.ParseFrom(captured);

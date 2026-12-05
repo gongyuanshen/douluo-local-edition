@@ -120,7 +120,7 @@ public sealed partial class DragonLegendService
             return store.Commit(data =>
             {
                 // Prices, daily entitlement and match week use the serialized commit clock.
-                var committedAt = economy || request.Action == "start-battle" && data.DragonLegendWeekMail is not null
+                var committedAt = economy || request.Action == "auto-match-or-start" || request.Action == "start-battle" && data.DragonLegendWeekMail is not null
                     ? clock.GetUtcNow().ToUnixTimeMilliseconds() : at;
                 CheckAdmission(data, id, request, expected, connected, committedAt);
                 var receipt = Mutate(data, id, request, expected, key, raw, committedAt, connected, match: request.Action == "start-battle");
@@ -138,27 +138,41 @@ public sealed partial class DragonLegendService
 
     private void Advance(long at, HashSet<ulong> connected, bool match)
     {
-        var owner = store.ReadActivityProjection(data =>
+        var timeoutOwner = store.ReadActivityProjection(data =>
         {
             if (data.DragonLegend is not { } state) return 0UL;
             foreach (var team in state.Teams.OrderBy(pair => pair.Key).Select(pair => pair.Value))
                 if (Due(team, at)) return team.Leader;
             foreach (var invite in state.Invites.Values)
                 if (Expired(invite, at)) return invite.Inviter;
-            if (!match) return 0UL;
-            var queues = EligibleQueues(state, connected).Take(2).ToArray();
-            if (queues.Length == 2) return queues[0].Value.Leader;
-            return BotFillCandidate(data.DragonLegendBotFillActivation, checked(state.Sequence + 1), state, connected, at) is { } due
-                ? due.Value.Leader : 0;
+            return 0UL;
         });
-        if (owner == 0) return;
-        var request = new ExecuteDragonLegendRequest { Action = match ? "advance" : "advance-timeouts", OperationId = ByteString.CopyFrom(Guid.NewGuid().ToByteArray()) };
-        var key = Key(owner, request.OperationId);
-        store.Commit(data =>
+        if (timeoutOwner != 0) CommitAdvance(timeoutOwner, at, match: false);
+        if (!match) return;
+
+        // The historical "advance" receipt proves a match whenever a legacy bot queue was due.
+        // Timeout-only receipts never match; each "advance" selects a real pair before a due bot queue.
+        var (owner, matchAt) = store.ReadActivityProjection(data =>
         {
-            var committedAt = match && data.DragonLegendWeekMail is not null ? clock.GetUtcNow().ToUnixTimeMilliseconds() : at;
-            return Mutate(data, owner, request, new(0, 0), key, request.ToByteArray(), committedAt, connected, match);
+            if (data.DragonLegend is not { } state) return (0UL, at);
+            var candidateAt = data.DragonLegendWeekMail is not null ? clock.GetUtcNow().ToUnixTimeMilliseconds() : at;
+            var queues = EligibleQueues(state, connected).Where(row => candidateAt < row.Value.Queue!.ExpiresAtMs).Take(2).ToArray();
+            if (queues.Length == 2) return (queues[0].Value.Leader, candidateAt);
+            var bot = BotFillCandidate(data.DragonLegendBotFillActivation, checked(state.Sequence + 1), state, connected, candidateAt);
+            return (bot?.Value.Leader ?? 0, candidateAt);
         });
+        if (owner != 0) CommitAdvance(owner, matchAt, match: true);
+
+        void CommitAdvance(ulong actor, long receiptAt, bool match)
+        {
+            var request = new ExecuteDragonLegendRequest
+            {
+                Action = match ? "advance" : "advance-timeouts",
+                OperationId = ByteString.CopyFrom(Guid.NewGuid().ToByteArray())
+            };
+            var key = Key(actor, request.OperationId);
+            store.Commit(data => Mutate(data, actor, request, new(0, 0), key, request.ToByteArray(), receiptAt, connected, match));
+        }
     }
 
     internal string? Revision(ulong id)
@@ -202,7 +216,7 @@ public sealed partial class DragonLegendService
         var recordedOnline = request.Action switch
         {
             "quick-invite" => connected.Where(peer => HasEligibleRole(data, peer)).Order().ToArray(),
-            "invite" or "start-battle" or "advance" => connected.Order().ToArray(),
+            "invite" or "start-battle" or "auto-match-or-start" or "advance" => connected.Order().ToArray(),
             _ => []
         };
         DragonLegendPurchaseFact? purchase = null;
@@ -210,7 +224,7 @@ public sealed partial class DragonLegendService
         if (request.Action == "buy-attempt") purchase = PurchaseAttempts(data, actor, request, sequence, at);
         else if (request.Action == "buy-store-item") shopPurchase = BuyStoreItem(data, actor, request, sequence, at);
         else ApplyRoomAction(state, id, request, expected, sequence, at, watermark, recordedOnline, data.FriendEnergy?.Blocks,
-            IsTeamP2bActiveAt(data, sequence), IsBotFillActiveAt(data, sequence));
+            IsTeamP2bActiveAt(data, sequence), IsBotFillActiveAt(data, sequence), allowLegacyAutoStart: false);
         var battle = match ? Match(data, state, sequence, at, connected, before, allowBotFill: request.Action == "advance") : null;
         state.Sequence = sequence;
         state.ObservedAtMs = at;
@@ -269,18 +283,6 @@ public sealed partial class DragonLegendService
                 {
                     throw Reject(InvalidTarget, "邀请关系已经改变。");
                 }
-                break;
-            }
-            case "start-battle":
-            {
-                var room = ScopedTeam(state, id, expected, leader: true);
-                var botFill = IsBotFillActiveAt(data, checked(state.Sequence + 1));
-                if (!DragonLegendBotFill.QueueReady(room, botFill))
-                    throw Reject(RoomUnavailable, botFill
-                        ? "其余真人队员均已准备后才能开战，空席由机器人补齐。"
-                        : "需要五名队员，且四名非队长队员均已准备。");
-                if (!room.Members.Keys.All(connected.Contains) || !CanMatch(state, room))
-                    throw Reject(Changed, botFill ? "全部真人队员必须在线并确认旧战果后才能匹配。" : "五位队员必须在线并确认旧战果后才能匹配。");
                 break;
             }
         }
@@ -359,7 +361,7 @@ public sealed partial class DragonLegendService
                 .Select(pair => MemberProjection(data, state, pair.Key, at, connected, pair.Value, TitleRank(ranks, pair.Key),
                     bonus?.ByMember.GetValueOrDefault(pair.Key))).ToArray(),
             ["membership_generation"] = team.Members[id].Generation, ["queue_id"] = team.Queue?.Id ?? "",
-            ["queue_deadline_at"] = Seconds(team.Queue?.ExpiresAtMs ?? 0),
+            ["queue_started_at"] = Seconds(team.Queue?.EnqueuedAtMs ?? 0), ["queue_deadline_at"] = Seconds(team.Queue?.ExpiresAtMs ?? 0),
             ["latest_invite_at"] = Seconds(team.LatestInviteAtMs), ["fight_deadline_at"] = Seconds(team.FightDeadlineAtMs),
             ["created_at"] = Seconds(team.CreatedAtMs), ["updated_at"] = Seconds(team.UpdatedAtMs)
         };

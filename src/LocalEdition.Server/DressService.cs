@@ -43,10 +43,11 @@ public sealed partial class DressService(LocalStore store, TimeProvider clock, H
         }, data =>
         {
             FormationReceiptPolicy.RequireCurrent(data);
-            var (account, world, _, partners, _) = heroes.ReadRole(data, accountId, projectionTime: store.TimedDressMutationTime());
+            var at = store.TimedDressMutationTime();
+            var (account, world, _, partners, _) = heroes.ReadRole(data, accountId, projectionTime: at);
             ValidateInvestments(account, world); RequireOpen(world);
             var key = OperationKey(accountId, request.OperationId);
-            var before = world.ToByteArray(); var stateBefore = StateBytes(account.DressState); var at = store.TimedDressMutationTime();
+            var before = world.ToByteArray(); var stateBefore = StateBytes(account.DressState);
             var response = Apply(account, world, request, at, data.TicketSigningKey);
             ResourceRecovery.AfterMutation(world);
             growth.ApplyFormation(world, partners, HeartMethodService.Context(account, at));

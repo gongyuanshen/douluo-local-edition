@@ -57,6 +57,8 @@ public sealed partial class InventoryService
             }
             else
             {
+                if (request.ItemId == BanxiaRetirement.BoxId && data.FormationReceiptAudit?.BanxiaRetirement is not null)
+                    throw Reject(ResultCode.ItemNotFound, "半夏大陆礼盒已退役。");
                 // Source InventoryData checks every possible stamina/energy outcome before
                 // opening. One permitted box then grants its complete selected amount.
                 if(remainingSource)
@@ -70,7 +72,7 @@ public sealed partial class InventoryService
                 var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState);
                 mutation = new ItemUseMutation { ConsumedQuantity = 1 };
                 Grant(account, world, partners, mutation, reward.RewardType, reward.DefinitionId, reward.Quantity);
-                if (mutation.HeroUpserts.Count != 0) _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, _clock.GetUtcNow()));
+                if (mutation.HeroUpserts.Count != 0) _growth.ApplyFormation(world, partners, HeartMethodService.Context(account, now));
                 ResourceRecovery.AfterMutation(world);
                 Reconcile(mutation, world);
                 if (LuckyDrawMigration.IsActivated(data))

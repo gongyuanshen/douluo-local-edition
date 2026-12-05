@@ -6,6 +6,7 @@ using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Inventory.V1;
 using DLHH.Protocol.ItemUse.V1;
 using DLHH.Protocol.Profile.V1;
+using DLHH.Protocol.Voucher.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
 
@@ -17,6 +18,10 @@ public sealed class TemporaryVipService
     public const string ReceiptFormat = "TV-use-v1";
     public const string EventFormat = "TV-event-v1";
     public const string EventNamespace = "temporaryvip.event";
+    private const string VoucherSpend = "voucher-spend";
+    // VIP0–18 cumulative thresholds from the current client's ShopCatalog; frozen for history replay.
+    private static readonly ulong[] VoucherVipThresholds =
+        [0, 60, 300, 980, 1980, 6480, 12000, 30000, 68000, 128000, 198000, 300000, 500000, 1000000, 1500000, 3000000, 5000000, 8000000, 10000000];
     private readonly LocalStore store;
 
     public TemporaryVipService(LocalStore store, TimeProvider clock)
@@ -155,6 +160,48 @@ public sealed class TemporaryVipService
         return Seal(data, new(account.AccountId, profile.VipLevel, profile.VipExperience, [], at, 0, ""));
     }
 
+    internal static void CreditVoucherPurchase(LocalStore store, SaveData data, AccountRecord account, EnterWorldResponse world,
+        string purchaseKey, DateTimeOffset now, VoucherMutation mutation)
+    {
+        var at = now.ToUnixTimeMilliseconds();
+        var before = Snapshot(account);
+        var cause = Encoding.UTF8.GetBytes(purchaseKey);
+        var key = EventKey(account.AccountId, VoucherSpend, cause);
+        ApplyVoucherSpend(data, account, world, at, purchaseKey, data.FormationReceiptAudit!.CurrentReceipts[^1]);
+        var receipt = AddReceipt(data, account, key, VoucherSpend, before, cause,
+            JsonSerializer.SerializeToUtf8Bytes(account.TemporaryVip), at, 0);
+        store.RegisterFinalReceipt(data, key, receipt);
+        mutation.VipExperience = world.Profile.Baseline.VipExperience;
+        mutation.VipLevel = world.Profile.Baseline.VipLevel;
+    }
+
+    private static void ApplyVoucherSpend(SaveData data, AccountRecord account, EnterWorldResponse world, long at,
+        string purchaseKey, LegacyFormationReceipt paid)
+    {
+        CheckClock(data, account, at, currentClock: false);
+        var state = account.TemporaryVip ?? throw new InvalidDataException("A voucher spend requires an initialized permanent VIP baseline.");
+        AssertProfile(state, world);
+        if (state.Layers.Any(layer => layer.ExpiresAtMs <= at) || paid.OperationKey != purchaseKey ||
+            paid.AccountId != account.AccountId || paid.Command != VoucherCommerceService.Command ||
+            !data.Operations.TryGetValue(purchaseKey, out var operation) || operation.CommittedAtMs != at ||
+            PurchaseWithVouchersResponse.Parser.ParseFrom(operation.Response).Mutation.VoucherBalance != account.VoucherBalance)
+            throw new InvalidDataException("VIP credit requires the immediately preceding authenticated debit for this account.");
+        var amount = operation.ReceiptFormat switch
+        {
+            VoucherCommerceService.Version when operation.VoucherCommerce is { ChargedVouchers: > 0 } commerce => commerce.ChargedVouchers,
+            MonthCardService.PurchaseVersion => MonthCardService.VoucherPrice,
+            _ => throw new InvalidDataException("VIP credit source is not a voucher wallet debit.")
+        };
+        var experience = checked(state.PermanentExperience + amount);
+        var level = Math.Max(state.PermanentLevel, (uint)Array.FindLastIndex(VoucherVipThresholds, threshold => threshold <= experience));
+        var next = state with { PermanentExperience = experience, PermanentLevel = level, LastAtMs = at,
+            Sequence = checked(state.Sequence + 1), Signature = "" };
+        account.TemporaryVip = Seal(data, next);
+        world.Profile.Baseline.VipExperience = experience;
+        world.Profile.Baseline.VipLevel = TemporaryVipCatalog.Effective(level, next.Layers, at);
+        account.World = world.ToByteArray();
+    }
+
     private static void Append(SaveData data, AccountRecord account, string key, string kind, byte[] before, byte[] request, byte[] response, long at, ushort command)
     {
         var receipt = AddReceipt(data, account, key, kind, before, request, response, at, command);
@@ -194,7 +241,7 @@ public sealed class TemporaryVipService
                 key != FormattableString.Invariant($"{before.AccountId}/53/{Convert.ToHexString(request.OperationId.Span)}"))
                 throw new InvalidDataException("Temporary-VIP use requires canonical53 identity and its exact format.");
         }
-        else if (fact.Kind is "expire" or "open")
+        else if (fact.Kind is "expire" or "open" or VoucherSpend)
         {
             if (command != 0 || record.ReceiptFormat != EventFormat || parts[1] != EventNamespace || key != EventKey(before.AccountId, fact.Kind, fact.Request))
                 throw new InvalidDataException("Temporary-VIP system namespace, format and deterministic key disagree.");
@@ -234,7 +281,13 @@ public sealed class TemporaryVipService
             else
             {
                 if (fact.Kind == "open") ApplyOpen(data, account, CreateRoleRequest.Parser.ParseFrom(fact.Request), record.CommittedAtMs);
-                else ApplyExpire(data, account, record.CommittedAtMs);
+                else if (fact.Kind == "expire") ApplyExpire(data, account, record.CommittedAtMs);
+                else
+                {
+                    if (index == 0) throw new InvalidDataException("VIP credit has no preceding debit.");
+                    ApplyVoucherSpend(data, account, WorldService.ReadSavedWorld(account), record.CommittedAtMs,
+                        Encoding.UTF8.GetString(fact.Request), registry[index - 1]);
+                }
                 expected = JsonSerializer.SerializeToUtf8Bytes(account.TemporaryVip);
             }
             if (!expected.AsSpan().SequenceEqual(record.Response) || FormationReceiptPolicy.Hash(Snapshot(account)) != fact.AfterAccountSha256)

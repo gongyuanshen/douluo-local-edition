@@ -79,7 +79,8 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
             var now = clock.GetUtcNow();
             var activation = RequireActivation(data, now);
             var window = FestivalActivityCatalog.Shared.ActiveWindow(now);
-            if (request.WindowId != window.WindowId)
+            BanxiaRetirement.RequireCurrentClock(data, now.ToUnixTimeMilliseconds());
+            if (request.WindowId != window.WindowId || BanxiaRetirement.ClosedWeek(data, now.ToUnixTimeMilliseconds(), window))
                 throw Reject(ResultCode.ActivityUnavailable, "节日兑换期次已结束或已更新，请重新打开活动页面。");
             var world = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, accountId));
             ResourceRecovery.Settle(world, now);
@@ -161,7 +162,8 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
                 throw new InvalidDataException("Festival exchange commit clock predates the latest signed exchange.");
 
             var window = FestivalActivityCatalog.Shared.ActiveWindow(now);
-            if (request.WindowId != window.WindowId)
+            BanxiaRetirement.RequireCurrentClock(data, atMs);
+            if (request.WindowId != window.WindowId || BanxiaRetirement.ClosedWeek(data, atMs, window))
                 throw Reject(ResultCode.ActivityUnavailable, "节日兑换期次已结束或已更新，请重新打开活动页面。");
 
             var offer = window.Cycle.Offers.SingleOrDefault(o => o.OfferId == request.OfferId)
@@ -260,7 +262,8 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
                 continue;
             var owner = ulong.Parse(parts[0], CultureInfo.InvariantCulture);
             var isPostActivation = signedIndex.TryGetValue(key, out var idx) && idx >= activation.BeforeAuditCount;
-            var committedAfterActivation = isPostActivation || operation.CommittedAtMs > activation.AtMs;
+            bool RequiresF06(long at) => at >= activation.AtMs && (isPostActivation || at > activation.AtMs) &&
+                !BanxiaRetirement.ClosedWeek(data, at);
 
             if (IsReceipt(operation))
             {
@@ -287,11 +290,11 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
 
             if (operation.FestivalDrop is not null)
             {
-                if (!isPostActivation)
+                if (!isPostActivation || !RequiresF06(operation.CommittedAtMs))
                     throw new InvalidDataException($"Festival dungeon drop receipt {key} is outside signed post-activation CurrentReceipts.");
                 ValidateDungeonDropOperation(operation, key, command);
             }
-            else if (committedAfterActivation && operation.CommittedAtMs >= activation.AtMs &&
+            else if (RequiresF06(operation.CommittedAtMs) &&
                      (command == (ushort)CommandId.StartDungeonBattle || command == (ushort)CommandId.AdvanceDungeonSweep) &&
                      operation.ReceiptFormat != DungeonService.PrivilegeSweepFormat &&
                      operation.DropRuleVersion is NormalDropCatalog.Version or EliteDungeonCatalog.Version)
@@ -301,26 +304,22 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
 
             if (operation.PrivilegeSweepAudit is { } sweep)
             {
-                if (sweep.Runs.Any(r => r.FestivalDrop is not null))
+                foreach (var run in sweep.Runs)
                 {
-                    if (!isPostActivation)
-                        throw new InvalidDataException($"Festival privilege-sweep receipt {key} is outside signed post-activation CurrentReceipts.");
-                    foreach (var run in sweep.Runs)
+                    if (run.FestivalDrop is { } fd)
                     {
-                        if (run.FestivalDrop is not { } fd)
-                            throw new InvalidDataException($"Privilege sweep {key} lacks festival drop audit on run.");
+                        if (!isPostActivation || !RequiresF06(run.AtMs))
+                            throw new InvalidDataException($"Privilege sweep {key} carries F06 audit outside an open signed window.");
                         ValidateSpecialRewardAudit(fd, 2000u, run.AtMs);
                     }
-                }
-                else if (committedAfterActivation && operation.CommittedAtMs >= activation.AtMs)
-                {
-                    throw new InvalidDataException($"Post-activation privilege sweep {key} omitted mandatory SpecialReward (2000) audit.");
+                    else if (RequiresF06(run.AtMs))
+                        throw new InvalidDataException($"Privilege sweep {key} omitted mandatory SpecialReward (2000) audit in an open window.");
                 }
             }
 
             if (operation.ArenaReceipt is { Command: 61 or 62 } arena)
             {
-                if (committedAfterActivation && operation.CommittedAtMs >= activation.AtMs)
+                if (RequiresF06(arena.AtMs))
                 {
                     if (!isPostActivation || arena.FestivalWindowId is null)
                         throw new InvalidDataException($"Post-activation Arena battle {key} omitted mandatory signed SpecialReward (2002) window audit.");
@@ -335,7 +334,7 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
             if (command == 48 && operation.ReceiptFormat is SoulBoneRobCatalog.Version or SoulBoneRobService.CoreContextReceiptFormat or SoulBoneRobService.PvpReceiptFormat)
             {
                 var rob = JsonSerializer.Deserialize<SoulBoneRobReceipt>(operation.Response)!;
-                if (rob.Battles.Length > 0 && committedAfterActivation && operation.CommittedAtMs >= activation.AtMs)
+                if (rob.Battles.Length > 0 && RequiresF06(operation.CommittedAtMs))
                 {
                     if (!isPostActivation || rob.FestivalWindowId is null)
                         throw new InvalidDataException($"Post-activation SoulBoneRob battle {key} omitted mandatory signed SpecialReward (2003) window audit.");
@@ -379,9 +378,24 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
     private static void RefreshHomeCore(SaveData data, EnterWorldResponse world, DateTimeOffset now, string? beforeOperationKey, HomeReplay? replay)
     {
         if (data.FormationReceiptAudit?.FestivalExchange is not { } activation) return;
-        if (now.ToUnixTimeMilliseconds() < activation.AtMs)
+        var nowMs = now.ToUnixTimeMilliseconds();
+        if (nowMs < activation.AtMs)
             throw new InvalidDataException("Festival exchange clock predates explicit activation.");
+        if (beforeOperationKey is null) BanxiaRetirement.RequireCurrentClock(data, nowMs);
         var window = FestivalActivityCatalog.Shared.ActiveWindow(now);
+        if (BanxiaRetirement.ClosedWeek(data, nowMs, window))
+        {
+            var home = world.Home.Baseline;
+            var entry = home.Activities.SingleOrDefault(row => row.DefinitionId == DefinitionId);
+            if (entry is not null)
+            {
+                if (entry.ActivityId != ActivityId) throw new InvalidDataException("Original Home definition 12 is owned by another activity.");
+                home.Activities.Remove(entry);
+            }
+            if (home.NextBoundaryMs <= (ulong)nowMs || home.NextBoundaryMs > window.EndsAtMs)
+                home.NextBoundaryMs = window.EndsAtMs;
+            return;
+        }
         var tokens = ItemQuantity(world, window.Cycle.TokenItemId);
         var canRedeem = false;
         if (window.Cycle.Offers.Any(offer => tokens >= offer.Cost.Quantity))
@@ -442,16 +456,19 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
         ClientStageDefinition stage,
         bool won,
         DateTimeOffset now,
-        Func<int, int> draw)
+        Func<int, int> draw,
+        bool historical = false)
     {
         if (data.FormationReceiptAudit?.FestivalExchange is not { } activation) return null;
         var nowMs = now.ToUnixTimeMilliseconds();
         if (nowMs < activation.AtMs)
             throw new InvalidDataException("Dungeon battle/sweep clock predates explicit F06 activation.");
+        if (!historical) BanxiaRetirement.RequireCurrentClock(data, nowMs);
         if (stage.StageType is not (1 or 2)) return null;
 
         var catalog = FestivalActivityCatalog.Shared;
         var window = catalog.ActiveWindow(now);
+        if (BanxiaRetirement.ClosedWeek(data, nowMs, window)) return null;
         var activityType = stage.StageType == 2 ? 2001u : 2000u;
         var table = window.Cycle.SpecialReward(activityType);
         var color = catalog.StageColor(stage.StageType, stage.StageId, stage.Quality);
@@ -505,7 +522,13 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
         }
         if (atMs < activation.AtMs)
             throw new InvalidDataException("Battle commit clock predates explicit F06 activation.");
+        BanxiaRetirement.RequireCurrentClock(data, atMs);
         var window = FestivalActivityCatalog.Shared.ActiveWindow(DateTimeOffset.FromUnixTimeMilliseconds(atMs));
+        if (BanxiaRetirement.ClosedWeek(data, atMs, window))
+        {
+            table = null;
+            return null;
+        }
         table = window.Cycle.SpecialReward(activityType);
         return window.WindowId;
     }

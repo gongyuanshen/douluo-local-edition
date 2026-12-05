@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using DLHH.Protocol.Activity.V1;
@@ -167,7 +169,14 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
         }
         if (state.Version != Version || state.SourceSha256 != SevenDayRebateCatalog.SourceSha256 || !Hex(state.BeforeSaveSha256) ||
             state.ActivatedAtMs <= 0 || state.Rules is null || state.BaselineOperationKeys is null || state.Windows is null || state.Spends is null ||
-            !Hex(state.Signature) || !CryptographicOperations.FixedTimeEquals(Sign(data, state), Convert.FromHexString(state.Signature)) ||
+            !Hex(state.Signature))
+            throw new InvalidDataException("Seven-day rebate activation, windows or ledger fails its independent HMAC/shape.");
+        var authority = data.FormationReceiptAuthority ?? throw new InvalidDataException("Seven-day rebate requires its independent paired authority.");
+        var memo = BeforeAccountOwners.GetValue(authority, static _ => new BeforeAccountOwnerMemo());
+        using var hash = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, authority.SigningKey);
+        var fingerprint = CanonicalJsonHash.Finish(hash, state, FingerprintJson);
+        var verifiedLedger = memo.Matches(fingerprint);
+        if ((!verifiedLedger && !CryptographicOperations.FixedTimeEquals(Sign(data, state), Convert.FromHexString(state.Signature))) ||
             state.BaselineOperationKeys.Distinct(StringComparer.Ordinal).Count() != state.BaselineOperationKeys.Length ||
             state.BaselineOperationKeys.Any(key => !data.Operations.ContainsKey(key)) ||
             state.Windows.Select(row => row.AccountId).Distinct().Count() != state.Windows.Length ||
@@ -185,11 +194,12 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
                 throw new InvalidDataException("Seven-day rebate role window is detached from explicit activation or real creation.");
             _ = Catalog.ClaimEndsAtMs(window.OpeningAtMs);
         }
+        var ownerScan = verifiedLedger ? null : memo.Begin();
         foreach (var fact in state.Spends)
         {
             if (!data.Operations.TryGetValue(fact.OperationKey, out var record) || (hashRecord is null ? FormationReceiptPolicy.RecordHash(record) : hashRecord(record)) != fact.RecordSha256 ||
                 !ExpectedSpend(windows, baseline, fact.OperationKey, record, out var owner) ||
-                BeforeAccountOwners.Read(fact.BeforeAccount) != owner)
+                ownerScan is not null && ownerScan.Read(fact.BeforeAccount) != owner)
                 throw new InvalidDataException("Seven-day rebate spending fact has a wrong source, before-account or eligible window.");
             totals[owner] = checked(totals.GetValueOrDefault(owner) + fact.GrossCost);
         }
@@ -207,6 +217,11 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
                 audit.CurrentReceipts[fact.BeforeReceiptCount].OperationKey != pair.Key ||
                 fact.BeforeReceiptSha256 != FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts[..fact.BeforeReceiptCount]))
                 throw new InvalidDataException("Seven-day rebate claim differs from its complete frozen spending or original append prefix.");
+        }
+        if (ownerScan is not null)
+        {
+            ownerScan.Complete();
+            memo.Accept(fingerprint);
         }
     }
 
@@ -310,43 +325,62 @@ public sealed class SevenDayRebateService(LocalStore store, TimeProvider clock, 
         state.Version, state.SourceSha256, state.BeforeSaveSha256, state.ActivatedAtMs, state.BaselineOperationKeys, state.Rules,
         Windows = state.Windows.Where(row => row.ExistingRole).ToArray()
     }));
-    private static readonly BeforeAccountOwnerMemo BeforeAccountOwners = new();
+    private static readonly ConditionalWeakTable<FormationReceiptAuthority, BeforeAccountOwnerMemo> BeforeAccountOwners = new();
+
+    // The stored HMAC is unchanged. This second, private keyed digest binds the complete current state (including its signature)
+    // and hashes raw mutable bytes rather than re-encoding every historical account as base64.
+    private static readonly JsonSerializerOptions FingerprintJson = new() { Converters = { new RawDigestConverter() } };
+    private sealed class RawDigestConverter : JsonConverter<byte[]>
+    {
+        public override void Write(Utf8JsonWriter writer, byte[] value, JsonSerializerOptions options)
+        {
+            Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(value, digest);
+            writer.WriteBase64StringValue(digest);
+        }
+        public override byte[] Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+            throw new NotSupportedException("A validation fingerprint is not a save format.");
+    }
 
     private sealed class BeforeAccountOwnerMemo
     {
-        private readonly object gate = new();
-        private readonly Dictionary<string, ulong> owners = new(StringComparer.Ordinal);
-        private readonly Queue<string> order = new();
+        private Dictionary<string, ulong> _validated = new(StringComparer.Ordinal);
+        private byte[]? _lastFingerprint;
+        internal bool Matches(byte[] fingerprint) => Volatile.Read(ref _lastFingerprint) is { } previous &&
+            CryptographicOperations.FixedTimeEquals(previous, fingerprint);
+        internal void Accept(byte[] fingerprint) => Volatile.Write(ref _lastFingerprint, fingerprint);
 
-        public ulong? Read(byte[]? beforeAccount)
+        // Retain only decoded owners from the latest successful, fully checked ledger for this authority.
+        // A fixed FIFO smaller than the ledger makes adjacent complete scans miss on every row.
+        internal Scan Begin() => new(this, Volatile.Read(ref _validated));
+
+        internal sealed class Scan(BeforeAccountOwnerMemo owner, Dictionary<string, ulong> prior)
         {
-            var source = beforeAccount.AsSpan();
-            var snapshot = ArrayPool<byte>.Shared.Rent(source.Length);
-            try
-            {
-                source.CopyTo(snapshot);
-                var bytes = snapshot.AsSpan(0, source.Length);
-                var key = Convert.ToHexString(SHA256.HashData(bytes));
-                lock (gate)
-                    if (owners.TryGetValue(key, out var cached)) return cached;
+            private readonly Dictionary<string, ulong> _seen = new(StringComparer.Ordinal);
 
-                // Hash and the complete original typed parse consume the same stable prefix.
-                var account = JsonSerializer.Deserialize<AccountRecord>(bytes);
-                if (account is null) return null;
-                var owner = account.AccountId;
-                lock (gate)
-                {
-                    if (owners.TryGetValue(key, out var cached)) return cached;
-                    owners.Add(key, owner);
-                    order.Enqueue(key);
-                    if (order.Count > 1024) owners.Remove(order.Dequeue());
-                }
-                return owner;
-            }
-            finally
+            internal ulong Read(byte[]? beforeAccount)
             {
-                ArrayPool<byte>.Shared.Return(snapshot, clearArray: true);
+                var source = beforeAccount.AsSpan();
+                var snapshot = ArrayPool<byte>.Shared.Rent(source.Length);
+                try
+                {
+                    source.CopyTo(snapshot);
+                    var bytes = snapshot.AsSpan(0, source.Length);
+                    var key = Convert.ToHexString(SHA256.HashData(bytes));
+                    if (_seen.TryGetValue(key, out var accountId)) return accountId;
+                    if (!prior.TryGetValue(key, out accountId))
+                        accountId = (JsonSerializer.Deserialize<AccountRecord>(bytes) ??
+                            throw new InvalidDataException("Seven-day rebate before-account is null.")).AccountId;
+                    _seen.Add(key, accountId);
+                    return accountId;
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(snapshot, clearArray: true);
+                }
             }
+
+            internal void Complete() => Volatile.Write(ref owner._validated, _seen);
         }
     }
 

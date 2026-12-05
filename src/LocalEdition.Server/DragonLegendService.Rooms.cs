@@ -8,8 +8,8 @@ public sealed partial class DragonLegendService
 {
     private void ApplyRoomAction(DragonLegendWorldState state, ulong id, ExecuteDragonLegendRequest request,
         DragonLegendExpectation expected, ulong sequence, long at, ulong chatWatermark,
-        IReadOnlyList<ulong>? quickOnlineEligible = null, IReadOnlyList<FriendEnergyBlock>? blocks = null, bool teamP2bActive = false,
-        bool botFillActive = false)
+        IReadOnlyList<ulong> recordedOnline, IReadOnlyList<FriendEnergyBlock>? blocks = null, bool teamP2bActive = false,
+        bool botFillActive = false, bool allowLegacyAutoStart = true)
     {
         switch (request.Action)
         {
@@ -17,22 +17,12 @@ public sealed partial class DragonLegendService
             case "advance-timeouts":
                 AdvanceRooms(state, at, chatWatermark);
                 return;
-            case "create-team":
+            case "create-team" or "auto-match" or "auto-match-or-start":
             {
                 RequireUnassigned(state, id);
-                var teamId = checked((uint)sequence);
-                var team = new DragonLegendTeamRecord { Leader = id, Open = true, CreatedAtMs = at, UpdatedAtMs = at };
-                state.Teams.Add(teamId, team);
+                var (teamId, team, start) = SelectEntryRoom(state.Teams, request.Action, id, sequence, at, allowLegacyAutoStart);
                 Join(state, teamId, team, id, sequence, at, chatWatermark);
-                return;
-            }
-            case "auto-match":
-            {
-                RequireUnassigned(state, id);
-                var (teamId, team) = state.Teams.Where(pair => pair.Value.Open && pair.Value.Members.Count < TeamSize && pair.Value.Queue is null)
-                    .OrderBy(pair => pair.Value.CreatedAtMs).ThenBy(pair => pair.Key).FirstOrDefault();
-                if (team is null) throw Reject(RoomUnavailable, "没有开放且有空席的龙神传说队伍。");
-                Join(state, teamId, team, id, sequence, at, chatWatermark);
+                if (start) StartRoomQueue(team, sequence, at, botFillActive, recordedOnline, pid => state.Players.GetValueOrDefault(pid), autoStart: true);
                 return;
             }
             case "mute-invitations":
@@ -98,7 +88,7 @@ public sealed partial class DragonLegendService
                     throw Reject(RoomUnavailable, "龙神传说队伍已满或正在匹配中。");
                 if (current.LatestInviteAtMs != 0 && at - current.LatestInviteAtMs < QuickInviteCooldownMs)
                     throw Reject(Changed, "邀请太频繁，1分钟内不能重复邀请。");
-                foreach (var targetId in quickOnlineEligible ?? [])
+                foreach (var targetId in recordedOnline)
                 {
                     if (targetId == id || FindTeam(state, targetId).Value is not null) continue;
                     if (state.Players.TryGetValue(targetId, out var targetPlayer) && targetPlayer.InvitationsMuted) continue;
@@ -147,22 +137,7 @@ public sealed partial class DragonLegendService
                 break;
             }
             case "start-battle":
-                if (AllReady(current))
-                {
-                    if (current.Queue is not null || current.FightDeadlineAtMs <= at)
-                        throw Reject(Changed, "当前龙神传说队伍不再处于可开战状态。");
-                }
-                else if (botFillActive && DragonLegendBotFill.PartialReady(current))
-                {
-                    // F29: one to four real roles queue without the full-team countdown; empty seats are filled after the wait.
-                    if (current.Queue is not null) throw Reject(Changed, "当前龙神传说队伍不再处于可开战状态。");
-                    RequirePartialStart(state, current, at);
-                }
-                else throw Reject(RoomUnavailable, botFillActive
-                    ? "其余真人队员均已准备后才能开战，空席由机器人补齐。"
-                    : "需要五名队员，且四名非队长队员均已准备。");
-                current.Queue = new("dl-queue-" + Number(sequence), at, checked(at + QueueLifetimeMs));
-                current.FightDeadlineAtMs = 0;
+                StartRoomQueue(current, sequence, at, botFillActive, recordedOnline, pid => state.Players.GetValueOrDefault(pid));
                 break;
             case "cancel-match":
                 if (current.Queue is not { } queue || queue.Id != expected.QueueId)
@@ -173,6 +148,42 @@ public sealed partial class DragonLegendService
                 throw new InvalidOperationException($"Validated DragonLegend action {request.Action} has no mutation.");
         }
         current.UpdatedAtMs = at;
+    }
+
+    internal static (uint TeamId, DragonLegendTeamRecord Team, bool Start) SelectEntryRoom(
+        Dictionary<uint, DragonLegendTeamRecord> teams, string action, ulong id, ulong sequence, long at, bool allowLegacyAutoStart = false)
+    {
+        if (action != "create-team")
+        {
+            var seat = teams.Where(pair => pair.Value.Open && pair.Value.Members.Count < TeamSize && pair.Value.Queue is null)
+                .OrderBy(pair => pair.Value.CreatedAtMs).ThenBy(pair => pair.Key).FirstOrDefault();
+            if (seat.Value is not null) return (seat.Key, seat.Value, false);
+            // Only cold replay may restore an old combined create-and-queue action.
+            if (action == "auto-match" || !allowLegacyAutoStart)
+                throw Reject(RoomUnavailable, "没有开放且有空席的龙神传说队伍。");
+        }
+        var teamId = checked((uint)sequence);
+        var team = new DragonLegendTeamRecord { Leader = id, Open = true, CreatedAtMs = at, UpdatedAtMs = at };
+        teams.Add(teamId, team);
+        return (teamId, team, action == "auto-match-or-start");
+    }
+
+    internal static void StartRoomQueue(DragonLegendTeamRecord team, ulong sequence, long at, bool botFill,
+        IReadOnlyCollection<ulong> online, Func<ulong, DragonLegendPlayerRecord?> player, bool autoStart = false)
+    {
+        if (autoStart && !botFill) throw Reject(Closed, "没有开放空席队伍，机器人补位尚未启用。");
+        if (!DragonLegendBotFill.QueueReady(team, botFill))
+            throw Reject(RoomUnavailable, botFill ? "其余真人队员均已准备后才能开战，空席由机器人补齐。" : "需要五名队员，且四名非队长队员均已准备。");
+        if (!team.Members.Keys.All(online.Contains) || team.Members.Keys.Any(id => player(id)?.Pending is not null))
+            throw Reject(Changed, botFill ? "全部真人队员必须在线并确认旧战果后才能匹配。" : "五位队员必须在线并确认旧战果后才能匹配。");
+        var full = DragonLegendBotFill.IsFullReady(team);
+        if (team.Queue is not null || full && team.FightDeadlineAtMs <= at)
+            throw Reject(Changed, "当前龙神传说队伍不再处于可开战状态。");
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(at);
+        if (!full && team.Members.Keys.Any(id => Remaining(player(id), now) == 0))
+            throw Reject(autoStart ? ResultCode.ShopPurchaseLimit : RoomUnavailable, "机器人补席需要每名真人队员都有挑战次数。");
+        team.Queue = new("dl-queue-" + Number(sequence), at, checked(at + QueueLifetimeMs));
+        team.FightDeadlineAtMs = 0;
     }
 
     private static bool AllReady(DragonLegendTeamRecord team) =>
@@ -290,7 +301,7 @@ public sealed partial class DragonLegendService
         switch (request.Action)
         {
             case "advance" or "advance-timeouts" when internalAction:
-            case "create-team" or "auto-match":
+            case "create-team" or "auto-match" or "auto-match-or-start":
                 scoped = false;
                 break;
             case "invite" or "kick" when PlayerId(request.TargetId):

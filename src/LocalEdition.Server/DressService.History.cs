@@ -75,6 +75,19 @@ public sealed partial class DressService
     public static void ValidateCommitted(SaveData data, OperationRecord operation, ByteString operationId, ulong accountId, ushort command) =>
         _ = CheckHistoryStep(data, operation, operationId, accountId, command);
 
+    internal static DressState? ReadBattlePredecessor(SaveData history, string battleKey, ulong accountId, EnterWorldResponse world)
+    {
+        var audit = history.FormationReceiptAudit ?? throw new InvalidDataException("Dress battle replay requires authenticated receipt order.");
+        // During pre-commit validation the new battle has not registered its own receipt yet.
+        var prior = audit.CurrentReceipts.TakeWhile(row => row.OperationKey != battleKey)
+            .LastOrDefault(row => row.AccountId == accountId && row.Command == Command);
+        if (prior is null) return null;
+        var receipt = ReadReceipt(history.Operations[prior.OperationKey], accountId, Command);
+        if (!Equals(EnterWorldResponse.Parser.ParseFrom(receipt.WorldAfter).Dress, world.Dress))
+            throw new InvalidDataException("Frozen battle dress differs from its authenticated preceding dress result.");
+        return JsonSerializer.Deserialize<DressState>(receipt.StateAfter);
+    }
+
     internal sealed record CheckedHistoryStep(byte[] BeforeState, byte[] AfterState, byte[] BeforeDress, byte[] AfterDress);
 
     internal static CheckedHistoryStep CheckHistoryStep(SaveData data, OperationRecord operation, ByteString operationId, ulong accountId, ushort command)
@@ -95,6 +108,7 @@ public sealed partial class DressService
             ? ApplyExpiry(account, before, request, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs))
             : Apply(account, before, request, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs), data.TicketSigningKey);
         ResourceRecovery.AfterMutation(before);
+        NightMarketBuffEffects.Evaluate(before, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs));
         if (!StateBytes(account.DressState).SequenceEqual(receipt.StateAfter) || !EconomicWorld(before).SequenceEqual(EconomicWorld(after)))
             throw new InvalidDataException("Dress actual paid transition or private investment differs from exact source execution.");
         Reconcile(response.Mutation, after, request.DressId, false, predecessorItems);
@@ -132,7 +146,7 @@ public sealed partial class DressService
         }
     }
     private static byte[] EconomicWorld(EnterWorldResponse world)
-    { var copy = world.Clone(); copy.Heroes.Clear(); copy.Formation.Baseline.CombatPower = 0; return copy.ToByteArray(); }
+    { var copy = world.Clone(); copy.Heroes.Clear(); copy.Formation.Baseline = FormationHiddenWeaponPower.Attach(copy.Formation.Baseline, null, 0); return copy.ToByteArray(); }
     private static void ValidateRequest(OperateDressRequest request)
     {
         if (request.OperationId.Length != 16 || request.Operation is < DressOperation.Equip or > DressOperation.Activate ||

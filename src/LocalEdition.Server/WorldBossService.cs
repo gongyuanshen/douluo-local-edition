@@ -158,16 +158,17 @@ public sealed partial class WorldBossService
             state.StateVersion = checked(state.StateVersion + 1);
             var grant = rewards.Grant(account, world, now, grants);
             account.World = world.ToByteArray();
-            var result = new ExecuteFeatureActionResponse { Grant = grant, ResultJson = ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(new
+            var actionBody = JsonSerializer.SerializeToNode(new
             {
                 version = state.StateVersion, action = request.Action, damage = battle?.Damage ?? 0, honor,
                 merit = 0, war_merit = warMerit, attack_type = 0, attack_cost = battle is null ? 0 : 1,
                 auto_used_token_items = 0, diamond_cost = diamondCost, defeated = battle is not null && battle.RemainingHp[0] == 0,
-                rewards = grants.Select(GrantView).ToArray(), large_pve = beasts.Projection(data, account, world, data.Beasts!, now),
+                rewards = grants.Select(GrantView).ToArray(),
                 battle_result_base64 = battle is null ? "" : Convert.ToBase64String(battle.Result.ToByteArray()),
                 script_signature = battle is null ? "" : Convert.ToHexString(battle.Result.FrozenScriptSha256.Span),
                 nonce = Convert.ToHexString(request.OperationId.Span)
-            })) };
+            })!.AsObject();
+            var result = new ExecuteFeatureActionResponse { Grant = grant, ResultJson = ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(actionBody)) };
             Absolute(result, world);
             var saved = new WorldBossOperationReceipt(WorldBossCatalog.Version, WorldBossCatalog.ManifestSha256,
                 accountId, at, period.Id, request.ToByteArray(), result.ToByteArray(), before, Copy(period), samples,
@@ -176,6 +177,9 @@ public sealed partial class WorldBossService
                 Response = JsonSerializer.SerializeToUtf8Bytes(saved), CommittedAtMs = at, TitleContext = title };
             data.Operations.Add(key, operation); FormationReceiptPolicy.AddCurrent(data, key, operation);
             WorldBossGuildService.Capture(data,key,operation);
+            // The guild contribution seals the action receipt and must exist before projecting the live ranks.
+            actionBody["large_pve"] = JsonSerializer.SerializeToNode(beasts.Projection(data, account, world, data.Beasts!, now));
+            result.ResultJson = ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(actionBody));
             return result;
         });
     }
