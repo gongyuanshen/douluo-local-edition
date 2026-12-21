@@ -4,8 +4,8 @@
 
 > **新手部署请直接去 [Releases v1.2.0](https://github.com/gongyuanshen/douluo-local-edition/releases/tag/v1.2.0) 下载以下三个文件：**
 > 1. **`Douluo-Full-Deploy-Windows-x64-v1.2.0.zip`**（完整一体化部署包，含服务端完整源码、408 个配表、静态资源、已脱敏的最新通用模板 APK 与全套脚本）
-> 2. **`Deploy-Guide-CN.txt`**（纯文本保姆级教程，按【第一步】至【第八步】写清环境安装、查 IP、开端口与常见报错排查，下载后用记事本打开照做即可）
-> 3. **`Gameplay-Coverage-CN.md`**（服务端代码完成情况与已开发玩法/未开发活动详细清单，也可直接在仓库点击查看 [玩法.md](玩法.md)）
+> 2. **`详细部署教程.txt`**（纯文本保姆级教程，按【第一步】至【第八步】写清环境安装、查 IP、开端口与常见报错排查，下载后用记事本打开照做即可）
+> 3. **`玩法.md`**（服务端代码完成情况与已开发玩法/未开发活动详细清单，也可直接在仓库点击查看 [玩法.md](玩法.md)）
 
 ---
 
@@ -90,8 +90,8 @@ $bt  = "D:\Android\build-tools\35.0.0"
 
 ## 更多文档与安全说明
 
-- **服务端完成情况、已开发玩法与未开发活动完整清单**：见 [玩法.md](玩法.md)（Releases 附件同提供下载 `Gameplay-Coverage-CN.md`）。
-- **最完整的新手步骤、软件安装指引、防火墙一键命令与报错排查**：见 [Releases v1.2.0](https://github.com/gongyuanshen/douluo-local-edition/releases/tag/v1.2.0) 附件中的 **`Deploy-Guide-CN.txt`**。
+- **服务端完成情况、已开发玩法与未开发活动完整清单**：见 [玩法.md](玩法.md)（Releases 附件同提供下载 `玩法.md`）。
+- **最完整的新手步骤、软件安装指引、防火墙一键命令与报错排查**：见 [Releases v1.2.0](https://github.com/gongyuanshen/douluo-local-edition/releases/tag/v1.2.0) 附件中的 **`详细部署教程.txt`**。
 - **脚本参数、USB 调试模式与存档冷备恢复**：见 [deployment/windows/README.md](deployment/windows/README.md)。
 - **管理后台**：仅限服务器本机浏览器访问 `http://127.0.0.1:44090/admin`，切勿映射至局域网或公网。
 - **仓库纯文本范围**：本 Git 源码树跟踪 792 个自研纯文本文件（`src/LocalEdition.Server/` 759 + `client/quality-of-life/` 12 + `deployment/windows/` 16 + 根文档与构建文件 5），不含二进制、密钥或存档。
