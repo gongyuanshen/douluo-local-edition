@@ -1,96 +1,1870 @@
 <!doctype html>
 <html lang="zh-CN">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>黄昏本地 · 存档与角色管理</title>
+<title>本地服管理后台 · 存档与运营控制台</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#101a27;color:#ebeff6;font:16px/1.65 system-ui,sans-serif}main{max-width:920px;margin:40px auto;padding:0 24px}h1{font-size:30px;margin:0}h2{font-size:20px;margin:0 0 18px}p{color:#bcc9d9}.card{background:#1a293b;border:1px solid #344358;border-radius:14px;padding:24px;margin:22px 0}.row{display:flex;gap:14px;align-items:end;flex-wrap:wrap}label{display:grid;gap:7px;flex:1;min-width:150px}input,select,button{font:inherit;border-radius:7px;padding:10px 12px;border:1px solid #53657b;background:#101a27;color:#ebeff6}input,select{min-width:0;width:100%}button{cursor:pointer;background:#b9d8f6;color:#13283c;border:0;font-weight:600;white-space:nowrap}button:disabled{opacity:.45;cursor:wait}.amount{max-width:260px}#status{white-space:pre-wrap;border-left:3px solid #a3cbed;padding:10px 16px;min-height:48px}#status.error{border-color:#ff9589;color:#ffc1b9}.wallet{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}.wallet span{padding:8px 13px;border-radius:8px;background:#101a27}small{color:#bcc9d9}pre{white-space:pre-wrap;font-size:14px}.muted{color:#9db0c7}hr{border:0;border-top:1px solid #344358;margin:24px 0}
+:root{
+  --bg:#0b1220;
+  --bg-elev:#111a2c;
+  --card:#152136;
+  --card-soft:#1a2842;
+  --border:#263754;
+  --border-hi:#39537d;
+  --text:#e6edf7;
+  --muted:#8fa3c0;
+  --dim:#677b99;
+  --accent:#4f9cf9;
+  --accent-hi:#74b3ff;
+  --accent-bg:rgba(79,156,249,.14);
+  --ok:#34d399;
+  --ok-bg:rgba(52,211,153,.13);
+  --warn:#fbbf24;
+  --warn-bg:rgba(251,191,36,.13);
+  --danger:#f87171;
+  --danger-bg:rgba(248,113,113,.14);
+  --radius:12px;
+  --shadow:0 8px 28px rgba(0,0,0,.28);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%;background:var(--bg);color:var(--text);font:14px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--accent-hi);text-decoration:none}
+a:hover{text-decoration:underline}
+button,input,select,textarea{font:inherit;color:var(--text)}
+input,select,textarea{
+  background:var(--bg);
+  border:1px solid var(--border);
+  border-radius:8px;
+  padding:8px 11px;
+  width:100%;
+  min-width:0;
+  transition:border-color .15s,box-shadow .15s;
+}
+input:focus,select:focus,textarea:focus{
+  outline:none;
+  border-color:var(--accent);
+  box-shadow:0 0 0 3px rgba(79,156,249,.18);
+}
+textarea{resize:vertical}
+button{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  padding:8px 14px;border-radius:8px;border:1px solid transparent;
+  background:var(--accent);color:#081220;font-weight:600;cursor:pointer;white-space:nowrap;
+  transition:background .15s,opacity .15s,transform .05s;
+}
+button:hover:not(:disabled){background:var(--accent-hi)}
+button:active:not(:disabled){transform:translateY(1px)}
+button:disabled{opacity:.42;cursor:not-allowed}
+.btn-ghost{background:var(--card-soft);color:var(--text);border-color:var(--border)}
+.btn-ghost:hover:not(:disabled){background:#223454;border-color:var(--border-hi)}
+.btn-ok{background:var(--ok);color:#062116}
+.btn-ok:hover:not(:disabled){background:#5eead4}
+.btn-danger{background:var(--danger-bg);color:var(--danger);border-color:rgba(248,113,113,.35)}
+.btn-danger:hover:not(:disabled){background:rgba(248,113,113,.24)}
+.btn-sm{padding:5px 10px;font-size:12px;border-radius:6px}
+.btn-xs{padding:3px 8px;font-size:12px;border-radius:6px}
 
-#noticePanel [hidden]{display:none!important}#noticeForm label{min-width:0}#noticeForm{display:grid;gap:16px}#noticeForm textarea{width:100%;font:inherit;padding:10px 12px;background:#101a27;color:#ebeff6;border:1px solid #53657b;border-radius:7px;resize:vertical}#festivalFields{display:grid;gap:14px}#festivalFields[hidden]{display:none}#festivalPreview{overflow-wrap:anywhere;padding:12px;background:#101a27;border-radius:7px}#noticeStatus{white-space:pre-wrap;overflow-wrap:anywhere}#noticeStatus.error{color:#ffc1b9}
-#loginNoticePanel [hidden]{display:none!important}#loginNoticeForm{display:grid;gap:14px}#loginNoticeForm textarea{width:100%;font:inherit;padding:10px 12px;background:#101a27;color:#ebeff6;border:1px solid #53657b;border-radius:7px;resize:vertical}#loginNoticeStatus{white-space:pre-wrap;overflow-wrap:anywhere}#loginNoticeStatus.error{color:#ffc1b9}#loginNoticeList{display:grid;gap:10px;margin-top:12px}.login-notice-item{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px;background:#101a27;border:1px solid #344358;border-radius:8px}
+.app{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+.sidebar{
+  background:var(--bg-elev);
+  border-right:1px solid var(--border);
+  padding:18px 12px;
+  display:flex;flex-direction:column;gap:6px;
+  position:sticky;top:0;height:100vh;overflow-y:auto;
+}
+.brand{padding:6px 10px 14px;border-bottom:1px solid var(--border);margin-bottom:8px}
+.brand-title{font-size:16px;font-weight:700;letter-spacing:.3px;display:flex;align-items:center;gap:8px}
+.brand-dot{width:9px;height:9px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok)}
+.brand-sub{font-size:12px;color:var(--muted);margin-top:3px}
+.nav-group{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.8px;padding:10px 10px 4px;font-weight:600}
+.nav-btn{
+  width:100%;justify-content:flex-start;padding:9px 12px;border-radius:9px;
+  background:transparent;color:var(--muted);font-weight:500;border:1px solid transparent;
+}
+.nav-btn:hover:not(:disabled){background:rgba(255,255,255,.04);color:var(--text)}
+.nav-btn.active{background:var(--accent-bg);color:var(--accent-hi);border-color:rgba(79,156,249,.32);font-weight:600}
+.nav-badge{margin-left:auto;font-size:11px;padding:1px 7px;border-radius:99px;background:rgba(255,255,255,.07);color:var(--muted)}
+.nav-btn.active .nav-badge{background:rgba(79,156,249,.24);color:var(--accent-hi)}
+.sidebar-foot{margin-top:auto;padding:12px 10px 4px;border-top:1px solid var(--border);font-size:12px;color:var(--dim)}
+
+.main-wrap{display:flex;flex-direction:column;min-width:0}
+.topbar{
+  position:sticky;top:0;z-index:20;
+  background:rgba(11,18,32,.88);backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--border);
+  padding:12px 24px;
+  display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+}
+.topbar-field{display:flex;align-items:center;gap:8px;min-width:200px}
+.topbar-field label{font-size:12px;color:var(--muted);white-space:nowrap}
+.topbar-field select{width:auto;min-width:168px;padding:6px 10px}
+.topbar-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;font-size:12px;background:var(--card);border:1px solid var(--border);color:var(--muted)}
+.pill.ok{background:var(--ok-bg);border-color:rgba(52,211,153,.3);color:var(--ok)}
+.pill.warn{background:var(--warn-bg);border-color:rgba(251,191,36,.3);color:var(--warn)}
+.pill.danger{background:var(--danger-bg);border-color:rgba(248,113,113,.3);color:var(--danger)}
+
+.content{padding:22px 24px 56px;max-width:1280px;width:100%}
+.view{display:none;flex-direction:column;gap:18px}
+.view.active{display:flex}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.page-head h1{margin:0;font-size:22px;font-weight:700}
+.page-head p{margin:4px 0 0;color:var(--muted);font-size:13px}
+
+.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.split-main{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(300px,.95fr);gap:18px;align-items:start}
+
+.card{
+  background:var(--card);
+  border:1px solid var(--border);
+  border-radius:var(--radius);
+  padding:18px 20px;
+  box-shadow:var(--shadow);
+}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.card-head h2{margin:0;font-size:16px;font-weight:650}
+.card-sub{font-size:12px;color:var(--muted);margin:2px 0 0}
+
+.stat-card{
+  background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
+  padding:14px 16px;display:flex;flex-direction:column;gap:4px;
+}
+.stat-label{font-size:12px;color:var(--muted)}
+.stat-val{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+.stat-meta{font-size:12px;color:var(--dim)}
+
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.field label{font-size:12px;color:var(--muted);font-weight:500}
+.row{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+.row > .field{flex:1;min-width:150px}
+
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{
+  padding:4px 10px;border-radius:99px;font-size:12px;cursor:pointer;
+  background:var(--bg);border:1px solid var(--border);color:var(--muted);
+  transition:all .15s;
+}
+.chip:hover,.chip.active{background:var(--accent-bg);border-color:var(--accent);color:var(--accent-hi)}
+
+.wallet-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.wallet-item{
+  background:var(--bg);border:1px solid var(--border);border-radius:9px;
+  padding:10px 12px;display:flex;flex-direction:column;gap:2px;
+}
+.wallet-item .w-name{font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:6px}
+.wallet-item .w-id{font-family:var(--mono);font-size:11px;color:var(--dim)}
+.wallet-item .w-val{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums}
+
+.table-wrap{overflow:auto;border:1px solid var(--border);border-radius:9px;background:var(--bg)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:9px 11px;text-align:left;border-bottom:1px solid rgba(38,55,84,.65);vertical-align:middle}
+th{background:var(--card-soft);color:var(--muted);font-weight:600;position:sticky;top:0;z-index:1;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+tr:hover td{background:rgba(79,156,249,.05)}
+.mono{font-family:var(--mono);font-size:12px}
+.num{font-variant-numeric:tabular-nums;text-align:right}
+
+.queue-list{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto}
+.queue-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:9px 11px;border-radius:8px;background:var(--bg);border:1px solid var(--border);
+}
+.queue-row .q-info{min-width:0}
+.queue-row .q-title{font-weight:600;font-size:13px;word-break:break-all}
+.queue-row .q-sub{font-size:12px;color:var(--muted)}
+
+.partner-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+.partner-card{
+  background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:14px;
+  display:flex;flex-direction:column;gap:10px;
+}
+.partner-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.partner-name{font-weight:700;font-size:15px}
+.partner-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;font-size:12px}
+.partner-stats div{background:var(--card);border:1px solid rgba(38,55,84,.7);border-radius:6px;padding:5px 8px}
+.partner-stats span{display:block;color:var(--dim);font-size:11px}
+.partner-stats b{font-variant-numeric:tabular-nums}
+
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:14px;flex-wrap:wrap}
+.tab-btn{background:transparent;color:var(--muted);border:1px solid transparent;padding:7px 14px}
+.tab-btn.active{background:var(--accent-bg);color:var(--accent-hi);border-color:rgba(79,156,249,.35)}
+
+.zone-checks{display:flex;gap:10px;flex-wrap:wrap}
+.check-box{
+  display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;
+  background:var(--bg);border:1px solid var(--border);cursor:pointer;user-select:none;
+}
+.check-box input{width:auto;margin:0;accent-color:var(--accent)}
+.check-box.checked{border-color:var(--accent);background:var(--accent-bg)}
+
+.banner{
+  padding:11px 14px;border-radius:9px;font-size:13px;white-space:pre-wrap;word-break:break-word;
+  background:var(--accent-bg);border:1px solid rgba(79,156,249,.32);color:var(--text);
+}
+.banner.ok{background:var(--ok-bg);border-color:rgba(52,211,153,.35);color:#bbf7d0}
+.banner.warn{background:var(--warn-bg);border-color:rgba(251,191,36,.35);color:#fde68a}
+.banner.error{background:var(--danger-bg);border-color:rgba(248,113,113,.38);color:#fecaca}
+
+.list-box{display:flex;flex-direction:column;gap:10px}
+.list-item{
+  background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:12px 14px;
+  display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;
+}
+.muted{color:var(--muted);font-size:13px}
+.small{font-size:12px;color:var(--muted)}
+.empty{padding:24px;text-align:center;color:var(--dim);font-size:13px}
+.hidden,[hidden]{display:none!important}
+details summary{cursor:pointer;color:var(--accent-hi);font-size:13px;user-select:none}
+pre.code{
+  margin:8px 0 0;padding:12px;border-radius:8px;background:var(--bg);border:1px solid var(--border);
+  white-space:pre-wrap;word-break:break-word;font:12.5px/1.6 var(--mono);color:#cbd5e1;
+}
+
+.toast-host{
+  position:fixed;right:20px;bottom:20px;z-index:100;
+  display:flex;flex-direction:column;gap:8px;max-width:440px;
+}
+.toast{
+  padding:11px 15px;border-radius:10px;background:#1b2a44;border:1px solid var(--border-hi);
+  box-shadow:0 12px 30px rgba(0,0,0,.45);font-size:13px;white-space:pre-wrap;
+  animation:fadeIn .18s ease-out;
+}
+.toast.ok{border-color:var(--ok);background:#0f2b24}
+.toast.error{border-color:var(--danger);background:#33161b}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+@media (max-width:980px){
+  .app{grid-template-columns:1fr}
+  .sidebar{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;padding:10px 12px}
+  .brand,.nav-group,.sidebar-foot{display:none}
+  .nav-btn{width:auto;padding:7px 10px;font-size:13px}
+  .grid-4,.grid-3,.grid-2,.split-main{grid-template-columns:1fr}
+  .content{padding:16px}
+}
 </style>
-<main>
-<h1>黄昏本地 · 存档与角色管理</h1>
-<p>设置存档中的真实数量。游戏购买会正常扣除资源；修改后请在游戏中重新登录。</p>
-<section class="card"><div class="row"><label>区服<select id="zone"><option value="1">本地区 · 1 区</option></select></label><label>角色<select id="role"></select></label><button id="refresh">刷新存档</button></div><div id="wallet" class="wallet"></div><small id="empty">先在手机上注册账号并创建角色，再刷新此页。</small></section>
-<section class="card"><h2>完整存档</h2><pre id="saveOverview"></pre><div class="row"><button id="backupCreate">创建完整备份</button><label>已保存的备份<select id="backup"></select></label><button id="backupCheck">检查备份</button><button id="backupDownload">下载完整ZIP</button></div><p class="muted">备份包含全部账号、登录凭据和操作记录，请保存在本机并保留完整ZIP。恢复会让全部账号回到所选时间：先停服，再将ZIP路径交给 tools/restore-save.ps1，随后重新打开游戏。</p></section>
-<section class="card"><h2>主角等级与培养</h2><pre id="heroOverview"></pre><pre id="cultivationOverview"></pre><form id="levelForm" class="row"><label class="amount">目标玩家等级<input id="level" type="number" min="1" max="180" step="1" required></label><button>保存等级</button></form><p class="muted">保存时同步主角等级并重算阵容属性，保留魂环、魂格、神赐与天启，本级经验置0，不赠送升级奖励。不得降到任何持有伙伴等级以下，也不能使已占用阵位重新锁定。修改后重新登录游戏。魂环在5级、魂格在10级、神赐在35级、天启在50级开放；培养均在游戏中操作。</p><details><summary>魂格与神赐的个人版规则</summary><p class="muted">星灵与魂格四档暴击使用1／2／2／3倍，按原表权重抽样；经验跨级保留，5级封顶后余额0。一键星灵升一级整次保存，缺料则材料和进度都不变。洗炼保留等级与经验，允许重复类型与洗回原类型。神赐四项每级+6%，先按操作前进度抽直升，失败加本次石耗，满进度必升，升级清进度；跨日保留进度。</p></details><details><summary>天启的个人版规则</summary><p class="muted">当前镶嵌材料提供属性；进阶后清空槽位，按当前阶成长及已解锁里程碑重算。一键会先安装背包中已有的材料；材料或魂币不足时保留已装槽位，本次不进阶、不扣天启丹和进阶魂币。合成使用直接配方，分解返还神魂；神魂首次获得后显示在货币栏。主角支持至70阶，后续阶数仍需达到原等级门槛。</p></details></section>
-<section class="card"><h2>普通伙伴培养与阵容</h2><pre id="partnerOverview" style="max-height:380px;overflow:auto"></pre><p class="muted">在游戏魂师背包中使用碎片合成，再吞未培养且未占阵位的伙伴升级。容量270包含主角，整批超限不会扣碎片。主阵、援军和库存伙伴均可继续培养。魂格、神赐分别在玩家10、35级开放；橙／红伙伴支持天启至70阶，玩家和伙伴均需50级，后续进阶保留原等级门槛。普通橙／红伙伴还支持魂环+8及封神；封神需要玩家80级、伙伴魂环+8，橙最多24阶、红最多12阶。</p><details><summary>阵容、援军与普通副本</summary><p class="muted">在游戏阵容页上阵、替换、下阵或调整布阵，主阵和援军各6位，槽位按玩家等级开放；这些操作不收费。主阵与援军共同凑伙伴缘分，只在背包持有不激活缘分。仅主阵施放并接收全体／阵营天赋，包含本人，全体效果包含主角；不同来源相加，自身只算一次。援军只凑缘分，不参战、不放光环、不充当合击搭档；援军和库存保留自用面板。普通副本174章1725关按主阵和敌方属性、技能与搭档计算实际战斗；101保留原个人版规则。星箱按历史星数领取；历史三星关卡支持单关连续扫荡；每日999次耗尽后可按VIP额度购买重置。胜利与扫荡获得经验、魂币，首通和星箱另计，不启用普通随机掉落。晋升、训练、重置和装备仍未实现。需要伙伴时，在下方按碎片名称或编号设置数量，再重新登录并到魂师背包合成。</p></details><details><summary>本阶段培养规则</summary><p class="muted">魂格与神赐沿用上方个人版规则。普通天启按各伙伴材料与费用表执行，同名材料必须未在主阵或援军且未培养；一键缺材料、魂币或可用同名伙伴时，保留本次已装槽位，不扣进阶费用。魂环、封神、其他培养和上下阵会统一重算面板与主阵战力；橙伙伴封神12阶替换旧天赋，主阵光环随之更新。吞卡魂币等于投入经验，升级到玩家等级时多余经验丢弃。手动调整玩家等级不改普通伙伴等级，保留已有合法经验，并检查已占阵位的等级要求。</p></details></section>
-<section class="card"><h2>设置货币</h2><form id="currencyForm" class="row"><label>货币<select id="currency"></select></label><label class="amount">目标余额<input id="balance" inputmode="numeric" pattern="[0-9]+" required autocomplete="off"></label><button>保存余额</button></form></section>
-<section class="card"><h2>设置背包道具</h2><label>按名称或编号筛选<input id="search" type="search" placeholder="例如：体力香肠 或 40003"></label><form id="itemForm" class="row" style="margin-top:16px"><label>道具<select id="item"></select></label><label class="amount">目标数量<input id="quantity" inputmode="numeric" pattern="[0-9]+" required autocomplete="off"></label><button>保存数量</button></form><p class="muted">数量设为 0 会移除该项。道具数量与钱包货币分别设置。</p></section>
-<section class="card"><h2>运营邮件</h2><a style="color:#b9d8f6" href="/admin/operator-mail">打开一次性邮件管理</a></section>
-<section class="card" id="noticePanel"><h2>在线公告与节日模板</h2>
-<p class="muted">发布给当前已同步在线的角色，不补发历史，不改变玩家资源。</p>
-<form id="noticeForm"><div class="row"><label>发布类型<select id="noticeKind"><option value="top">顶部跑马灯</option><option value="bottom">底部跑马灯</option><option value="festival">节日原模板</option></select></label></div>
-<div id="noticeTextFields"><label>公告正文<textarea id="noticeText" maxlength="200" rows="3" placeholder="输入1–200字的单行纯文本"></textarea></label></div>
-<div id="festivalFields" hidden><label>节日模板<select id="festivalTemplate"></select></label><div class="row"><label>发起角色<select id="festivalPlayer"></select></label><label id="festivalTargetLabel">另一角色<select id="festivalTarget"></select></label></div><p id="festivalPreview" aria-live="polite"></p></div>
-<div class="row"><button id="noticePublish">发布公告</button><button id="noticeNew" type="button" hidden>开始另一条发布</button><button id="noticeRefresh" type="button">刷新发布记录</button></div>
-</form><p id="noticeStatus" role="status" aria-live="polite"></p><details><summary>已保存的发布记录</summary><pre id="noticeHistory"></pre></details>
-</section>
-<section class="card" id="loginNoticePanel"><h2>登录 / 系统公告（多页本地翻页）</h2>
-<p class="muted">发布到本服登录页与设置→系统公告。仅支持纯文本，严禁包含任何外服或外部网址；2 条及以上时客户端自动显示 &lt;&lt;&lt; / &gt;&gt;&gt; 翻页按钮（首页隐藏左箭头、末页隐藏右箭头）。</p>
-<form id="loginNoticeForm">
-<div class="row"><label>公告页标题<input id="loginNoticeTitle" maxlength="60" placeholder="例如：版本更新公告" required></label><label>章节标题<input id="loginNoticeSectionTitle" maxlength="60" placeholder="例如：更新内容" required></label></div>
-<label>正文内容（支持多行纯文本）<textarea id="loginNoticeBody" maxlength="2000" rows="4" placeholder="输入1–2000字纯文本，严禁网址与HTML标签" required></textarea></label>
-<div class="row"><button id="loginNoticePublish">新增本地公告页</button><button id="loginNoticeNew" type="button" hidden>开始另一条提交</button><button id="loginNoticeRefresh" type="button">刷新公告页列表</button></div>
-</form><p id="loginNoticeStatus" role="status" aria-live="polite"></p>
-<div id="loginNoticeList"></div>
-</section>
-<div id="status" role="status">正在读取本地存档…</div><pre id="audit"></pre>
-</main>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-title"><span class="brand-dot" id="connDot"></span>本地服管理控制台</div>
+      <div class="brand-sub">仅限本机 127.0.0.1:44090</div>
+    </div>
+    <div class="nav-group">单角色管理</div>
+    <button class="nav-btn active" data-view="overview">角色总览与等级</button>
+    <button class="nav-btn" data-view="resources">货币与背包道具 <span class="nav-badge" id="navQueueBadge">0</span></button>
+    <button class="nav-btn" data-view="partners">伙伴阵容详情 <span class="nav-badge" id="navPartnerBadge">0</span></button>
+
+    <div class="nav-group">全服 / 全区发放</div>
+    <button class="nav-btn" data-view="vouchers">全服发代金券</button>
+    <button class="nav-btn" data-view="mail">全服发物品 / 邮件</button>
+
+    <div class="nav-group">公告与运维</div>
+    <button class="nav-btn" data-view="notices">公告管理</button>
+    <button class="nav-btn" data-view="save">存档与备份</button>
+
+    <div class="sidebar-foot">
+      <div>修改资源/等级后需在游戏中重新登录同步。</div>
+      <div style="margin-top:6px"><a href="/admin/operator-mail" target="_blank">原版邮件子页 ↗</a></div>
+    </div>
+  </aside>
+
+  <div class="main-wrap">
+    <header class="topbar">
+      <div class="topbar-field">
+        <label for="zoneSelect">当前区服</label>
+        <select id="zoneSelect"></select>
+      </div>
+      <div class="topbar-field">
+        <label for="roleSelect">当前角色</label>
+        <select id="roleSelect"></select>
+      </div>
+      <button id="globalRefresh" class="btn-ghost btn-sm" type="button">刷新存档</button>
+      <div class="topbar-right">
+        <span class="pill" id="saveMiniPill">读取中…</span>
+      </div>
+    </header>
+
+    <main class="content">
+      <!-- 1. 角色总览与等级 -->
+      <section class="view active" id="view-overview">
+        <div class="page-head">
+          <div>
+            <h1>角色总览与等级</h1>
+            <p>查看当前选中角色的主角养成面板、钱包余额并调整玩家等级。</p>
+          </div>
+          <span class="pill ok" id="overviewRoleTag">未选择角色</span>
+        </div>
+
+        <div id="noRoleBanner" class="banner warn hidden">当前区服还没有已创建的角色。请先在客户端注册账号并创建角色，再点击右上角「刷新存档」。</div>
+
+        <div class="grid-4" id="heroStatsGrid">
+          <div class="stat-card"><span class="stat-label">玩家等级</span><span class="stat-val" id="stPlayerLv">-</span><span class="stat-meta" id="stPlayerExp">本级经验 -</span></div>
+          <div class="stat-card"><span class="stat-label">主角战力</span><span class="stat-val" id="stHeroPower">-</span><span class="stat-meta" id="stHeroTitle">魂环 / 神赐 / 天启</span></div>
+          <div class="stat-card"><span class="stat-label">持有伙伴</span><span class="stat-val" id="stPartnerCap">-</span><span class="stat-meta">含主角总数 / 上限</span></div>
+          <div class="stat-card"><span class="stat-label">核心货币</span><span class="stat-val" id="stDiamond">-</span><span class="stat-meta" id="stCoin">魂币 -</span></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>调整主角等级</h2><p class="card-sub">范围 1–180，同步重算阵容属性；本级经验归 0，不赠送升级奖励</p></div>
+            </div>
+            <form id="levelForm" class="row">
+              <div class="field" style="max-width:220px">
+                <label for="levelInput">目标等级（1–180）</label>
+                <input id="levelInput" type="number" min="1" max="180" step="1" required>
+              </div>
+              <button type="submit" id="levelSaveBtn">保存等级</button>
+            </form>
+            <div class="chips" style="margin-top:12px">
+              <span class="small" style="align-self:center">快捷设定：</span>
+              <button type="button" class="chip lv-quick" data-lv="60">60 级</button>
+              <button type="button" class="chip lv-quick" data-lv="100">100 级</button>
+              <button type="button" class="chip lv-quick" data-lv="150">150 级</button>
+              <button type="button" class="chip lv-quick" data-lv="180">180 级（满级）</button>
+            </div>
+            <p class="small" style="margin:12px 0 0">不可降到任何已持有伙伴等级以下，也不能使已占用阵位重新锁定；修改后请在客户端重登。</p>
+            <div id="levelStatus" class="banner hidden" style="margin-top:12px"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>主角面板与养成明细</h2><p class="card-sub">实时来自当前真实存档</p></div>
+            </div>
+            <div class="grid-2" style="gap:10px;margin-bottom:12px">
+              <div class="wallet-item"><span class="w-name">攻击</span><span class="w-val" id="hAtk">-</span></div>
+              <div class="wallet-item"><span class="w-name">生命</span><span class="w-val" id="hHp">-</span></div>
+              <div class="wallet-item"><span class="w-name">物防</span><span class="w-val" id="hPdef">-</span></div>
+              <div class="wallet-item"><span class="w-name">法防</span><span class="w-val" id="hMdef">-</span></div>
+            </div>
+            <pre class="code" id="heroCultivationDetail">等待加载角色…</pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>角色钱包全览</h2><p class="card-sub">显示当前角色已激活的全部货币余额</p></div>
+            <button type="button" class="btn-ghost btn-sm" data-jump="resources">去修改货币/发道具 →</button>
+          </div>
+          <div class="wallet-grid" id="overviewWalletGrid"></div>
+        </div>
+      </section>
+
+      <!-- 2. 货币与背包道具 -->
+      <section class="view" id="view-resources">
+        <div class="page-head">
+          <div>
+            <h1>货币与背包道具（支持批量一次保存）</h1>
+            <p>修改单个角色的真实货币余额或背包道具数量；可多选多项加入右侧清单后一次提交。如需全区/全服发物品，请使用左侧「全服发物品 / 邮件」。</p>
+          </div>
+        </div>
+
+        <div class="split-main">
+          <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
+            <div class="card">
+              <div class="card-head">
+                <div><h2>货币余额调整</h2><p class="card-sub">点快捷按钮或输入目标余额后加入待提交清单</p></div>
+              </div>
+              <div class="table-wrap" style="max-height:310px">
+                <table>
+                  <thead><tr><th>货币</th><th>ID</th><th class="num">当前余额</th><th style="width:170px">设为目标值</th><th>快捷加量</th></tr></thead>
+                  <tbody id="currencyTableBody"><tr><td colspan="5" class="empty">请先选择角色</td></tr></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div><h2>背包道具检索与修改</h2><p class="card-sub" id="itemCatalogStats">共 0 种道具</p></div>
+                <label class="check-box" style="padding:5px 10px;font-size:12px">
+                  <input type="checkbox" id="onlyOwnedCheck"> 只看当前持有 (&gt;0)
+                </label>
+              </div>
+              <div class="row" style="margin-bottom:10px">
+                <div class="field">
+                  <input id="itemSearchInput" type="search" placeholder="输入中文名或道具 ID 筛选，例如：神翼核心、40730、体力香肠、自选箱…">
+                </div>
+              </div>
+              <div class="chips" style="margin-bottom:12px" id="itemQuickTags">
+                <button type="button" class="chip" data-q="">全部</button>
+                <button type="button" class="chip" data-q="4073">6.0 核心材料</button>
+                <button type="button" class="chip" data-q="神核">神核 / 宝箱</button>
+                <button type="button" class="chip" data-q="传承">传承 / 自选箱</button>
+                <button type="button" class="chip" data-q="神翼">神翼 / 羽化</button>
+                <button type="button" class="chip" data-q="心法">心法</button>
+                <button type="button" class="chip" data-q="神佑">神佑</button>
+                <button type="button" class="chip" data-q="香肠">体力/精力香肠</button>
+              </div>
+              <div class="table-wrap" style="max-height:430px">
+                <table>
+                  <thead><tr><th style="width:76px">ID</th><th>道具名称</th><th class="num" style="width:92px">当前数量</th><th style="width:140px">目标数量</th><th style="width:128px">操作</th></tr></thead>
+                  <tbody id="itemTableBody"><tr><td colspan="5" class="empty">请先选择角色</td></tr></tbody>
+                </table>
+              </div>
+              <p class="small" style="margin:8px 0 0">列表每次最多展示前 120 条匹配项，输入更精确的关键词或 ID 可快速定位。目标数量设为 0 将移除该道具。</p>
+            </div>
+          </div>
+
+          <div class="card" style="position:sticky;top:74px">
+            <div class="card-head">
+              <div><h2>待提交修改清单</h2><p class="card-sub">合并为单次原子写入并生成审计编号</p></div>
+              <button type="button" id="clearQueueBtn" class="btn-ghost btn-xs">清空</button>
+            </div>
+            <div class="queue-list" id="resourceQueueList">
+              <div class="empty">暂未添加修改项。在左侧修改货币或道具后会自动加入此处。</div>
+            </div>
+            <div class="row" style="margin-top:14px">
+              <button type="button" id="commitQueueBtn" style="flex:1" disabled>提交全部修改</button>
+            </div>
+            <div id="resourceStatus" class="banner hidden" style="margin-top:12px"></div>
+            <div id="resourceAuditWrap" class="hidden" style="margin-top:12px">
+              <div class="small" style="margin-bottom:6px">最近一次变更明细：</div>
+              <pre class="code" id="resourceAuditLog"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 伙伴阵容详情 -->
+      <section class="view" id="view-partners">
+        <div class="page-head">
+          <div>
+            <h1>伙伴阵容与养成详情</h1>
+            <p id="partnerSummaryText">查看角色持有的全部伙伴面板、魂环、封神、天启、神赐、星灵与魂格。</p>
+          </div>
+          <div style="width:260px">
+            <input id="partnerSearch" type="search" placeholder="筛选伙伴名称或实例 ID…">
+          </div>
+        </div>
+        <div class="partner-grid" id="partnerGrid">
+          <div class="empty">请先选择角色</div>
+        </div>
+      </section>
+
+      <!-- 4. 全服发代金券 -->
+      <section class="view" id="view-vouchers">
+        <div class="page-head">
+          <div>
+            <h1>全服 / 跨区发放代金券</h1>
+            <p>对接 `/admin/api/voucher-issues`：一次性给所选区服内全部已创建角色发放代金券，自动投递到游戏内「领奖中心」且永久不过期。</p>
+          </div>
+          <button type="button" id="voucherRefreshBtn" class="btn-ghost btn-sm">刷新发券记录</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>新建发券批次</h2><p class="card-sub">支持同时勾选多个区服一键全服发放；批次号防重复发</p></div>
+            </div>
+            <form id="voucherForm" style="display:flex;flex-direction:column;gap:14px">
+              <div class="field">
+                <label>目标区服（可多选 / 全选）</label>
+                <div class="zone-checks" id="voucherZoneChecks"></div>
+              </div>
+              <div class="field">
+                <label for="voucherAmount">每人发放代金券数量（正整数）</label>
+                <input id="voucherAmount" type="number" min="1" step="1" placeholder="例如：100" required>
+                <div class="chips" style="margin-top:6px">
+                  <button type="button" class="chip v-quick" data-amt="68">68</button>
+                  <button type="button" class="chip v-quick" data-amt="100">100</button>
+                  <button type="button" class="chip v-quick" data-amt="328">328</button>
+                  <button type="button" class="chip v-quick" data-amt="648">648</button>
+                  <button type="button" class="chip v-quick" data-amt="1000">1000</button>
+                  <button type="button" class="chip v-quick" data-amt="5000">5000</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="voucherBatchId">幂等批次编号（UUID，重试同一批次不会重复发）</label>
+                <div class="row">
+                  <input id="voucherBatchId" class="mono" readonly style="flex:1">
+                  <button type="button" id="voucherNewBatchBtn" class="btn-ghost btn-sm">换新批次号</button>
+                </div>
+              </div>
+              <div class="row">
+                <button type="submit" id="voucherSubmitBtn" class="btn-ok">确认发放代金券</button>
+              </div>
+            </form>
+            <div id="voucherStatus" class="banner hidden" style="margin-top:14px"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>历史发券回执</h2><p class="card-sub" id="voucherCountText">正在读取…</p></div>
+            </div>
+            <div class="list-box" id="voucherHistoryList" style="max-height:460px;overflow:auto">
+              <div class="empty">暂无发券记录</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. 全服发物品 / 运营邮件 -->
+      <section class="view" id="view-mail">
+        <div class="page-head">
+          <div>
+            <h1>全服发物品 / 运营邮件</h1>
+            <p>支持「一键勾选全服多区」群发背包道具（最多 8 种/封，永久不过期）、指定角色发送，以及每周一 00:00 定时排期。</p>
+          </div>
+          <button type="button" id="mailRefreshBtn" class="btn-ghost btn-sm">刷新邮件与排期</button>
+        </div>
+
+        <div class="split-main">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>编辑邮件与道具附件</h2><p class="card-sub">采用「先冻结预览 → 再确认投递」双阶段防误发机制</p></div>
+            </div>
+            <form id="mailForm" style="display:flex;flex-direction:column;gap:14px">
+              <div class="row">
+                <div class="field">
+                  <label for="mailScope">收件范围</label>
+                  <select id="mailScope">
+                    <option value="zone">全区 / 全服已建角色</option>
+                    <option value="roles">指定角色（单区多选）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="mailCadence">投递方式</label>
+                  <select id="mailCadence">
+                    <option value="once">立即（一次性冻结并投递）</option>
+                    <option value="weekly">每周定时（UTC+8 周一 00:00）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="mailKind">邮件类型</label>
+                  <select id="mailKind">
+                    <option value="compensation">补偿（附带背包道具）</option>
+                    <option value="notice">纯文本通知（无附件）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field" id="mailMultiZoneBox">
+                <label>目标区服（全区模式可多选，勾选全部即为全服发放）</label>
+                <div class="zone-checks" id="mailZoneChecks"></div>
+              </div>
+
+              <div class="field hidden" id="mailSingleZoneBox">
+                <label for="mailSingleZone">所属区服</label>
+                <select id="mailSingleZone"></select>
+                <label for="mailRolesSelect" style="margin-top:8px">收件角色（按住 Ctrl 可多选）</label>
+                <select id="mailRolesSelect" multiple size="5"></select>
+              </div>
+
+              <div class="row hidden" id="mailWeeklyBox">
+                <div class="field">
+                  <label for="mailStartsOn">首发周一（须在未来）</label>
+                  <input id="mailStartsOn" type="date">
+                </div>
+                <div class="field">
+                  <label for="mailEndsBefore">截止周一（不含当天）</label>
+                  <input id="mailEndsBefore" type="date">
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="mailTitle">邮件标题（最多 40 字）</label>
+                <input id="mailTitle" maxlength="40" placeholder="例如：版本维护补偿 / 全服福利发放" required>
+              </div>
+              <div class="field">
+                <label for="mailContent">邮件正文（单行纯文本，最多 400 字）</label>
+                <textarea id="mailContent" rows="3" maxlength="400" placeholder="输入纯文本正文（提交时自动合并换行）" required></textarea>
+              </div>
+
+              <div id="mailAttachBox" style="display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:10px;background:var(--bg);border:1px solid var(--border)">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <strong style="font-size:13px">道具附件选择（已选 <span id="mailAttachCount">0</span> / 8 种）</strong>
+                  <span class="small">仅支持背包道具，不支持货币；已自动屏蔽内部禁用 ID</span>
+                </div>
+                <div class="row">
+                  <div class="field" style="flex:1.8">
+                    <label for="mailItemSearch">搜索道具中文名或直接输入道具 ID</label>
+                    <input id="mailItemSearch" type="search" placeholder="输入道具名或编号，如：40730 / 神翼核心 / 体力香肠">
+                  </div>
+                  <div class="field" style="flex:1.6">
+                    <label for="mailItemPick">匹配道具（或手动编号）</label>
+                    <select id="mailItemPick"></select>
+                  </div>
+                  <div class="field" style="max-width:120px">
+                    <label for="mailItemQty">数量</label>
+                    <input id="mailItemQty" type="number" min="1" max="2147483647" value="10">
+                  </div>
+                  <button type="button" id="mailAddItemBtn" class="btn-ghost">添加</button>
+                </div>
+                <div class="row" id="mailManualRow">
+                  <div class="field">
+                    <input id="mailManualId" type="number" min="1" placeholder="若目录未加载，可直接输道具 ID（如 40003）">
+                  </div>
+                  <button type="button" id="mailManualAddBtn" class="btn-ghost btn-sm">按 ID 添加</button>
+                </div>
+                <div class="queue-list" id="mailAttachList" style="max-height:200px">
+                  <div class="empty" style="padding:12px">尚未添加道具附件</div>
+                </div>
+              </div>
+
+              <div class="row">
+                <button type="submit" id="mailFreezeBtn">冻结并预览名单</button>
+                <button type="button" id="mailResetDraftBtn" class="btn-ghost">重置表单</button>
+              </div>
+            </form>
+            <div id="mailStatus" class="banner hidden" style="margin-top:14px"></div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
+            <div class="card hidden" id="mailPreviewCard">
+              <div class="card-head">
+                <div><h2>冻结预览 / 确认投递</h2><p class="card-sub">核对收件人数与附件无误后点确认</p></div>
+              </div>
+              <pre class="code" id="mailPreviewText"></pre>
+              <details style="margin:10px 0"><summary>展开完整收件人名单</summary><pre class="code" id="mailPreviewRecipients"></pre></details>
+              <div class="row" style="margin-top:12px">
+                <button type="button" id="mailConfirmBtn" class="btn-ok" style="flex:1">确认按冻结名单投递</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div><h2>历史邮件与周期排期</h2><p class="card-sub">查看各区冻结/投递记录及每周排期</p></div>
+                <select id="mailHistoryZone" style="width:auto;min-width:140px;padding:5px 9px"></select>
+              </div>
+              <div class="small" style="margin-bottom:6px;font-weight:600">每周周期排期</div>
+              <div class="list-box" id="mailCyclesList" style="margin-bottom:14px"></div>
+              <div class="small" style="margin-bottom:6px;font-weight:600">投递与冻结记录</div>
+              <div class="list-box" id="mailJobsList" style="max-height:360px;overflow:auto"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. 公告管理 -->
+      <section class="view" id="view-notices">
+        <div class="page-head">
+          <div>
+            <h1>公告管理</h1>
+            <p>统一管理在线跑马灯 / 节日原模板广播，以及客户端登录页与设置页的多页系统公告。</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="tabs">
+            <button type="button" class="tab-btn active" data-ntab="live">在线跑马灯 / 节日模板</button>
+            <button type="button" class="tab-btn" data-ntab="login">登录 / 系统多页公告</button>
+          </div>
+
+          <!-- Sub-tab: Live notices -->
+          <div id="ntab-live">
+            <div class="grid-2">
+              <form id="noticeForm" style="display:flex;flex-direction:column;gap:14px">
+                <div class="field">
+                  <label for="noticeKind">发布类型</label>
+                  <select id="noticeKind">
+                    <option value="top">顶部跑马灯（在线即时播报）</option>
+                    <option value="bottom">底部跑马灯（在线即时播报）</option>
+                    <option value="festival">节日原模板广播</option>
+                  </select>
+                </div>
+                <div class="field" id="noticeTextFields">
+                  <label for="noticeText">公告正文（1–200 字单行纯文本）</label>
+                  <textarea id="noticeText" maxlength="200" rows="3" placeholder="输入要向当前在线角色广播的纯文本…"></textarea>
+                </div>
+                <div id="festivalFields" class="hidden" style="display:flex;flex-direction:column;gap:12px">
+                  <div class="field">
+                    <label for="festivalTemplate">节日模板</label>
+                    <select id="festivalTemplate"></select>
+                  </div>
+                  <div class="row">
+                    <div class="field"><label for="festivalPlayer">发起角色</label><select id="festivalPlayer"></select></div>
+                    <div class="field" id="festivalTargetWrap"><label for="festivalTarget">另一角色</label><select id="festivalTarget"></select></div>
+                  </div>
+                  <div class="banner" id="festivalPreview">选择模板与角色后预览效果</div>
+                </div>
+                <div class="row">
+                  <button type="submit" id="noticePublishBtn">发布在线公告</button>
+                  <button type="button" id="noticeNewBtn" class="btn-ghost hidden">开始新一条</button>
+                  <button type="button" id="noticeRefreshBtn" class="btn-ghost">刷新记录</button>
+                </div>
+                <div id="noticeStatus" class="banner hidden"></div>
+              </form>
+              <div>
+                <div class="small" style="margin-bottom:8px;font-weight:600">最近 20 条在线发布记录</div>
+                <div class="list-box" id="noticeHistoryList" style="max-height:420px;overflow:auto"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Login announcements -->
+          <div id="ntab-login" class="hidden">
+            <div class="grid-2">
+              <form id="loginNoticeForm" style="display:flex;flex-direction:column;gap:14px">
+                <div class="row">
+                  <div class="field"><label for="loginNoticeTitle">公告页标题（≤60 字）</label><input id="loginNoticeTitle" maxlength="60" placeholder="例如：v1.2.0 版本更新公告" required></div>
+                  <div class="field"><label for="loginNoticeSection">章节标题（≤60 字）</label><input id="loginNoticeSection" maxlength="60" placeholder="例如：本次更新内容" required></div>
+                </div>
+                <div class="field">
+                  <label for="loginNoticeBody">正文内容（1–2000 字纯文本，严禁网址与 HTML 标签）</label>
+                  <textarea id="loginNoticeBody" maxlength="2000" rows="6" placeholder="支持多行纯文本；发布 2 页及以上时客户端自动显示 <<< / >>> 翻页按钮" required></textarea>
+                </div>
+                <div class="row">
+                  <button type="submit" id="loginNoticePublishBtn">新增登录公告页</button>
+                  <button type="button" id="loginNoticeNewBtn" class="btn-ghost hidden">重置请求</button>
+                  <button type="button" id="loginNoticeRefreshBtn" class="btn-ghost">刷新列表</button>
+                </div>
+                <div id="loginNoticeStatus" class="banner hidden"></div>
+              </form>
+              <div>
+                <div class="small" style="margin-bottom:8px;font-weight:600">当前生效的登录 / 系统公告页</div>
+                <div class="list-box" id="loginNoticeList" style="max-height:420px;overflow:auto"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. 存档与备份 -->
+      <section class="view" id="view-save">
+        <div class="page-head">
+          <div>
+            <h1>完整存档与备份</h1>
+            <p>查看主存档摘要与历史备份包；双区跨服启用时须先停服再做完整配对冷备份。</p>
+          </div>
+          <button type="button" id="saveRefreshBtn" class="btn-ghost btn-sm">刷新存档状态</button>
+        </div>
+
+        <div class="grid-4">
+          <div class="stat-card"><span class="stat-label">Schema 版本</span><span class="stat-val" id="svSchema">-</span><span class="stat-meta">存档协议格式</span></div>
+          <div class="stat-card"><span class="stat-label">账号 / 角色数</span><span class="stat-val" id="svAccounts">-</span><span class="stat-meta" id="svRoles">已建角色 -</span></div>
+          <div class="stat-card"><span class="stat-label">累计操作数</span><span class="stat-val" id="svOps">-</span><span class="stat-meta">审计账本条数</span></div>
+          <div class="stat-card"><span class="stat-label">快照大小</span><span class="stat-val" id="svBytes">-</span><span class="stat-meta">导出的主存档体积</span></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>存档指纹与备份操作</h2><p class="card-sub">跨服模式停服冷备命令：<code>.\backup.ps1 -Archive "D:\game-backup.zip"</code></p></div>
+          </div>
+          <div class="field" style="margin-bottom:14px">
+            <label>当前主存档 SHA-256</label>
+            <div class="row">
+              <input id="svSha256" class="mono" readonly style="flex:1">
+              <button type="button" id="copyShaBtn" class="btn-ghost btn-sm">复制指纹</button>
+            </div>
+          </div>
+          <div class="row">
+            <button type="button" id="backupCreateBtn">创建在线快照备份</button>
+            <div class="field">
+              <label for="backupSelect">已保存的单档备份</label>
+              <select id="backupSelect"></select>
+            </div>
+            <button type="button" id="backupCheckBtn" class="btn-ghost">校验选中备份</button>
+            <button type="button" id="backupDownloadBtn" class="btn-ghost">下载 ZIP</button>
+          </div>
+          <div id="saveStatus" class="banner hidden" style="margin-top:14px"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<div class="toast-host" id="toastHost"></div>
+
 <script>
 'use strict';
-const $=id=>document.getElementById(id);
-const currencyNames={2:'魂币',3:'钻石',5:'体力',8:'精力',58:'神魂'};
-let state=null,heroState=null,backupList=[];
-function status(message,error=false){$('status').textContent=message;$('status').className=error?'error':'';}
-async function request(url,options){const response=await fetch(url,options);const text=await response.text();if(!response.ok)throw new Error(`请求失败（HTTP ${response.status}）：${text}`);return JSON.parse(text);}
-function option(value,label){const row=document.createElement('option');row.value=String(value);row.textContent=label;return row;}
-function busy(value){document.querySelectorAll('button,input,select').forEach(control=>control.disabled=value);document.querySelectorAll('#currencyForm input,#currencyForm select,#currencyForm button,#itemForm input,#itemForm select,#itemForm button,#search').forEach(control=>control.disabled=value||state===null);document.querySelectorAll('#levelForm input,#levelForm button').forEach(control=>control.disabled=value||heroState===null);for(const id of ['backupCheck','backupDownload'])$(id).disabled=value||backupList.length===0;if(!value&&noticePending!==null)lockNotice(true);}
-function renderItems(){const selected=$('item').value;const needle=$('search').value.trim().toLowerCase();$('item').replaceChildren();for(const item of state.items){if(`${item.itemId} ${item.name}`.toLowerCase().includes(needle))$('item').append(option(item.itemId,`${item.itemId} · ${item.name} · 当前 ${item.quantity}`));}if([...$('item').options].some(item=>item.value===selected))$('item').value=selected;updateItem();}
-function updateItem(){const item=state.items.find(row=>String(row.itemId)===$('item').value);$('quantity').value=item?item.quantity:'';}
-function updateCurrency(){const currency=state.currencies.find(row=>String(row.currencyId)===$('currency').value);$('balance').value=currency?currency.balance:'';}
-function renderResources(value){state=value;$('empty').hidden=true;$('wallet').replaceChildren();const selected=$('currency').value;$('currency').replaceChildren();for(const currency of value.currencies){const label=currencyNames[currency.currencyId];$('currency').append(option(currency.currencyId,label));const chip=document.createElement('span');chip.textContent=`${label}：${currency.balance}`;$('wallet').append(chip);}if([...$('currency').options].some(row=>row.value===selected))$('currency').value=selected;updateCurrency();renderItems();}
-function renderHero(value){heroState=value;const hero=value.hero;$('level').value=value.playerLevel;$('heroOverview').textContent=`${value.name} · 玩家${value.playerLevel}级 · 本级经验${value.experience}\n主角${hero.level}级 · 魂环+${hero.breakthroughLevel} · 神赐${hero.destinyLevel}级 · 神赐进度${hero.destinyProgress} · 天启${hero.awakeningLevel}阶\n攻击${hero.attack} · 生命${hero.health} · 物防${hero.physicalDefense} · 法防${hero.magicDefense} · 战力${hero.combatPower}`;const stars=value.soulStars.length?value.soulStars.map(row=>`${row.position}：${row.level}级(${row.experience}经验)`).join('，'):'尚未培养';const grids=value.soulGrids.length?value.soulGrids.map(row=>`${row.position}：类型${row.type}，${row.level}级(${row.experience}经验)`).join('\n'):'尚未解锁';const slots=hero.awakeningItemIds.map((id,index)=>`${index+1}：${id===0?'空':id}`).join('，');$('cultivationOverview').textContent=`七星灵：${stars}\n魂格：${grids}\n天启槽位：${slots}`;}
-async function loadSave(){const overview=await request('/admin/api/save');$('saveOverview').textContent=`存档版本${overview.schemaVersion} · ${overview.accountCount}个账号 · ${overview.roleCount}个角色 · ${overview.operationCount}条操作\n${overview.bytes}字节\nSHA-256：${overview.sha256}`;const selected=$('backup').value;backupList=await request('/admin/api/save/backups');$('backup').replaceChildren(...backupList.map(row=>option(row.backupId,`${new Date(row.createdAtUtc).toLocaleString('zh-CN',{timeZone:'Asia/Singapore'})} · ${row.bytes}字节 · ${row.backupId}`)));if(backupList.some(row=>row.backupId===selected))$('backup').value=selected;}
-function zoneQuery(){const id=$('zone').value;return id&&id!=='1'?`?zoneId=${encodeURIComponent(id)}`:'';}
-async function loadResources(){state=null;heroState=null;for(const id of ['wallet','currency','item'])$(id).replaceChildren();for(const id of ['balance','quantity','level'])$(id).value='';$('heroOverview').textContent='';$('cultivationOverview').textContent='';$('partnerOverview').textContent='';$('audit').textContent='';$('empty').hidden=false;if(!$('role').value){status('尚无角色。请先在手机注册并创建角色。');return;}const q=zoneQuery();renderResources(await request(`/admin/api/roles/${$('role').value}/resources${q}`));renderHero(await request(`/admin/api/roles/${$('role').value}/hero${q}`));renderPartners(await request(`/admin/api/roles/${$('role').value}/partners${q}`));status('已读取真实存档。');}
-async function refresh(){busy(true);try{const previousZone=$('zone').value||'1';const zones=await request('/admin/api/zones');$('zone').replaceChildren(...zones.map(z=>option(z.zoneId,`${z.name} · ${z.zoneId} 区`)));if(zones.some(z=>String(z.zoneId)===previousZone))$('zone').value=previousZone;const previous=$('role').value;const roles=await request(`/admin/api/roles${zoneQuery()}`);$('role').replaceChildren(...roles.map(role=>option(role.accountId,`${role.roleName} · ${role.username}`)));if(roles.some(role=>role.accountId===previous))$('role').value=previous;await loadResources();await loadSave();}catch(error){status(error.message,true);}finally{busy(false);}}
-async function save(items,currencies){busy(true);const opId=crypto.randomUUID();try{if(!$('role').value)throw new Error('请先创建并选择角色。');const result=await request(`/admin/api/roles/${$('role').value}/resources${zoneQuery()}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({opId,items,currencies})});renderResources(result);$('audit').textContent=result.changes.map(change=>`${change.kind==='item'?'道具':'货币'} ${change.id}：${change.before} → ${change.after}`).join('\n');status(`已保存。请在游戏中重新登录读取新数量。\n操作编号：${opId}`);}catch(error){status(`${error.message}\n操作编号：${opId}\n如果连接中断，请先刷新存档确认结果。`,true);}finally{busy(false);}}
-$('currencyForm').addEventListener('submit',event=>{event.preventDefault();save([],[{currencyId:Number($('currency').value),balance:$('balance').value}]);});
-$('itemForm').addEventListener('submit',event=>{event.preventDefault();save([{itemId:Number($('item').value),quantity:$('quantity').value}],[]);});
-$('levelForm').addEventListener('submit',async event=>{event.preventDefault();busy(true);const opId=crypto.randomUUID();try{const result=await request(`/admin/api/roles/${$('role').value}/level${zoneQuery()}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({opId,level:Number($('level').value)})});renderHero(result);await loadSave();status(`等级已保存：${result.previousLevel} → ${result.playerLevel}，本级经验0。请重新登录游戏。\n操作编号：${opId}`);}catch(error){status(`${error.message}\n操作编号：${opId}\n若连接中断，请刷新存档核对结果。`,true);}finally{busy(false);}});
-$('backupCreate').addEventListener('click',async()=>{busy(true);try{const result=await request('/admin/api/save/backups',{method:'POST'});await loadSave();$('backup').value=result.backupId;status(`完整备份已写入：${result.backupId}\nSHA-256：${result.sha256}`);}catch(error){status(error.message,true);}finally{busy(false);}});
-$('backupCheck').addEventListener('click',async()=>{busy(true);try{const result=await request(`/admin/api/save/backups/${encodeURIComponent($('backup').value)}/check`);status(`备份检查通过：${result.accountCount}个账号，${result.roleCount}个角色，${result.operationCount}条操作。\nSHA-256：${result.sha256}`);}catch(error){status(error.message,true);}finally{busy(false);}});
-$('backupDownload').addEventListener('click',()=>{const link=document.createElement('a');link.href=`/admin/api/save/backups/${encodeURIComponent($('backup').value)}/download`;link.download=$('backup').value.replace(/\.json$/,'.zip');link.click();status('已请求下载所选完整ZIP备份。下载结果请在浏览器中确认。');});
-$('refresh').addEventListener('click',refresh);$('zone').addEventListener('change',refresh);$('role').addEventListener('change',async()=>{busy(true);try{await loadResources();}catch(error){status(error.message,true);}finally{busy(false);}});$('currency').addEventListener('change',updateCurrency);$('item').addEventListener('change',updateItem);$('search').addEventListener('input',()=>{if(state)renderItems();});
-function renderPartners(value){const rows=value.partners.map(hero=>`${hero.name} #${hero.instanceId} · ${hero.level}级(${hero.experience}经验) · 魂环+${hero.breakthroughLevel} · 封神${hero.fengshenLevel}阶\n攻击${hero.attack} · 生命${hero.health} · 物防${hero.physicalDefense} · 法防${hero.magicDefense} · 战力${hero.combatPower}\n神赐${hero.destinyLevel}级（进度${hero.destinyProgress}） · 天启${hero.awakeningLevel}阶 · 槽位${hero.awakeningItemIds.join('/')}\n星灵：${hero.soulStars.length?hero.soulStars.map(star=>`${star.position}号${star.level}级/${star.experience}经验`).join('；'):'未培养'}\n魂格：${hero.soulGrids.length?hero.soulGrids.map(grid=>`${grid.position}号 类型${grid.type} ${grid.level}级/${grid.experience}经验`).join('；'):'未解锁'}\n${hero.talents.length?hero.talents.map(talent=>`${talent.name}：${talent.description}`).join('；'):'尚未解锁天赋'}`);$('partnerOverview').textContent=`持有${value.ownedCount}/${value.capacity}（包含主角）\n\n${rows.length?rows.join('\n\n'):'尚未合成普通伙伴。'}`;}
+const $ = id => document.getElementById(id);
 
-let noticeTemplates=[],noticeRoles=[],noticePending=null;
-const noticeDraftKey='n10-notice-pending-v1';
-function noticeStatus(text,error=false){$('noticeStatus').textContent=text;$('noticeStatus').className=error?'error':'';}
-function noticeMode(){const festival=$('noticeKind').value==='festival';$('festivalFields').hidden=!festival;$('noticeTextFields').hidden=festival;$('noticeText').required=!festival;previewFestival();}
-function previewFestival(){const row=noticeTemplates.find(x=>String(x.id)===$('festivalTemplate').value);if(!row){$('festivalPreview').textContent='尚未读取模板。';return;}$('festivalTargetLabel').hidden=row.dmtype===3;const actor=noticeRoles.find(x=>x.accountId===$('festivalPlayer').value)?.roleName;const target=noticeRoles.find(x=>x.accountId===$('festivalTarget').value)?.roleName;if(!actor||(row.dmtype!==3&&!target)){$('festivalPreview').textContent='请选择真实角色。';return;}const names=row.dmtype===2?[target,actor]:[actor,target];let at=0;$('festivalPreview').textContent=row.text.replace(/%s/g,()=>names[at++]);}
-function noticeRequest(){const kind=$('noticeKind').value;if(kind!=='festival')return{kind,text:$('noticeText').value};const row=noticeTemplates.find(x=>String(x.id)===$('festivalTemplate').value);if(!row)throw new Error('请先读取并选择节日模板。');const body={kind,templateId:row.id,playerId:$('festivalPlayer').value};if(row.dmtype!==3)body.targetPlayerId=$('festivalTarget').value;return body;}
-function lockNotice(locked){$('noticeKind').disabled=locked;$('noticeText').disabled=locked;$('festivalTemplate').disabled=locked;$('festivalPlayer').disabled=locked;$('festivalTarget').disabled=locked;$('noticePublish').textContent=locked?'重试同一发布':'发布公告';$('noticeNew').hidden=!locked;}
-async function refreshNotices(){const rows=await request('/admin/api/notices');$('noticeHistory').textContent=rows.length?rows.slice(-20).reverse().map(row=>`#${row.sequence} · ${row.kind} · ${new Date(Number(row.occurredAtMs)).toLocaleString('zh-CN',{timeZone:'Asia/Singapore'})}\n${row.text}\n操作编号：${row.opId}`).join('\n\n'):'尚无发布记录。';}
-async function loadNotices(){noticeTemplates=await request('/admin/api/notices/templates');noticeRoles=await request('/admin/api/roles');$('festivalTemplate').replaceChildren(...noticeTemplates.map(row=>option(row.id,`${row.id} · ${row.text}`)));for(const id of ['festivalPlayer','festivalTarget'])$(id).replaceChildren(...noticeRoles.map(row=>option(row.accountId,`${row.roleName} · ${row.accountId}`)));if(noticeRoles.length>1)$('festivalTarget').selectedIndex=1;const saved=sessionStorage.getItem(noticeDraftKey);if(saved){noticePending=JSON.parse(saved);if(typeof noticePending.opId!=='string'||!['top','bottom','festival'].includes(noticePending.kind))throw new Error('待核对发布记录损坏，请检查本页会话存储。');$('noticeKind').value=noticePending.kind;if(noticePending.kind==='festival'){$('festivalTemplate').value=String(noticePending.templateId);$('festivalPlayer').value=noticePending.playerId;if(noticePending.targetPlayerId)$('festivalTarget').value=noticePending.targetPlayerId;}else $('noticeText').value=noticePending.text;noticeStatus(`保留一条待核对请求，可用原编号重试。\n操作编号：${noticePending.opId}`);}noticeMode();lockNotice(noticePending!==null);await refreshNotices();}
-$('noticeForm').addEventListener('submit',async event=>{event.preventDefault();$('noticePublish').disabled=true;$('noticeNew').disabled=true;try{if(noticePending===null){noticePending={opId:crypto.randomUUID(),...noticeRequest()};sessionStorage.setItem(noticeDraftKey,JSON.stringify(noticePending));}lockNotice(true);const result=await request('/admin/api/notices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(noticePending)});if(result.opId!==noticePending.opId)throw new Error('发布回执与提交的操作编号不同。');noticeStatus(`已保存发布 #${result.sequence}：${result.text}\n操作编号：${result.opId}`);noticePending=null;sessionStorage.removeItem(noticeDraftKey);lockNotice(false);await refreshNotices();}catch(error){noticeStatus(`${error.message}\n${noticePending?'请求编号已保留，重试不会重复发布：'+noticePending.opId:'尚未提交发布。'}`,true);}finally{$('noticePublish').disabled=false;$('noticeNew').disabled=false;}});
-$('noticeNew').addEventListener('click',()=>{noticePending=null;sessionStorage.removeItem(noticeDraftKey);lockNotice(false);noticeStatus('已开始另一条请求。此前请求如已保存，会保留在发布记录中。');});
-$('noticeRefresh').addEventListener('click',async()=>{try{await refreshNotices();noticeStatus('已刷新发布记录。');}catch(error){noticeStatus(error.message,true);}});
-for(const id of ['noticeKind','festivalTemplate','festivalPlayer','festivalTarget'])$(id).addEventListener('change',()=>id==='noticeKind'?noticeMode():previewFestival());
-loadNotices().catch(error=>noticeStatus(error.message,true));
+const CURRENCY_NAMES = {
+  2: '魂币', 3: '钻石', 5: '体力', 8: '精力', 9: '征讨令',
+  57: '宗门贡献', 58: '神魂', 59: '斗魂声望', 60: '兽族战功',
+  61: '神禁威名', 62: '魂导积分', 65: '天启积分', 72: '远古古币',
+  75: '共战币', 81: '神秘矿币', 83: '暗器古币', 84: '龙神币',
+  85: '铸魂币', 86: '赛马积分', 87: '神核魂晶', 89: '斗魂币',
+  91: '古龙币', 93: '神王币', 94: '学院学分',
+  1095: '奇境资源 A', 1096: '奇境资源 B', 1097: '奇境资源 C'
+};
+const MAIL_FORBIDDEN_ITEMS = new Set([40121, 40122, 40123, 40124, 41026, 41027, 41028, 41029, 41030, 40459]);
 
-let loginNoticePending=null;
-const loginNoticeDraftKey='n47-login-notice-pending-v1';
-function loginNoticeStatus(text,error=false){$('loginNoticeStatus').textContent=text;$('loginNoticeStatus').className=error?'error':'';}
-function lockLoginNotice(locked){$('loginNoticeTitle').disabled=locked;$('loginNoticeSectionTitle').disabled=locked;$('loginNoticeBody').disabled=locked;$('loginNoticePublish').textContent=locked?'重试同一提交':'新增本地公告页';$('loginNoticeNew').hidden=!locked;}
-async function refreshLoginNotices(){const snap=await request('/admin/api/login-announcements');const box=$('loginNoticeList');box.replaceChildren();if(!snap.pages.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='当前无已发布的本地登录/系统公告页。';box.append(empty);return;}snap.pages.forEach((page,idx)=>{const row=document.createElement('div');row.className='login-notice-item';const info=document.createElement('div');const sec=page.sections[0];info.textContent=`第 ${idx+1}/${snap.pages.length} 页 · ${page.title}（${page.pageId}）\n${sec?sec.title+'：'+sec.body:''}`;info.style.whiteSpace='pre-wrap';const del=document.createElement('button');del.type='button';del.textContent='删除此页';del.addEventListener('click',async()=>{del.disabled=true;const opId=crypto.randomUUID();try{await request('/admin/api/login-announcements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({opId,action:'remove',pageId:page.pageId})});loginNoticeStatus(`已删除公告页 ${page.pageId}\n操作编号：${opId}`);await refreshLoginNotices();}catch(err){loginNoticeStatus(err.message,true);del.disabled=false;}});row.append(info,del);box.append(row);});}
-$('loginNoticeForm').addEventListener('submit',async event=>{event.preventDefault();$('loginNoticePublish').disabled=true;$('loginNoticeNew').disabled=true;try{if(loginNoticePending===null){loginNoticePending={opId:crypto.randomUUID(),action:'publish',title:$('loginNoticeTitle').value.trim(),sections:[{title:$('loginNoticeSectionTitle').value.trim(),body:$('loginNoticeBody').value.replace(/\r\n/g,'\n'),expandedByDefault:true}]};sessionStorage.setItem(loginNoticeDraftKey,JSON.stringify(loginNoticePending));}lockLoginNotice(true);const res=await request('/admin/api/login-announcements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(loginNoticePending)});if(res.opId!==loginNoticePending.opId)throw new Error('回执编号与提交编号不一致。');loginNoticeStatus(`已新增本地公告页 ${res.pageId}（当前共 ${res.activePageCount} 页）\n操作编号：${res.opId}`);loginNoticePending=null;sessionStorage.removeItem(loginNoticeDraftKey);lockLoginNotice(false);$('loginNoticeTitle').value='';$('loginNoticeSectionTitle').value='';$('loginNoticeBody').value='';await refreshLoginNotices();}catch(err){loginNoticeStatus(`${err.message}\n${loginNoticePending?'请求编号已保留，重试不会重复发布：'+loginNoticePending.opId:'尚未提交。'}`,true);}finally{$('loginNoticePublish').disabled=false;$('loginNoticeNew').disabled=false;}});
-$('loginNoticeNew').addEventListener('click',()=>{loginNoticePending=null;sessionStorage.removeItem(loginNoticeDraftKey);lockLoginNotice(false);loginNoticeStatus('已重置为新请求。');});
-$('loginNoticeRefresh').addEventListener('click',()=>refreshLoginNotices().then(()=>loginNoticeStatus('已刷新本地公告页列表。')).catch(err=>loginNoticeStatus(err.message,true)));
-(async()=>{const saved=sessionStorage.getItem(loginNoticeDraftKey);if(saved){loginNoticePending=JSON.parse(saved);$('loginNoticeTitle').value=loginNoticePending.title||'';if(loginNoticePending.sections&&loginNoticePending.sections[0]){$('loginNoticeSectionTitle').value=loginNoticePending.sections[0].title||'';$('loginNoticeBody').value=loginNoticePending.sections[0].body||'';}lockLoginNotice(true);loginNoticeStatus(`保留一条待核对公告页请求：\n操作编号：${loginNoticePending.opId}`);}await refreshLoginNotices();})().catch(err=>loginNoticeStatus(err.message,true));
+const app = {
+  zones: [],
+  roles: [],
+  resources: null,
+  hero: null,
+  partners: null,
+  backups: [],
+  itemCatalog: [],
+  itemMap: new Map(),
+  queueCurrencies: new Map(), // currencyId -> { currencyId, name, before, after }
+  queueItems: new Map(),      // itemId -> { itemId, name, before, after }
+  mailAttachments: new Map(), // itemId -> { itemId, name, quantity }
+  mailPreviewBatch: null,     // { mode: 'once'|'weekly', jobs:[], schedule:null }
+  noticeTemplates: [],
+  noticeRoles: [],
+  noticePending: null,
+  loginNoticePending: null
+};
 
-refresh();
+function currencyLabel(id) {
+  return CURRENCY_NAMES[id] || `货币 #${id}`;
+}
+function fmtNum(v) {
+  if (v === null || v === undefined || v === '') return '-';
+  const s = String(v);
+  return /^\d+$/.test(s) ? s.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : s;
+}
+function fmtBytes(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return String(n);
+  if (num >= 1048576) return (num / 1048576).toFixed(2) + ' MB';
+  if (num >= 1024) return (num / 1024).toFixed(1) + ' KB';
+  return num + ' B';
+}
+function fmtTime(msOrIso) {
+  const d = typeof msOrIso === 'number' || /^\d+$/.test(String(msOrIso)) ? new Date(Number(msOrIso)) : new Date(msOrIso);
+  if (Number.isNaN(d.getTime())) return String(msOrIso);
+  return d.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function opt(value, text) {
+  const el = document.createElement('option');
+  el.value = String(value);
+  el.textContent = text;
+  return el;
+}
+function toast(msg, kind = 'info') {
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind === 'ok' ? ' ok' : kind === 'error' ? ' error' : '');
+  el.textContent = msg;
+  $('toastHost').append(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .25s'; setTimeout(() => el.remove(), 260); }, 4200);
+}
+function showBanner(id, msg, kind = '') {
+  const el = $(id);
+  el.textContent = msg;
+  el.className = 'banner' + (kind ? ' ' + kind : '');
+  el.classList.remove('hidden');
+}
+function hideBanner(id) {
+  $(id).classList.add('hidden');
+}
+
+async function api(url, options) {
+  const res = await fetch(url, options);
+  const text = await res.text();
+  let parsed = null;
+  try { parsed = text ? JSON.parse(text) : null; } catch {}
+  if (!res.ok) {
+    const msg = (parsed && (parsed.message || parsed.detail || parsed.title)) || text || `HTTP ${res.status}`;
+    throw new Error(`HTTP ${res.status}：${msg}`);
+  }
+  return parsed;
+}
+function apiPost(url, body) {
+  return api(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+}
+function zoneQuery(zoneId) {
+  const id = String(zoneId ?? $('zoneSelect').value ?? '1');
+  return id && id !== '1' ? `?zoneId=${encodeURIComponent(id)}` : '';
+}
+
+// Navigation
+function switchView(name) {
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === `view-${name}`));
+  if (name === 'vouchers') loadVouchers().catch(e => showBanner('voucherStatus', e.message, 'error'));
+  if (name === 'mail') refreshMailHistory().catch(e => showBanner('mailStatus', e.message, 'error'));
+  if (name === 'notices') {
+    refreshNotices().catch(e => showBanner('noticeStatus', e.message, 'error'));
+    refreshLoginNotices().catch(e => showBanner('loginNoticeStatus', e.message, 'error'));
+  }
+  if (name === 'save') loadSave().catch(e => showBanner('saveStatus', e.message, 'error'));
+}
+document.querySelectorAll('.nav-btn').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+document.querySelectorAll('[data-jump]').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.jump)));
+
+// ==================== Core Zone / Role / Overview ====================
+async function refreshAll() {
+  $('globalRefresh').disabled = true;
+  try {
+    const prevZone = $('zoneSelect').value || '1';
+    app.zones = await api('/admin/api/zones');
+    $('zoneSelect').replaceChildren(...app.zones.map(z => opt(z.zoneId, `${z.name} · ${z.zoneId} 区`)));
+    if (app.zones.some(z => String(z.zoneId) === prevZone)) $('zoneSelect').value = prevZone;
+
+    renderVoucherZoneChecks();
+    renderMailZoneControls();
+    await loadZoneRoles();
+    await loadSave();
+    $('connDot').style.background = 'var(--ok)';
+  } catch (err) {
+    $('connDot').style.background = 'var(--danger)';
+    toast('刷新失败：' + err.message, 'error');
+  } finally {
+    $('globalRefresh').disabled = false;
+  }
+}
+
+async function loadZoneRoles() {
+  const prevRole = $('roleSelect').value;
+  app.roles = await api(`/admin/api/roles${zoneQuery()}`);
+  $('roleSelect').replaceChildren(...app.roles.map(r => opt(r.accountId, `${r.roleName} (${r.username})`)));
+  if (app.roles.some(r => r.accountId === prevRole)) $('roleSelect').value = prevRole;
+  clearQueue();
+  await loadSelectedRole();
+}
+
+async function loadSelectedRole() {
+  const roleId = $('roleSelect').value;
+  const hasRole = Boolean(roleId);
+  $('noRoleBanner').classList.toggle('hidden', hasRole);
+  $('levelSaveBtn').disabled = !hasRole;
+  if (!hasRole) {
+    app.resources = null; app.hero = null; app.partners = null;
+    $('overviewRoleTag').textContent = '当前区服无角色';
+    $('stPlayerLv').textContent = '-'; $('stPlayerExp').textContent = '本级经验 -';
+    $('stHeroPower').textContent = '-'; $('stHeroTitle').textContent = '-';
+    $('stPartnerCap').textContent = '-'; $('stDiamond').textContent = '-'; $('stCoin').textContent = '-';
+    $('hAtk').textContent = '-'; $('hHp').textContent = '-'; $('hPdef').textContent = '-'; $('hMdef').textContent = '-';
+    $('heroCultivationDetail').textContent = '尚无角色。';
+    $('overviewWalletGrid').innerHTML = '<div class="empty">尚无角色</div>';
+    $('currencyTableBody').innerHTML = '<tr><td colspan="5" class="empty">请先在客户端创建角色</td></tr>';
+    $('itemTableBody').innerHTML = '<tr><td colspan="5" class="empty">请先在客户端创建角色</td></tr>';
+    $('partnerGrid').innerHTML = '<div class="empty">尚无角色</div>';
+    $('navPartnerBadge').textContent = '0';
+    return;
+  }
+  const q = zoneQuery();
+  const [res, hero, partners] = await Promise.all([
+    api(`/admin/api/roles/${roleId}/resources${q}`),
+    api(`/admin/api/roles/${roleId}/hero${q}`),
+    api(`/admin/api/roles/${roleId}/partners${q}`)
+  ]);
+  app.resources = res;
+  app.hero = hero;
+  app.partners = partners;
+  if (res.items && res.items.length) {
+    app.itemCatalog = res.items.map(i => ({ itemId: i.itemId, name: i.name }));
+    app.itemMap = new Map(app.itemCatalog.map(i => [i.itemId, i.name]));
+    renderMailItemPicker();
+  }
+  renderOverview();
+  renderCurrencyTable();
+  renderItemTable();
+  renderPartners();
+}
+
+function renderOverview() {
+  const h = app.hero, r = app.resources, p = app.partners;
+  const roleObj = app.roles.find(x => x.accountId === $('roleSelect').value);
+  $('overviewRoleTag').textContent = `${h.name} · UID ${roleObj ? roleObj.accountId : ''}`;
+  $('stPlayerLv').textContent = `Lv.${h.playerLevel}`;
+  $('stPlayerExp').textContent = `本级经验 ${fmtNum(h.experience)}`;
+  $('stHeroPower').textContent = fmtNum(h.hero.combatPower);
+  $('stHeroTitle').textContent = `魂环 +${h.hero.breakthroughLevel} · 神赐 ${h.hero.destinyLevel} 级 · 天启 ${h.hero.awakeningLevel} 阶`;
+  $('stPartnerCap').textContent = `${p.ownedCount} / ${p.capacity}`;
+  $('navPartnerBadge').textContent = String(p.partners.length);
+
+  const curMap = new Map(r.currencies.map(c => [c.currencyId, c.balance]));
+  $('stDiamond').textContent = `${fmtNum(curMap.get(3) || 0)} 钻`;
+  $('stCoin').textContent = `魂币 ${fmtNum(curMap.get(2) || 0)}`;
+
+  $('levelInput').value = h.playerLevel;
+  $('hAtk').textContent = fmtNum(h.hero.attack);
+  $('hHp').textContent = fmtNum(h.hero.health);
+  $('hPdef').textContent = fmtNum(h.hero.physicalDefense);
+  $('hMdef').textContent = fmtNum(h.hero.magicDefense);
+
+  const stars = h.soulStars.length ? h.soulStars.map(s => `${s.position}位:${s.level}级(${s.experience}经验)`).join('，') : '尚未培养';
+  const grids = h.soulGrids.length ? h.soulGrids.map(g => `${g.position}位 类型${g.type} · ${g.level}级(${g.experience}经验)`).join('\n  ') : '尚未解锁';
+  const slots = h.hero.awakeningItemIds.map((id, i) => `槽${i + 1}:${id === 0 ? '空' : id}`).join('  ');
+  $('heroCultivationDetail').textContent =
+    `主角等级：${h.hero.level}  |  魂环：+${h.hero.breakthroughLevel}  |  神赐：${h.hero.destinyLevel}级（进度 ${h.hero.destinyProgress}）  |  天启：${h.hero.awakeningLevel}阶\n` +
+    `天启槽位：${slots}\n` +
+    `七星灵：${stars}\n` +
+    `魂格：\n  ${grids}`;
+
+  $('overviewWalletGrid').innerHTML = r.currencies.map(c =>
+    `<div class="wallet-item"><div class="w-name"><span>${esc(currencyLabel(c.currencyId))}</span><span class="w-id">#${c.currencyId}</span></div><div class="w-val">${esc(fmtNum(c.balance))}</div></div>`
+  ).join('');
+}
+
+// Level form
+document.querySelectorAll('.lv-quick').forEach(btn => btn.addEventListener('click', () => {
+  $('levelInput').value = btn.dataset.lv;
+}));
+$('levelForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (!$('roleSelect').value) return;
+  const lv = Number($('levelInput').value);
+  const opId = crypto.randomUUID();
+  $('levelSaveBtn').disabled = true;
+  try {
+    const res = await apiPost(`/admin/api/roles/${$('roleSelect').value}/level${zoneQuery()}`, { opId, level: lv });
+    app.hero = res;
+    renderOverview();
+    await loadSave();
+    showBanner('levelStatus', `等级已更新：Lv.${res.previousLevel} → Lv.${res.playerLevel}（本级经验归 0）。请在游戏中重新登录。\n操作编号：${opId}`, 'ok');
+    toast(`等级已保存为 Lv.${res.playerLevel}`, 'ok');
+  } catch (err) {
+    showBanner('levelStatus', `${err.message}\n操作编号：${opId}`, 'error');
+    toast(err.message, 'error');
+  } finally {
+    $('levelSaveBtn').disabled = false;
+  }
+});
+
+// ==================== Currencies & Items (Batch Queue) ====================
+function renderCurrencyTable() {
+  if (!app.resources) return;
+  const tbody = $('currencyTableBody');
+  tbody.innerHTML = app.resources.currencies.map(c => {
+    const queued = app.queueCurrencies.get(c.currencyId);
+    const val = queued ? queued.after : c.balance;
+    return `<tr data-cid="${c.currencyId}">
+      <td><strong>${esc(currencyLabel(c.currencyId))}</strong></td>
+      <td class="mono">${c.currencyId}</td>
+      <td class="num mono">${esc(fmtNum(c.balance))}</td>
+      <td><input class="cur-input mono" inputmode="numeric" value="${esc(val)}" data-cid="${c.currencyId}"></td>
+      <td>
+        <div class="chips" style="gap:4px">
+          <button type="button" class="btn-ghost btn-xs cur-add" data-cid="${c.currencyId}" data-add="10000">+1万</button>
+          <button type="button" class="btn-ghost btn-xs cur-add" data-cid="${c.currencyId}" data-add="1000000">+100万</button>
+          <button type="button" class="btn-ghost btn-xs cur-add" data-cid="${c.currencyId}" data-add="100000000">+1亿</button>
+          <button type="button" class="btn-xs cur-stage" data-cid="${c.currencyId}">加入清单</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+
+  tbody.querySelectorAll('.cur-add').forEach(btn => btn.addEventListener('click', () => {
+    const cid = Number(btn.dataset.cid);
+    const add = BigInt(btn.dataset.add);
+    const input = tbody.querySelector(`.cur-input[data-cid="${cid}"]`);
+    const cur = /^\d+$/.test(input.value.trim()) ? BigInt(input.value.trim()) : 0n;
+    input.value = (cur + add).toString();
+    stageCurrency(cid, input.value);
+  }));
+  tbody.querySelectorAll('.cur-stage').forEach(btn => btn.addEventListener('click', () => {
+    const cid = Number(btn.dataset.cid);
+    const input = tbody.querySelector(`.cur-input[data-cid="${cid}"]`);
+    stageCurrency(cid, input.value.trim());
+  }));
+}
+
+function stageCurrency(cid, rawVal) {
+  if (!/^\d+$/.test(rawVal)) { toast('货币余额必须是非负整数', 'error'); return; }
+  const orig = app.resources.currencies.find(c => c.currencyId === cid);
+  if (!orig) return;
+  if (rawVal === orig.balance) {
+    app.queueCurrencies.delete(cid);
+  } else {
+    app.queueCurrencies.set(cid, { currencyId: cid, name: currencyLabel(cid), before: orig.balance, after: rawVal });
+  }
+  renderQueue();
+}
+
+function renderItemTable() {
+  if (!app.resources) return;
+  const needle = $('itemSearchInput').value.trim().toLowerCase();
+  const onlyOwned = $('onlyOwnedCheck').checked;
+  const filtered = [];
+  for (const it of app.resources.items) {
+    if (onlyOwned && it.quantity === '0') continue;
+    if (needle && !`${it.itemId} ${it.name}`.toLowerCase().includes(needle)) continue;
+    filtered.push(it);
+  }
+  $('itemCatalogStats').textContent = `匹配 ${filtered.length} / 总计 ${app.resources.items.length} 种道具`;
+  const slice = filtered.slice(0, 120);
+  const tbody = $('itemTableBody');
+  if (!slice.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty">无匹配道具</td></tr>';
+    return;
+  }
+  tbody.innerHTML = slice.map(it => {
+    const queued = app.queueItems.get(it.itemId);
+    const val = queued ? queued.after : it.quantity;
+    return `<tr>
+      <td class="mono">${it.itemId}</td>
+      <td>${esc(it.name)}</td>
+      <td class="num mono">${esc(fmtNum(it.quantity))}</td>
+      <td><input class="item-input mono" inputmode="numeric" value="${esc(val)}" data-iid="${it.itemId}"></td>
+      <td>
+        <div class="chips" style="gap:4px">
+          <button type="button" class="btn-ghost btn-xs item-add" data-iid="${it.itemId}" data-add="100">+100</button>
+          <button type="button" class="btn-xs item-stage" data-iid="${it.itemId}">加入</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+
+  tbody.querySelectorAll('.item-add').forEach(btn => btn.addEventListener('click', () => {
+    const iid = Number(btn.dataset.iid);
+    const add = BigInt(btn.dataset.add);
+    const input = tbody.querySelector(`.item-input[data-iid="${iid}"]`);
+    const cur = /^\d+$/.test(input.value.trim()) ? BigInt(input.value.trim()) : 0n;
+    input.value = (cur + add).toString();
+    stageItem(iid, input.value);
+  }));
+  tbody.querySelectorAll('.item-stage').forEach(btn => btn.addEventListener('click', () => {
+    const iid = Number(btn.dataset.iid);
+    const input = tbody.querySelector(`.item-input[data-iid="${iid}"]`);
+    stageItem(iid, input.value.trim());
+  }));
+}
+
+function stageItem(iid, rawVal) {
+  if (!/^\d+$/.test(rawVal)) { toast('道具数量必须是非负整数', 'error'); return; }
+  const orig = app.resources.items.find(i => i.itemId === iid);
+  if (!orig) return;
+  if (rawVal === orig.quantity) {
+    app.queueItems.delete(iid);
+  } else {
+    app.queueItems.set(iid, { itemId: iid, name: orig.name, before: orig.quantity, after: rawVal });
+  }
+  renderQueue();
+}
+
+function clearQueue() {
+  app.queueCurrencies.clear();
+  app.queueItems.clear();
+  renderQueue();
+}
+
+function renderQueue() {
+  const total = app.queueCurrencies.size + app.queueItems.size;
+  $('navQueueBadge').textContent = String(total);
+  $('commitQueueBtn').disabled = total === 0 || !$('roleSelect').value;
+  $('commitQueueBtn').textContent = total ? `提交全部修改（${total} 项）` : '提交全部修改';
+  const list = $('resourceQueueList');
+  if (!total) {
+    list.innerHTML = '<div class="empty">暂未添加修改项。在左侧修改货币或道具后会自动加入此处。</div>';
+    return;
+  }
+  const rows = [];
+  for (const c of app.queueCurrencies.values()) {
+    rows.push(`<div class="queue-row"><div class="q-info"><div class="q-title">[货币] ${esc(c.name)} (#${c.currencyId})</div><div class="q-sub mono">${esc(fmtNum(c.before))} → ${esc(fmtNum(c.after))}</div></div><button type="button" class="btn-danger btn-xs" data-rm-cur="${c.currencyId}">移除</button></div>`);
+  }
+  for (const it of app.queueItems.values()) {
+    rows.push(`<div class="queue-row"><div class="q-info"><div class="q-title">[道具] ${esc(it.name)} (#${it.itemId})</div><div class="q-sub mono">${esc(fmtNum(it.before))} → ${esc(fmtNum(it.after))}</div></div><button type="button" class="btn-danger btn-xs" data-rm-item="${it.itemId}">移除</button></div>`);
+  }
+  list.innerHTML = rows.join('');
+  list.querySelectorAll('[data-rm-cur]').forEach(b => b.addEventListener('click', () => {
+    app.queueCurrencies.delete(Number(b.dataset.rmCur)); renderQueue(); renderCurrencyTable();
+  }));
+  list.querySelectorAll('[data-rm-item]').forEach(b => b.addEventListener('click', () => {
+    app.queueItems.delete(Number(b.dataset.rmItem)); renderQueue(); renderItemTable();
+  }));
+}
+
+$('clearQueueBtn').addEventListener('click', () => { clearQueue(); renderCurrencyTable(); renderItemTable(); });
+$('commitQueueBtn').addEventListener('click', async () => {
+  if (!$('roleSelect').value) return;
+  const items = [...app.queueItems.values()].map(x => ({ itemId: x.itemId, quantity: x.after }));
+  const currencies = [...app.queueCurrencies.values()].map(x => ({ currencyId: x.currencyId, balance: x.after }));
+  if (!items.length && !currencies.length) return;
+  const opId = crypto.randomUUID();
+  $('commitQueueBtn').disabled = true;
+  try {
+    const res = await apiPost(`/admin/api/roles/${$('roleSelect').value}/resources${zoneQuery()}`, { opId, items, currencies });
+    app.resources = res;
+    clearQueue();
+    renderOverview();
+    renderCurrencyTable();
+    renderItemTable();
+    $('resourceAuditWrap').classList.remove('hidden');
+    $('resourceAuditLog').textContent = res.changes.map(c =>
+      `${c.kind === 'item' ? '道具' : '货币'} ${c.id} (${c.kind === 'item' ? (app.itemMap.get(c.id) || '') : currencyLabel(c.id)})：${fmtNum(c.before)} → ${fmtNum(c.after)}`
+    ).join('\n');
+    showBanner('resourceStatus', `已保存 ${res.changes.length} 项变更。请在游戏中重新登录生效。\n操作编号：${opId}`, 'ok');
+    toast(`已成功保存 ${res.changes.length} 项资源变更`, 'ok');
+  } catch (err) {
+    showBanner('resourceStatus', `${err.message}\n操作编号：${opId}`, 'error');
+    toast(err.message, 'error');
+  } finally {
+    renderQueue();
+  }
+});
+
+$('itemSearchInput').addEventListener('input', () => renderItemTable());
+$('onlyOwnedCheck').addEventListener('change', () => renderItemTable());
+$('itemQuickTags').querySelectorAll('.chip').forEach(btn => btn.addEventListener('click', () => {
+  $('itemSearchInput').value = btn.dataset.q;
+  $('itemQuickTags').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === btn));
+  renderItemTable();
+}));
+
+// ==================== Partners ====================
+function renderPartners() {
+  const p = app.partners;
+  if (!p) return;
+  $('partnerSummaryText').textContent = `当前持有 ${p.ownedCount} / ${p.capacity}（含主角），普通伙伴共 ${p.partners.length} 名，按战力降序展示。`;
+  const q = $('partnerSearch').value.trim().toLowerCase();
+  const list = [...p.partners]
+    .filter(h => !q || `${h.name} ${h.instanceId}`.toLowerCase().includes(q))
+    .sort((a, b) => Number(b.combatPower) - Number(a.combatPower));
+  const grid = $('partnerGrid');
+  if (!list.length) {
+    grid.innerHTML = '<div class="empty">没有匹配的普通伙伴</div>';
+    return;
+  }
+  grid.innerHTML = list.map(h => {
+    const stars = h.soulStars.length ? h.soulStars.map(s => `${s.position}号${s.level}级`).join('、') : '未培养';
+    const grids = h.soulGrids.length ? h.soulGrids.map(g => `${g.position}号(型${g.type}) ${g.level}级`).join('、') : '未解锁';
+    const talents = h.talents.length ? h.talents.map(t => `${t.name}：${t.description}`).join('\n') : '尚未解锁天赋';
+    return `<div class="partner-card">
+      <div class="partner-head">
+        <div>
+          <div class="partner-name">${esc(h.name)} <span class="mono small">#${h.instanceId}</span></div>
+          <div class="small">Lv.${h.level} · 魂环 +${h.breakthroughLevel} · 封神 ${h.fengshenLevel} 阶 · 天启 ${h.awakeningLevel} 阶</div>
+        </div>
+        <span class="pill ok mono">${esc(fmtNum(h.combatPower))}</span>
+      </div>
+      <div class="partner-stats">
+        <div><span>攻击</span><b>${esc(fmtNum(h.attack))}</b></div>
+        <div><span>生命</span><b>${esc(fmtNum(h.health))}</b></div>
+        <div><span>神赐</span><b>${h.destinyLevel}级 (${h.destinyProgress})</b></div>
+        <div><span>物防</span><b>${esc(fmtNum(h.physicalDefense))}</b></div>
+        <div><span>法防</span><b>${esc(fmtNum(h.magicDefense))}</b></div>
+        <div><span>经验</span><b>${esc(fmtNum(h.experience))}</b></div>
+      </div>
+      <details>
+        <summary>星灵 / 魂格 / 天赋详情</summary>
+        <pre class="code">星灵：${esc(stars)}\n魂格：${esc(grids)}\n天启槽位：${esc(h.awakeningItemIds.join(' / '))}\n${esc(talents)}</pre>
+      </details>
+    </div>`;
+  }).join('');
+}
+$('partnerSearch').addEventListener('input', () => renderPartners());
+
+// ==================== Vouchers (/admin/api/voucher-issues) ====================
+function renderVoucherZoneChecks() {
+  const box = $('voucherZoneChecks');
+  box.innerHTML = app.zones.map(z =>
+    `<label class="check-box checked"><input type="checkbox" value="${z.zoneId}" checked> ${esc(z.name)}（${z.zoneId} 区）</label>`
+  ).join('');
+  box.querySelectorAll('input').forEach(cb => cb.addEventListener('change', () => {
+    cb.closest('.check-box').classList.toggle('checked', cb.checked);
+  }));
+}
+function resetVoucherBatch() {
+  $('voucherBatchId').value = crypto.randomUUID();
+}
+resetVoucherBatch();
+$('voucherNewBatchBtn').addEventListener('click', resetVoucherBatch);
+document.querySelectorAll('.v-quick').forEach(b => b.addEventListener('click', () => {
+  $('voucherAmount').value = b.dataset.amt;
+}));
+
+async function loadVouchers() {
+  const rows = await api('/admin/api/voucher-issues');
+  $('voucherCountText').textContent = `共 ${rows.length} 条发券批次`;
+  const box = $('voucherHistoryList');
+  if (!rows.length) {
+    box.innerHTML = '<div class="empty">暂无发券历史记录</div>';
+    return;
+  }
+  box.innerHTML = rows.map(r => {
+    const zSummary = (r.zones || []).map(z => `${z.zoneId}区(${z.recipientCount}人)`).join('、');
+    return `<div class="list-item">
+      <div>
+        <div><strong>每人 +${esc(fmtNum(r.amount))} 代金券</strong> · <span class="small">${esc(zSummary)}</span></div>
+        <div class="small mono" style="margin-top:4px">${esc(fmtTime(r.publishedAtMs))} · 批次 ${esc(r.batchId)}</div>
+      </div>
+      <span class="pill ok">已发至领奖中心</span>
+    </div>`;
+  }).join('');
+}
+
+$('voucherForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const zoneIds = [...$('voucherZoneChecks').querySelectorAll('input:checked')].map(i => Number(i.value));
+  if (!zoneIds.length) { showBanner('voucherStatus', '请至少选择一个目标区服。', 'error'); return; }
+  const amount = Number($('voucherAmount').value);
+  if (!Number.isInteger(amount) || amount <= 0) { showBanner('voucherStatus', '代金券数量必须为正整数。', 'error'); return; }
+  const batchId = $('voucherBatchId').value.trim() || crypto.randomUUID();
+  $('voucherSubmitBtn').disabled = true;
+  try {
+    const res = await apiPost('/admin/api/voucher-issues', { batchId, zoneIds, amount });
+    const summary = (res.zones || []).map(z => `${z.zoneId}区 ${z.recipientCount} 人`).join('，');
+    showBanner('voucherStatus', `发放成功！每人 ${fmtNum(res.amount)} 代金券已投递至「领奖中心」（${summary}）。\n批次编号：${res.batchId}`, 'ok');
+    toast(`已向 ${summary} 发放 ${fmtNum(res.amount)} 代金券`, 'ok');
+    resetVoucherBatch();
+    await loadVouchers();
+  } catch (err) {
+    showBanner('voucherStatus', `${err.message}\n批次编号已保留（${batchId}），确认安全后可重试。`, 'error');
+    toast(err.message, 'error');
+  } finally {
+    $('voucherSubmitBtn').disabled = false;
+  }
+});
+$('voucherRefreshBtn').addEventListener('click', () => loadVouchers().then(() => toast('已刷新发券记录', 'ok')).catch(e => showBanner('voucherStatus', e.message, 'error')));
+
+// ==================== Operator Mail (/admin/api/operator-mail) ====================
+function renderMailZoneControls() {
+  const multiBox = $('mailZoneChecks');
+  multiBox.innerHTML = app.zones.map(z =>
+    `<label class="check-box checked"><input type="checkbox" value="${z.zoneId}" checked> ${esc(z.name)}（${z.zoneId} 区）</label>`
+  ).join('');
+  multiBox.querySelectorAll('input').forEach(cb => cb.addEventListener('change', () => {
+    cb.closest('.check-box').classList.toggle('checked', cb.checked);
+  }));
+
+  const prevSingle = $('mailSingleZone').value;
+  $('mailSingleZone').replaceChildren(...app.zones.map(z => opt(z.zoneId, `${z.name} · ${z.zoneId} 区`)));
+  if (app.zones.some(z => String(z.zoneId) === prevSingle)) $('mailSingleZone').value = prevSingle;
+
+  const prevHist = $('mailHistoryZone').value;
+  $('mailHistoryZone').replaceChildren(...app.zones.map(z => opt(z.zoneId, `${z.name} · ${z.zoneId} 区`)));
+  if (app.zones.some(z => String(z.zoneId) === prevHist)) $('mailHistoryZone').value = prevHist;
+}
+
+function updateMailModeUI() {
+  const scope = $('mailScope').value;
+  const cadence = $('mailCadence').value;
+  const kind = $('mailKind').value;
+  const isRoles = scope === 'roles';
+  const isWeekly = cadence === 'weekly';
+  $('mailMultiZoneBox').classList.toggle('hidden', isRoles);
+  $('mailSingleZoneBox').classList.toggle('hidden', !isRoles);
+  $('mailRolesSelect').required = isRoles;
+  $('mailWeeklyBox').classList.toggle('hidden', !isWeekly);
+  $('mailStartsOn').required = isWeekly;
+  $('mailEndsBefore').required = isWeekly;
+  $('mailAttachBox').classList.toggle('hidden', kind !== 'compensation');
+  $('mailFreezeBtn').textContent = isWeekly ? '预览周期排期' : '冻结并预览名单';
+  if (isRoles) loadMailSingleZoneRoles().catch(e => showBanner('mailStatus', e.message, 'error'));
+}
+
+async function loadMailSingleZoneRoles() {
+  const zid = $('mailSingleZone').value;
+  if (!zid) return;
+  const data = await api(`/admin/api/operator-mail/${zid}`);
+  $('mailRolesSelect').replaceChildren(...(data.roles || []).map(r => opt(r.roleId, `${r.name} · ${r.roleId}`)));
+}
+
+function renderMailItemPicker() {
+  const q = $('mailItemSearch').value.trim().toLowerCase();
+  const pick = $('mailItemPick');
+  if (!app.itemCatalog.length) {
+    pick.replaceChildren(opt('', '（尚无角色加载道具表，请用下方按 ID 添加）'));
+    $('mailManualRow').classList.remove('hidden');
+    return;
+  }
+  const matches = app.itemCatalog
+    .filter(i => !MAIL_FORBIDDEN_ITEMS.has(i.itemId) && (!q || `${i.itemId} ${i.name}`.toLowerCase().includes(q)))
+    .slice(0, 80);
+  pick.replaceChildren(...(matches.length ? matches.map(i => opt(i.itemId, `${i.itemId} · ${i.name}`)) : [opt('', '无匹配道具')]));
+}
+
+function addMailAttachment(itemId, qty) {
+  if (!Number.isInteger(itemId) || itemId <= 0) { toast('请输入有效的正整数道具编号', 'error'); return; }
+  if (MAIL_FORBIDDEN_ITEMS.has(itemId)) { toast(`道具 ${itemId} 属于服务端屏蔽的内部测试道具，无法通过运营邮件发放`, 'error'); return; }
+  if (!Number.isInteger(qty) || qty <= 0 || qty > 2147483647) { toast('附件数量须为 1 ~ 2147483647 的整数', 'error'); return; }
+  if (!app.mailAttachments.has(itemId) && app.mailAttachments.size >= 8) { toast('单封运营邮件最多附带 8 种不同道具', 'error'); return; }
+  app.mailAttachments.set(itemId, { itemId, name: app.itemMap.get(itemId) || `道具 #${itemId}`, quantity: qty });
+  renderMailAttachments();
+}
+
+function renderMailAttachments() {
+  $('mailAttachCount').textContent = String(app.mailAttachments.size);
+  const box = $('mailAttachList');
+  if (!app.mailAttachments.size) {
+    box.innerHTML = '<div class="empty" style="padding:12px">尚未添加道具附件</div>';
+    return;
+  }
+  box.innerHTML = [...app.mailAttachments.values()].map(a =>
+    `<div class="queue-row"><div class="q-info"><div class="q-title">${esc(a.name)} <span class="mono small">#${a.itemId}</span></div><div class="q-sub mono">数量 × ${esc(fmtNum(a.quantity))}</div></div><button type="button" class="btn-danger btn-xs" data-rm-att="${a.itemId}">移除</button></div>`
+  ).join('');
+  box.querySelectorAll('[data-rm-att]').forEach(b => b.addEventListener('click', () => {
+    app.mailAttachments.delete(Number(b.dataset.rmAtt)); renderMailAttachments();
+  }));
+}
+
+$('mailItemSearch').addEventListener('input', renderMailItemPicker);
+$('mailAddItemBtn').addEventListener('click', () => {
+  const id = Number($('mailItemPick').value);
+  const qty = Number($('mailItemQty').value);
+  addMailAttachment(id, qty);
+});
+$('mailManualAddBtn').addEventListener('click', () => {
+  const id = Number($('mailManualId').value);
+  const qty = Number($('mailItemQty').value);
+  addMailAttachment(id, qty);
+});
+$('mailResetDraftBtn').addEventListener('click', () => {
+  $('mailTitle').value = '';
+  $('mailContent').value = '';
+  app.mailAttachments.clear();
+  app.mailPreviewBatch = null;
+  $('mailPreviewCard').classList.add('hidden');
+  renderMailAttachments();
+  hideBanner('mailStatus');
+});
+
+function mailPhase(job) {
+  if (job.deliveredAtMs !== null) return '已投递';
+  if (job.confirmedAtMs !== null) return '已确认（待续投）';
+  return '已冻结（未确认）';
+}
+
+function showMailPreview(batch) {
+  app.mailPreviewBatch = batch;
+  $('mailPreviewCard').classList.remove('hidden');
+  if (batch.mode === 'weekly') {
+    const lines = batch.schedules.map(s => {
+      const zn = (app.zones.find(z => z.zoneId === s.draft.zoneId) || {}).name || `${s.draft.zoneId}区`;
+      return `【${zn}】${s.draft.scope === 'zone' ? '各期全区已建角色' : s.draft.roleIds.length + ' 名指定角色'} | 每周一 00:00 (${s.startsOn} ~ ${s.endsBefore} 不含)`;
+    });
+    const d = batch.schedules[0].draft;
+    $('mailPreviewText').textContent =
+      lines.join('\n') + `\n\n标题：${d.title}\n正文：${d.content}\n附件：\n` +
+      (d.items.length ? d.items.map(i => `  - ${app.itemMap.get(i.itemId) || '道具'} (#${i.itemId}) × ${fmtNum(i.quantity)}`).join('\n') : '  无附件');
+    $('mailPreviewRecipients').textContent = '周期排期按每期实际到点时的区服角色名单核定。';
+    $('mailConfirmBtn').classList.remove('hidden');
+    $('mailConfirmBtn').textContent = `确认启用每周排期（共 ${batch.schedules.length} 个区服）`;
+    return;
+  }
+  const jobs = batch.jobs;
+  const totalRecipients = jobs.reduce((s, j) => s + j.recipients.length, 0);
+  const d = jobs[0].draft;
+  const summaryLines = jobs.map(j => {
+    const zn = (app.zones.find(z => z.zoneId === j.draft.zoneId) || {}).name || `${j.draft.zoneId}区`;
+    return `【${zn}】${j.recipients.length} 人 · 状态：${mailPhase(j)} · 编号：${j.draft.id}`;
+  });
+  $('mailPreviewText').textContent =
+    summaryLines.join('\n') + `\n总计收件人：${totalRecipients} 人\n\n标题：${d.title}\n正文：${d.content}\n附件：\n` +
+    (d.items.length ? d.items.map(i => `  - ${app.itemMap.get(i.itemId) || '道具'} (#${i.itemId}) × ${fmtNum(i.quantity)}`).join('\n') : '  无附件');
+  const recLines = [];
+  for (const j of jobs) {
+    const zn = (app.zones.find(z => z.zoneId === j.draft.zoneId) || {}).name || `${j.draft.zoneId}区`;
+    const delMap = new Map((j.deliveries || []).map(x => [x.roleId, x.mailId]));
+    for (const r of j.recipients) {
+      recLines.push(`[${zn}] ${r.name} · ${r.roleId}${delMap.has(r.roleId) ? ` · 邮件 ${delMap.get(r.roleId)}` : ''}`);
+    }
+  }
+  $('mailPreviewRecipients').textContent = recLines.join('\n') || '无';
+  const pending = jobs.filter(j => j.deliveredAtMs === null);
+  $('mailConfirmBtn').classList.toggle('hidden', pending.length === 0);
+  $('mailConfirmBtn').textContent = pending.some(j => j.confirmedAtMs !== null)
+    ? `续投未完成批次（${pending.length} 个区）`
+    : `确认投递（共 ${pending.length} 个区 / ${totalRecipients} 人）`;
+}
+
+$('mailForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const scope = $('mailScope').value;
+  const cadence = $('mailCadence').value;
+  const kind = $('mailKind').value;
+  const title = $('mailTitle').value.trim();
+  const content = $('mailContent').value.replace(/\r?\n/g, ' ').trim();
+  const items = kind === 'compensation' ? [...app.mailAttachments.values()].map(a => ({ itemId: a.itemId, quantity: a.quantity })) : [];
+  if (kind === 'compensation' && !items.length) {
+    showBanner('mailStatus', '补偿邮件请至少添加 1 种道具附件（最多 8 种）。', 'error'); return;
+  }
+
+  let targetZoneIds = [];
+  let roleIds = [];
+  if (scope === 'roles') {
+    targetZoneIds = [Number($('mailSingleZone').value)];
+    roleIds = [...$('mailRolesSelect').selectedOptions].map(o => o.value);
+    if (!roleIds.length) { showBanner('mailStatus', '请至少选择 1 个收件角色。', 'error'); return; }
+  } else {
+    targetZoneIds = [...$('mailZoneChecks').querySelectorAll('input:checked')].map(i => Number(i.value));
+    if (!targetZoneIds.length) { showBanner('mailStatus', '请至少选择 1 个目标区服。', 'error'); return; }
+  }
+
+  if (cadence === 'weekly') {
+    const startsOn = $('mailStartsOn').value, endsBefore = $('mailEndsBefore').value;
+    if (!startsOn || !endsBefore) { showBanner('mailStatus', '请填写首发周一与截止周一。', 'error'); return; }
+    const schedules = targetZoneIds.map(zoneId => ({
+      draft: { id: crypto.randomUUID(), zoneId, scope, roleIds, kind, title, content, items },
+      startsOn, endsBefore
+    }));
+    showMailPreview({ mode: 'weekly', schedules });
+    showBanner('mailStatus', '请核对周期排期详情，点击右侧「确认启用每周排期」后正式生效。', '');
+    return;
+  }
+
+  $('mailFreezeBtn').disabled = true;
+  try {
+    const frozenJobs = [];
+    const skipped = [];
+    for (const zoneId of targetZoneIds) {
+      const draft = { id: crypto.randomUUID(), zoneId, scope, roleIds, kind, title, content, items };
+      try {
+        const job = await apiPost('/admin/api/operator-mail/freeze', draft);
+        frozenJobs.push(job);
+      } catch (err) {
+        if (targetZoneIds.length > 1 && String(err.message).includes('没有已创建角色')) {
+          skipped.push(`${zoneId}区（无已建角色已跳过）`);
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (!frozenJobs.length) throw new Error('所选区服均无已创建角色，未冻结任何邮件。');
+    showMailPreview({ mode: 'once', jobs: frozenJobs });
+    const skipTip = skipped.length ? `\n已自动跳过：${skipped.join('、')}` : '';
+    showBanner('mailStatus', `已冻结 ${frozenJobs.length} 个区服的收件名单，请核对右侧预览后点击「确认投递」。${skipTip}`, 'warn');
+    await refreshMailHistory();
+  } catch (err) {
+    showBanner('mailStatus', err.message, 'error');
+    toast(err.message, 'error');
+  } finally {
+    $('mailFreezeBtn').disabled = false;
+  }
+});
+
+$('mailConfirmBtn').addEventListener('click', async () => {
+  const batch = app.mailPreviewBatch;
+  if (!batch) return;
+  $('mailConfirmBtn').disabled = true;
+  try {
+    if (batch.mode === 'weekly') {
+      for (const sch of batch.schedules) {
+        await apiPost('/admin/api/operator-mail/schedule', sch);
+      }
+      $('mailPreviewCard').classList.add('hidden');
+      app.mailPreviewBatch = null;
+      showBanner('mailStatus', `已成功启用 ${batch.schedules.length} 个区服的每周定时邮件排期！`, 'ok');
+      toast('每周邮件排期已启用', 'ok');
+      await refreshMailHistory();
+      return;
+    }
+    const updated = [];
+    for (const job of batch.jobs) {
+      if (job.deliveredAtMs !== null) { updated.push(job); continue; }
+      const done = await apiPost('/admin/api/operator-mail/confirm', { zoneId: job.draft.zoneId, id: job.draft.id });
+      updated.push(done);
+    }
+    showMailPreview({ mode: 'once', jobs: updated });
+    const totalDelivered = updated.reduce((s, j) => s + (j.deliveries ? j.deliveries.length : 0), 0);
+    showBanner('mailStatus', `投递完成！已向 ${updated.length} 个区服共 ${totalDelivered} 名角色发放运营邮件。`, 'ok');
+    toast(`全服/全区邮件投递完成（共 ${totalDelivered} 封）`, 'ok');
+    await refreshMailHistory();
+  } catch (err) {
+    showBanner('mailStatus', err.message, 'error');
+    toast(err.message, 'error');
+  } finally {
+    $('mailConfirmBtn').disabled = false;
+  }
+});
+
+async function refreshMailHistory() {
+  const zid = $('mailHistoryZone').value || (app.zones[0] && String(app.zones[0].zoneId));
+  if (!zid) return;
+  const data = await api(`/admin/api/operator-mail/${zid}`);
+  const cyclesBox = $('mailCyclesList');
+  if (!data.cycles || !data.cycles.length) {
+    cyclesBox.innerHTML = '<div class="empty" style="padding:10px">本区暂无每周排期</div>';
+  } else {
+    cyclesBox.innerHTML = data.cycles.map(c => {
+      const d = c.schedule;
+      return `<div class="list-item"><div><strong>${esc(d.draft.title)}</strong><div class="small">${esc(d.startsOn)} 首发 · ${esc(d.endsBefore)} 截止（不含） · ${c.completedThrough ? '已发至 ' + esc(c.completedThrough) : '待首发'}</div></div><span class="pill">${d.draft.items.length} 附件</span></div>`;
+    }).join('');
+  }
+  const jobsBox = $('mailJobsList');
+  if (!data.jobs || !data.jobs.length) {
+    jobsBox.innerHTML = '<div class="empty" style="padding:12px">本区暂无冻结或投递记录</div>';
+  } else {
+    jobsBox.innerHTML = data.jobs.map((job, idx) => {
+      const period = data.periods && data.periods[job.draft.id];
+      const pillCls = job.deliveredAtMs !== null ? 'ok' : job.confirmedAtMs !== null ? 'warn' : '';
+      return `<div class="list-item">
+        <div>
+          <div><strong>${period ? `[${esc(period)}] ` : ''}${esc(job.draft.title)}</strong></div>
+          <div class="small">${job.recipients.length} 人 · ${job.draft.items.length ? job.draft.items.length + ' 种附件' : '无附件'} · ${esc(fmtTime(job.frozenAtMs))}</div>
+        </div>
+        <div class="chips">
+          <span class="pill ${pillCls}">${esc(mailPhase(job))}</span>
+          <button type="button" class="btn-ghost btn-xs mail-view-job" data-idx="${idx}">详情</button>
+        </div>
+      </div>`;
+    }).join('');
+    jobsBox.querySelectorAll('.mail-view-job').forEach(btn => btn.addEventListener('click', () => {
+      const job = data.jobs[Number(btn.dataset.idx)];
+      showMailPreview({ mode: 'once', jobs: [job] });
+    }));
+  }
+}
+
+$('mailScope').addEventListener('change', updateMailModeUI);
+$('mailCadence').addEventListener('change', updateMailModeUI);
+$('mailKind').addEventListener('change', updateMailModeUI);
+$('mailSingleZone').addEventListener('change', () => loadMailSingleZoneRoles().catch(e => showBanner('mailStatus', e.message, 'error')));
+$('mailHistoryZone').addEventListener('change', () => refreshMailHistory().catch(e => showBanner('mailStatus', e.message, 'error')));
+$('mailRefreshBtn').addEventListener('click', () => refreshMailHistory().then(() => toast('已刷新邮件记录', 'ok')).catch(e => showBanner('mailStatus', e.message, 'error')));
+
+// ==================== Notices ====================
+document.querySelectorAll('[data-ntab]').forEach(btn => btn.addEventListener('click', () => {
+  const t = btn.dataset.ntab;
+  document.querySelectorAll('[data-ntab]').forEach(b => b.classList.toggle('active', b === btn));
+  $('ntab-live').classList.toggle('hidden', t !== 'live');
+  $('ntab-login').classList.toggle('hidden', t !== 'login');
+}));
+
+const noticeDraftKey = 'n10-notice-pending-v1';
+function updateNoticeMode() {
+  const fest = $('noticeKind').value === 'festival';
+  $('festivalFields').classList.toggle('hidden', !fest);
+  $('noticeTextFields').classList.toggle('hidden', fest);
+  $('noticeText').required = !fest;
+  previewFestival();
+}
+function previewFestival() {
+  const tpl = app.noticeTemplates.find(x => String(x.id) === $('festivalTemplate').value);
+  if (!tpl) { $('festivalPreview').textContent = '尚未读取模板。'; return; }
+  $('festivalTargetWrap').classList.toggle('hidden', tpl.dmtype === 3);
+  const actor = app.noticeRoles.find(x => x.accountId === $('festivalPlayer').value)?.roleName;
+  const target = app.noticeRoles.find(x => x.accountId === $('festivalTarget').value)?.roleName;
+  if (!actor || (tpl.dmtype !== 3 && !target)) { $('festivalPreview').textContent = '请选择真实角色。'; return; }
+  const names = tpl.dmtype === 2 ? [target, actor] : [actor, target];
+  let idx = 0;
+  $('festivalPreview').textContent = tpl.text.replace(/%s/g, () => names[idx++]);
+}
+function lockNotice(locked) {
+  for (const id of ['noticeKind', 'noticeText', 'festivalTemplate', 'festivalPlayer', 'festivalTarget']) $(id).disabled = locked;
+  $('noticePublishBtn').textContent = locked ? '重试同一发布' : '发布在线公告';
+  $('noticeNewBtn').classList.toggle('hidden', !locked);
+}
+async function loadNoticeMeta() {
+  const [tpls, roles] = await Promise.all([api('/admin/api/notices/templates'), api('/admin/api/roles')]);
+  app.noticeTemplates = tpls; app.noticeRoles = roles;
+  $('festivalTemplate').replaceChildren(...tpls.map(t => opt(t.id, `${t.id} · ${t.text}`)));
+  for (const id of ['festivalPlayer', 'festivalTarget']) {
+    $(id).replaceChildren(...roles.map(r => opt(r.accountId, `${r.roleName} · ${r.accountId}`)));
+  }
+  if (roles.length > 1) $('festivalTarget').selectedIndex = 1;
+  const saved = sessionStorage.getItem(noticeDraftKey);
+  if (saved) {
+    app.noticePending = JSON.parse(saved);
+    $('noticeKind').value = app.noticePending.kind;
+    if (app.noticePending.kind === 'festival') {
+      $('festivalTemplate').value = String(app.noticePending.templateId);
+      $('festivalPlayer').value = app.noticePending.playerId;
+      if (app.noticePending.targetPlayerId) $('festivalTarget').value = app.noticePending.targetPlayerId;
+    } else {
+      $('noticeText').value = app.noticePending.text || '';
+    }
+    lockNotice(true);
+    showBanner('noticeStatus', `保留待核对发布请求（编号 ${app.noticePending.opId}），可直接重试。`, 'warn');
+  }
+  updateNoticeMode();
+  await refreshNotices();
+}
+async function refreshNotices() {
+  const rows = await api('/admin/api/notices');
+  const box = $('noticeHistoryList');
+  if (!rows.length) { box.innerHTML = '<div class="empty">尚无在线发布记录</div>'; return; }
+  box.innerHTML = rows.slice(-20).reverse().map(r =>
+    `<div class="list-item"><div><div><strong>#${r.sequence} · ${esc(r.kind)}</strong></div><div style="margin-top:4px">${esc(r.text)}</div><div class="small mono" style="margin-top:4px">${esc(fmtTime(r.occurredAtMs))} · ${esc(r.opId)}</div></div></div>`
+  ).join('');
+}
+$('noticeForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('noticePublishBtn').disabled = true;
+  try {
+    if (!app.noticePending) {
+      const kind = $('noticeKind').value;
+      let payload;
+      if (kind !== 'festival') {
+        payload = { opId: crypto.randomUUID(), kind, text: $('noticeText').value };
+      } else {
+        const tpl = app.noticeTemplates.find(x => String(x.id) === $('festivalTemplate').value);
+        if (!tpl) throw new Error('请先选择节日模板。');
+        payload = { opId: crypto.randomUUID(), kind, templateId: tpl.id, playerId: $('festivalPlayer').value };
+        if (tpl.dmtype !== 3) payload.targetPlayerId = $('festivalTarget').value;
+      }
+      app.noticePending = payload;
+      sessionStorage.setItem(noticeDraftKey, JSON.stringify(payload));
+    }
+    lockNotice(true);
+    const res = await apiPost('/admin/api/notices', app.noticePending);
+    showBanner('noticeStatus', `已发布 #${res.sequence}：${res.text}\n操作编号：${res.opId}`, 'ok');
+    toast('在线公告发布成功', 'ok');
+    app.noticePending = null;
+    sessionStorage.removeItem(noticeDraftKey);
+    lockNotice(false);
+    $('noticeText').value = '';
+    await refreshNotices();
+  } catch (err) {
+    showBanner('noticeStatus', `${err.message}\n${app.noticePending ? '已保留操作编号，重试不重复：' + app.noticePending.opId : ''}`, 'error');
+    toast(err.message, 'error');
+  } finally {
+    $('noticePublishBtn').disabled = false;
+  }
+});
+$('noticeNewBtn').addEventListener('click', () => {
+  app.noticePending = null; sessionStorage.removeItem(noticeDraftKey); lockNotice(false); hideBanner('noticeStatus');
+});
+$('noticeRefreshBtn').addEventListener('click', () => refreshNotices().then(() => toast('已刷新公告记录', 'ok')));
+for (const id of ['noticeKind', 'festivalTemplate', 'festivalPlayer', 'festivalTarget']) {
+  $(id).addEventListener('change', () => id === 'noticeKind' ? updateNoticeMode() : previewFestival());
+}
+
+// Login announcements
+const loginNoticeKey = 'n47-login-notice-pending-v1';
+function lockLoginNotice(locked) {
+  for (const id of ['loginNoticeTitle', 'loginNoticeSection', 'loginNoticeBody']) $(id).disabled = locked;
+  $('loginNoticePublishBtn').textContent = locked ? '重试同一提交' : '新增登录公告页';
+  $('loginNoticeNewBtn').classList.toggle('hidden', !locked);
+}
+async function refreshLoginNotices() {
+  const snap = await api('/admin/api/login-announcements');
+  const box = $('loginNoticeList');
+  if (!snap.pages || !snap.pages.length) {
+    box.innerHTML = '<div class="empty">当前无已发布的登录 / 系统公告页</div>'; return;
+  }
+  box.innerHTML = snap.pages.map((p, idx) => {
+    const sec = p.sections && p.sections[0];
+    return `<div class="list-item">
+      <div style="min-width:0;flex:1">
+        <div><strong>第 ${idx + 1}/${snap.pages.length} 页 · ${esc(p.title)}</strong> <span class="mono small">(${esc(p.pageId)})</span></div>
+        <pre class="code" style="margin-top:6px">${esc(sec ? sec.title + '：\n' + sec.body : '')}</pre>
+      </div>
+      <button type="button" class="btn-danger btn-sm ln-del" data-pid="${esc(p.pageId)}">删除此页</button>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('.ln-del').forEach(btn => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const opId = crypto.randomUUID();
+    try {
+      await apiPost('/admin/api/login-announcements', { opId, action: 'remove', pageId: btn.dataset.pid });
+      showBanner('loginNoticeStatus', `已删除公告页 ${btn.dataset.pid}\n操作编号：${opId}`, 'ok');
+      toast('已删除登录公告页', 'ok');
+      await refreshLoginNotices();
+    } catch (err) {
+      showBanner('loginNoticeStatus', err.message, 'error');
+      btn.disabled = false;
+    }
+  }));
+}
+$('loginNoticeForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('loginNoticePublishBtn').disabled = true;
+  try {
+    if (!app.loginNoticePending) {
+      app.loginNoticePending = {
+        opId: crypto.randomUUID(),
+        action: 'publish',
+        title: $('loginNoticeTitle').value.trim(),
+        sections: [{ title: $('loginNoticeSection').value.trim(), body: $('loginNoticeBody').value.replace(/\r\n/g, '\n'), expandedByDefault: true }]
+      };
+      sessionStorage.setItem(loginNoticeKey, JSON.stringify(app.loginNoticePending));
+    }
+    lockLoginNotice(true);
+    const res = await apiPost('/admin/api/login-announcements', app.loginNoticePending);
+    showBanner('loginNoticeStatus', `已新增登录公告页 ${res.pageId}（当前共 ${res.activePageCount} 页）\n操作编号：${res.opId}`, 'ok');
+    toast('登录公告页发布成功', 'ok');
+    app.loginNoticePending = null;
+    sessionStorage.removeItem(loginNoticeKey);
+    lockLoginNotice(false);
+    $('loginNoticeTitle').value = ''; $('loginNoticeSection').value = ''; $('loginNoticeBody').value = '';
+    await refreshLoginNotices();
+  } catch (err) {
+    showBanner('loginNoticeStatus', err.message, 'error');
+    toast(err.message, 'error');
+  } finally {
+    $('loginNoticePublishBtn').disabled = false;
+  }
+});
+$('loginNoticeNewBtn').addEventListener('click', () => {
+  app.loginNoticePending = null; sessionStorage.removeItem(loginNoticeKey); lockLoginNotice(false); hideBanner('loginNoticeStatus');
+});
+$('loginNoticeRefreshBtn').addEventListener('click', () => refreshLoginNotices().then(() => toast('已刷新公告列表', 'ok')));
+
+// ==================== Save & Backups ====================
+async function loadSave() {
+  const [ov, backups] = await Promise.all([api('/admin/api/save'), api('/admin/api/save/backups')]);
+  app.backups = backups;
+  $('svSchema').textContent = `v${ov.schemaVersion}`;
+  $('svAccounts').textContent = `${ov.accountCount} 账号`;
+  $('svRoles').textContent = `已建角色 ${ov.roleCount} 个`;
+  $('svOps').textContent = fmtNum(ov.operationCount);
+  $('svBytes').textContent = fmtBytes(ov.bytes);
+  $('svSha256').value = ov.sha256;
+  $('saveMiniPill').textContent = `${app.zones.length} 区 · ${ov.accountCount} 账号 · ${ov.roleCount} 角色`;
+  $('saveMiniPill').className = 'pill ok';
+
+  const prev = $('backupSelect').value;
+  $('backupSelect').replaceChildren(...(backups.length
+    ? backups.map(b => opt(b.backupId, `${fmtTime(b.createdAtUtc)} · ${fmtBytes(b.bytes)} · ${b.backupId}`))
+    : [opt('', '（尚无单档备份）')]));
+  if (backups.some(b => b.backupId === prev)) $('backupSelect').value = prev;
+  $('backupCheckBtn').disabled = backups.length === 0;
+  $('backupDownloadBtn').disabled = backups.length === 0;
+}
+$('copyShaBtn').addEventListener('click', () => {
+  navigator.clipboard?.writeText($('svSha256').value).then(() => toast('已复制 SHA-256', 'ok')).catch(() => {});
+});
+$('backupCreateBtn').addEventListener('click', async () => {
+  $('backupCreateBtn').disabled = true;
+  try {
+    const res = await apiPost('/admin/api/save/backups', {});
+    await loadSave();
+    $('backupSelect').value = res.backupId;
+    showBanner('saveStatus', `在线备份已创建：${res.backupId}\nSHA-256：${res.sha256}`, 'ok');
+    toast('备份创建成功', 'ok');
+  } catch (err) {
+    showBanner('saveStatus', err.message, 'warn');
+  } finally {
+    $('backupCreateBtn').disabled = false;
+  }
+});
+$('backupCheckBtn').addEventListener('click', async () => {
+  const id = $('backupSelect').value; if (!id) return;
+  $('backupCheckBtn').disabled = true;
+  try {
+    const res = await api(`/admin/api/save/backups/${encodeURIComponent(id)}/check`);
+    showBanner('saveStatus', `备份校验通过：${res.accountCount} 账号 / ${res.roleCount} 角色 / ${fmtNum(res.operationCount)} 操作\nSHA-256：${res.sha256}`, 'ok');
+    toast('备份校验通过', 'ok');
+  } catch (err) {
+    showBanner('saveStatus', err.message, 'error');
+  } finally {
+    $('backupCheckBtn').disabled = app.backups.length === 0;
+  }
+});
+$('backupDownloadBtn').addEventListener('click', () => {
+  const id = $('backupSelect').value; if (!id) return;
+  const a = document.createElement('a');
+  a.href = `/admin/api/save/backups/${encodeURIComponent(id)}/download`;
+  a.download = id.replace(/\.json$/, '.zip');
+  a.click();
+  toast('已开始下载备份 ZIP', 'ok');
+});
+$('saveRefreshBtn').addEventListener('click', () => loadSave().then(() => toast('已刷新存档概览', 'ok')));
+
+// Topbar bindings & bootstrap
+$('globalRefresh').addEventListener('click', refreshAll);
+$('zoneSelect').addEventListener('change', () => loadZoneRoles().catch(e => toast(e.message, 'error')));
+$('roleSelect').addEventListener('change', () => { clearQueue(); loadSelectedRole().catch(e => toast(e.message, 'error')); });
+
+(async function init() {
+  updateMailModeUI();
+  renderMailAttachments();
+  const savedLn = sessionStorage.getItem(loginNoticeKey);
+  if (savedLn) {
+    try {
+      app.loginNoticePending = JSON.parse(savedLn);
+      $('loginNoticeTitle').value = app.loginNoticePending.title || '';
+      if (app.loginNoticePending.sections?.[0]) {
+        $('loginNoticeSection').value = app.loginNoticePending.sections[0].title || '';
+        $('loginNoticeBody').value = app.loginNoticePending.sections[0].body || '';
+      }
+      lockLoginNotice(true);
+    } catch {}
+  }
+  await refreshAll();
+  loadNoticeMeta().catch(() => {});
+  refreshLoginNotices().catch(() => {});
+  loadVouchers().catch(() => {});
+  refreshMailHistory().catch(() => {});
+})();
 </script>
+</body>
 </html>
