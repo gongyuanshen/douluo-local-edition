@@ -16,15 +16,22 @@ public sealed partial class ForbiddenService
     private readonly string catalogRoot;
     private readonly Func<int, int> draw;
     private readonly Lazy<ForbiddenShopCatalog> forbiddenShop;
-    public ForbiddenService(LocalStore store, TimeProvider clock, string catalogRoot, Func<int, int>? draw = null)
+    private readonly ForbiddenAssistConfig assistConfig;
+    private readonly bool recordAssistRule;
+    public ForbiddenService(LocalStore store, TimeProvider clock, string catalogRoot, Func<int, int>? draw = null, ForbiddenAssistConfig? assistConfig = null)
     {
         this.store = store; this.clock = clock; this.catalogRoot = catalogRoot; catalog = new(catalogRoot); rewards = new(catalogRoot);
-        rewards.Validate(catalog.AllRewards()); this.draw = draw ?? System.Security.Cryptography.RandomNumberGenerator.GetInt32;
+        this.assistConfig = assistConfig ?? ForbiddenAssistConfig.Load(catalogRoot);
+        recordAssistRule = true;
+        rewards.Validate(catalog.AllRewards());
+        this.assistConfig.ValidateAgainst(rewards);
+        this.draw = draw ?? System.Security.Cryptography.RandomNumberGenerator.GetInt32;
         growth = new HeroGrowth(Path.Combine(catalogRoot, "formation-catalog.json"), Path.Combine(catalogRoot, "partner-development-catalog.json"));
         dungeon = new(() => new(store, clock, new DungeonCatalog(catalogRoot), Path.Combine(catalogRoot, "ItemCatalog.bytes"), growth));
         forbiddenShop = new(() => new ForbiddenShopCatalog(catalogRoot));
     }
     public ForbiddenCatalog Catalog => catalog;
+    public ForbiddenAssistConfig AssistConfig => assistConfig;
 
     public static ForbiddenWorldState NewWorld() => new()
     { RuleVersion = ForbiddenCatalog.Version, SourceSha256 = ForbiddenCatalog.ManifestSha256, NextRankSequence = 1,
@@ -93,7 +100,7 @@ public sealed partial class ForbiddenService
         var state = new ForbiddenLandState { BusinessDay = Day(clock.GetUtcNow()),
             FreeAttemptsRemaining = ForbiddenCatalog.U(catalog.Table("viptimes")[progress.FrozenDayVip], "sjzd"),
             MaximumPurchasedAttempts = ForbiddenCatalog.U(catalog.Table("viptimes")[progress.FrozenDayVip], "sjzd_unfree_count"),
-            NextAttemptCost = 100, PatrolAssistsRemaining = 5, PatrolPrivilegeRewardDay = Day(clock.GetUtcNow()),
+            NextAttemptCost = 100, PatrolAssistsRemaining = assistConfig.DailyAssistLimit, PatrolPrivilegeRewardDay = Day(clock.GetUtcNow()),
             Extreme = new ForbiddenLandExtremeState { BusinessDay = Day(clock.GetUtcNow()), MaximumChallenges = 3,
                 MaximumPurchases = ForbiddenCatalog.U(catalog.Table("viptimes")[progress.FrozenDayVip], "buyjxtz"),
                 FirstWinBits = ByteString.CopyFrom(new byte[3]) } };
@@ -112,7 +119,7 @@ public sealed partial class ForbiddenService
             state.FreeAttemptsRemaining = ForbiddenCatalog.U(catalog.Table("viptimes")[progress.FrozenDayVip], "sjzd");
             state.PurchasedAttempts = 0; progress.RunsConsumedToday = 0; state.NextAttemptCost = 100;
             state.Extreme.BusinessDay = day; state.Extreme.ChallengesUsed = 0; state.Extreme.ChallengesBought = 0;
-            state.Extreme.MaximumChallenges = 3; state.PatrolAssistsUsed = 0; state.PatrolAssistsRemaining = 5;
+            state.Extreme.MaximumChallenges = 3; state.PatrolAssistsUsed = 0; state.PatrolAssistsRemaining = assistConfig.DailyAssistLimit;
             state.PatrolPrivilegeRewardDay = day; state.PatrolPrivilegeRewardTimes = 0;
             progress.StateVersion = checked(progress.StateVersion + 1);
         }
@@ -187,7 +194,7 @@ public sealed partial class ForbiddenService
                 state.Extreme is null || state.Extreme.BusinessDay != state.BusinessDay || state.Extreme.FirstWinBits.Length != 3 ||
                 state.Extreme.MaximumChallenges != checked(3u + state.Extreme.ChallengesBought) || state.Extreme.ChallengesUsed > state.Extreme.MaximumChallenges ||
                 (state.Extreme.FirstWinBits.Span[2] & 0xF0) != 0 || ForbiddenProtocol.ExtremeBinding(state.Extreme) != ExtremeBinding(account.AccountId, state.Extreme) ||
-                state.PatrolAssistsUsed > 5 || state.PatrolAssistsRemaining != 5 - state.PatrolAssistsUsed || state.PatrolPrivilegeRewardTimes > 5 ||
+                state.PatrolAssistsUsed > ForbiddenAssistConfig.MaxDailyAssistLimit || (ulong)state.PatrolAssistsUsed + state.PatrolAssistsRemaining is < 1 or > ForbiddenAssistConfig.MaxDailyAssistLimit || state.PatrolPrivilegeRewardTimes > 5 ||
                 state.PatrolPrivilegeRewardDay != state.BusinessDay ||
                 (progress.ActiveRun is null) != (state.ActiveLayer == 0) ||
                 progress.ActiveRun is { } run && (run.RunId == 0 || run.RunId >= progress.NextRunId || run.LayerId != state.ActiveLayer || run.StartedAtMs <= 0 || run.ClaimedMilestoneIds is null || run.IssuedBoxIds is null))

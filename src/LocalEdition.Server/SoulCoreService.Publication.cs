@@ -18,12 +18,14 @@ public sealed partial class SoulCoreService
     }
     internal static GetGrowthStateResponse PublishGrowth(GetGrowthStateResponse response,AccountRecord account,EnterWorldResponse world,HeroGrowth growth,WorldPublicationStamp stamp,DateTimeOffset capturedAt)
     {
-        response.State=ProjectState(account,world,capturedAt,growth.SoulCores,growth);
+        response.State=ProjectState(account,world,capturedAt,growth.SoulCores,growth,legacy:false);
         return GrowthDomainProtocol.StampPublication(response,account,world,stamp,capturedAt);
     }
     internal static ExecuteGrowthActionResponse PublishGrowth(ExecuteGrowthActionResponse response,AccountRecord account,EnterWorldResponse world,HeroGrowth growth,WorldPublicationStamp stamp,DateTimeOffset capturedAt)
     {
-        response.State=ProjectState(account,world,capturedAt,growth.SoulCores,growth);response.CombatState=HeartMethodService.Combat(world);
+        var blessing = response.State.Godspeed.Count != 0;
+        response.State=ProjectState(account,world,capturedAt,growth.SoulCores,growth,legacy:false);response.CombatState=HeartMethodService.Combat(world);
+        if (blessing) DivineBlessing.Project(response.State, account, world, allowZero: true);
         foreach(var patch in response.ItemPatches)patch.Quantity=world.Inventory.Baseline.Items.SingleOrDefault(x=>x.ItemId==patch.ItemId)?.Quantity??0;
         foreach(var patch in response.CurrencyPatches)patch.Balance=world.Wallet.Baseline.Currencies.Single(x=>x.CurrencyId==patch.CurrencyId).Balance;
         return GrowthDomainProtocol.StampPublication(response,account,world,stamp,capturedAt);

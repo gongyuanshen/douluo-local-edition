@@ -194,6 +194,9 @@ public sealed class CrossSaveData
     public CrossGroupDupArchiveSegment[]? GroupDupArchive { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CrossSeaTrialTeamState? SeaTrialTeam { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CrossDragonLegendState? DragonLegend { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -213,6 +216,12 @@ public sealed class CrossSaveData
     public CrossHegemonyWorldState? CrossHegemony { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CrossChampionNoticeWorldState? ChampionNotices { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ScopedPurchaseGlobalState? ScopedPurchaseLimits { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WeekTargetCrossState? WeekTarget { get; set; }
 
     public required string Signature { get; set; }
 

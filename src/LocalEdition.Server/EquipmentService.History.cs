@@ -293,7 +293,7 @@ public sealed partial class EquipmentService
             if(response.Replayed || !response.RemovedEquipmentInstanceIds.SequenceEqual(selected.Select(row=>row.EquipmentInstanceId)) || !response.CurrencyBalances.SequenceEqual(after.Wallet.Baseline.Currencies))throw new InvalidDataException("Equipment sale payment response differs from its exact owned bodies and refund.");
             return (request.OperationId,request.EquipmentInstanceIds.ToArray());
         }
-        var confirm=ConfirmEquipmentRecoveryRequest.Parser.ParseFrom(receipt.Request);var preview=PaidPreview(data,receipt,confirm);RequireRecoverySelection(preview.Mode,preview.Items.Select(row=>row.InstanceId));
+        var confirm=ConfirmEquipmentRecoveryRequest.Parser.ParseFrom(receipt.Request);var preview=PaidPreview(data,receipt,confirm);RequireRecoverySelection(preview.Mode,preview.Items.Select(row=>row.InstanceId),historical:true);
         if(!IsRecoveryConfirmationTime(preview,operation.CommittedAtMs,historical:true))
             throw new InvalidDataException("Equipment actual recovery committed outside its authenticated preview time window.");
         var items=SelectUnworn(expected,preview.Items.Select(row=>row.InstanceId));

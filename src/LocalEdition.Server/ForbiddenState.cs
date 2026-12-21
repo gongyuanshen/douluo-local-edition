@@ -113,5 +113,18 @@ public sealed class ForbiddenReceipt
     public ForbiddenAffectedAccount[]? AffectedAccounts { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? BoxRewardIdentity { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ForbiddenAssistReceiptRule? AssistRule { get; set; }
 }
+public sealed record ForbiddenAssistReceiptRule(
+    string Version,
+    string SourceSha256,
+    uint DailyAssistLimit,
+    uint AssistEventId,
+    uint OwnerRewardType,
+    uint OwnerRewardDefinitionId,
+    ulong OwnerRewardQuantity,
+    uint HelperRewardType,
+    uint HelperRewardDefinitionId,
+    ulong HelperRewardQuantity);
 public sealed record ForbiddenAffectedAccount(ulong Sequence, AccountRecord Before, AccountRecord After);

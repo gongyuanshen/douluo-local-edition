@@ -79,8 +79,8 @@ public sealed partial class DragonLegendService
     private static DragonLegendShopActivation RequireShop(SaveData data) => data.DragonLegendShopActivation ??
         throw Reject(Closed, "龙王积分商店尚未显式启用。");
 
-    private static bool ShopOrdinal(string text) => uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value) &&
-        value <= 5 && text == Number(value);
+    private static bool ShopOrdinal(uint selection, string text) => uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value) &&
+        value <= DragonLegendShopCatalog.Get(selection).Limit && text == Number(value);
 
     private static uint StoreBought(DragonLegendShopCounters? book, DragonLegendShopOffer offer, DateOnly day)
     {

@@ -15,7 +15,9 @@ public sealed partial class SoulCoreService
         new(PermanentDressSupplyCatalog.Version, PermanentDressSupplyCatalog.SourceSha256),
         new(TimedDressSupplyCatalog.Version, TimedDressSupplyCatalog.SourceSha256),
         new(LuckyDrawSupplyCatalog.Version, LuckyDrawSupplyCatalog.SourceSha256),
-        new(FestivalSendSupplyCatalog.Version, FestivalSendSupplyCatalog.SourceSha256)
+        new(FestivalSendSupplyCatalog.Version, FestivalSendSupplyCatalog.SourceSha256),
+        new(PermanentDressSupplyCatalog.Version, PermanentDressSupplyCatalog.Hh6SourceSha256),
+        new(SoulCoreCatalog.Version, SoulCoreCatalog.SourceSha256)
     ];
 
     private static int ResolveShopPublication(SoulCoreReceipt receipt)
@@ -34,7 +36,7 @@ public sealed partial class SoulCoreService
             (NormalShopCatalog.Version, NormalShopCatalog.ManifestSha256),
             (EquipmentCatalog.LateVersion, EquipmentCatalog.LateManifestSha256),
             (NormalShopCatalog.RedPartnerExchangeVersion, HorseShopCatalog.SourceSha256),
-            (SoulCoreCatalog.Version, SoulCoreCatalog.SourceSha256),
+            (SoulCoreCatalog.LegacyVersion, SoulCoreCatalog.LegacySourceSha256),
             (ForbiddenShopCatalog.Version, ForbiddenCatalog.ManifestSha256),
             (HorseShopCatalog.Version, HorseShopCatalog.SourceSha256),
             (GodKingCatalog.Version, GodKingCatalog.ManifestSha256),
@@ -70,6 +72,7 @@ public sealed partial class SoulCoreService
                 replay.Mutation=SoulCoreShopProtocol.ForReconcile(replay.Mutation,accountId);shop.Reconcile(replay.Mutation,world);replay.Mutation.Replayed=true;account.World=world.ToByteArray();return replay;
             }
             var before=Copy(account.SoulCore!);var worldBefore=world.ToByteArray();var partnersBefore=account.PartnerState!.ToArray();var draws=new List<SoulCoreDraw>();
+            _rules.UpgradeToCurrent(account.SoulCore!);
             _rules.Settle(account.SoulCore!,world,now,upper=>SampleAndRecord(upper,draws));
             var response=ApplyScorePurchase(account,world,request,now,shop);
             account.SoulCore!.Sequence++;_rules.Validate(account.SoulCore);account.World=world.ToByteArray();
@@ -78,7 +81,7 @@ public sealed partial class SoulCoreService
     }
     private void ValidateScoreRequest(PurchaseShopItemRequest request)
     {
-        if(request.OpId.Length!=16||request.Quantity==0||!_catalog.ScoreOffers.ContainsKey(request.OfferId)||!request.Equals(new PurchaseShopItemRequest{OpId=request.OpId,OfferId=request.OfferId,Quantity=request.Quantity}))throw Reject(ResultCode.BadPayload,"SoulCore score purchase needs the original exact52 offer, positive source portions and16-byte operation.");
+        if(request.OpId.Length!=16||request.Quantity==0||!_catalog.ScoreOffers.ContainsKey(request.OfferId)||!request.Equals(new PurchaseShopItemRequest{OpId=request.OpId,OfferId=request.OfferId,Quantity=request.Quantity}))throw Reject(ResultCode.BadPayload,"SoulCore score purchase needs a valid soul-battle offer, positive source portions and 16-byte operation.");
     }
     private PurchaseShopItemResponse ApplyScorePurchase(AccountRecord account,EnterWorldResponse world,PurchaseShopItemRequest request,DateTimeOffset now,ShopService shop)
     {
@@ -110,6 +113,7 @@ public sealed partial class SoulCoreService
             {
                 List<SoulCoreDraw> draws = [];
                 before = (Copy(core), world.ToByteArray(), draws);
+                _rules.UpgradeToCurrent(core);
                 _rules.Settle(core, world, now, upper => SampleAndRecord(upper, draws));
             }
             RecruitService.Settle(world.Shop.Baseline, now);

@@ -28,18 +28,21 @@ public sealed partial class GroupDupService
             .Select(row => new GroupDupRankEntry(row.Key, WeeklyScore(row.Value, now))));
     }
 
-    private void ProjectRankings(SaveData data, GroupDupState projection, GroupDupRankEntry[] ranked)
+    private void ProjectRankings(SaveData data, GroupDupState projection, GroupDupRankEntry[] ranked, DateTimeOffset now)
     {
         var accounts = data.Accounts.ToDictionary(account => account.AccountId);
         foreach (var row in ranked.Take(50))
         {
-            var world = WorldService.ReadSavedWorld(accounts[row.AccountId]);
+            var account = accounts[row.AccountId];
+            var world = WorldService.ReadSavedWorld(account);
             var role = world.Profile.Baseline.Role;
-            projection.Rankings.Add(new GroupDupRank
+            var entry = new GroupDupRank
             {
                 PlayerId = row.AccountId, PlayerName = role.Name, AvatarId = role.AvatarId, Level = role.Level,
                 Quality = HeroAppearance(world).DisplayQuality, Score = row.Score
-            });
+            };
+            RankingTitleProtocol.Bind(entry, TitleService.RankingTitleId(data, account, now));
+            projection.Rankings.Add(entry);
         }
     }
 }

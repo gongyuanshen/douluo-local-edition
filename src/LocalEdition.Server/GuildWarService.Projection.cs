@@ -53,10 +53,13 @@ public sealed partial class GuildWarService
                 var frozenDay=ev.Days.GetValueOrDefault(day)?.GetValueOrDefault(e.GuildId);result.DispatchesUsed=(uint)(frozenDay is null?own.Deployments.Values.Sum(x=>x.Length):frozenDay.Towers.Values.Sum(x=>x.Defenders.Length));result.RemainingDispatches=16-result.DispatchesUsed;
             }
             foreach(var row in finalGuild){var g=ev.Signups[row.GuildId];result.GuildRanks.Add(new GuildWarRankEntry{Rank=row.Rank,GuildId=row.GuildId,GuildName=g.Name,Score=row.Score,ZoneId=1,Icon=g.Icon,Level=g.Level});}
+            var warAccounts=data.Accounts.ToDictionary(account=>account.AccountId);
             foreach(var g in ev.Signups.Values)foreach(var m in g.Eligible)
             {
                 var row=finalMember.GetValueOrDefault(m.AccountId);var daily=scores.Today(m.AccountId);
                 var rank=new GuildWarMemberRankEntry{Rank=row?.Rank??0,PlayerId=m.AccountId,PlayerName=m.Name,PlayerLevel=m.Level,AvatarId=m.AvatarId,CombatPower=m.Power,Role=(GuildRole)m.Role,TotalScore=row?.Score??0,DailyScore=daily,ZoneId=1,VipLevel=m.VipLevel};
+                if(warAccounts.TryGetValue(m.AccountId,out var warAccount)&&warAccount.World is not null)
+                    RankingTitleProtocol.Bind(rank,TitleService.RankingTitleId(data,warAccount,now));
                 result.MemberRanks.Add(rank);if(g.GuildId==e.GuildId)result.GuildMemberScores.Add(rank.Clone());if(m.AccountId==id)result.MemberDailyScore=daily;
             }
             var group=ev.Groups.SingleOrDefault(x=>x.Contains(e.GuildId));

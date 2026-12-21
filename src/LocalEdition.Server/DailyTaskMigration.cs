@@ -11,7 +11,7 @@ public static class DailyTaskMigration
             throw new ArgumentException("Task migration requires exactly --migrate-task-counters <explicit-save-path>.");
         var path = Path.GetFullPath(args[1]);
         using var lease = LocalStore.AcquireWriterLease(path);
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path);
         var catalog = new TaskCatalog(catalogRoot);
         foreach (var state in store.Read().Accounts.Select(account => account.DailyTasks).OfType<DailyTaskState>())
             catalog.ValidateState(state);

@@ -23,7 +23,7 @@ public static class ForbiddenDailyMigration
         var at = now.ToUnixTimeMilliseconds();
         if (FormationReceiptPolicy.Hash(bytes) != expectedSha256 || at <= 0)
             throw new InvalidDataException("Forbidden daily activation requires the exact current save SHA256 and positive clock.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         FormationReceiptPolicy.RequireCurrent(before);
         if (before.ForbiddenDailyActivation is not null) return new(false, null);

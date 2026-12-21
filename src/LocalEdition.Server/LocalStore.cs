@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -13,6 +14,8 @@ public sealed class SaveData
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AdminNoticeState? AdminNotices { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LocalLoginAnnouncementState? LoginAnnouncements { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<Guid, OperatorMailJob>? OperatorMail { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -30,7 +33,13 @@ public sealed class SaveData
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public HorseRacingPhase2State? HorseRacingPhase2 { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TianMaRacingState? TianMaRacing { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FunAnswerState? FunAnswer { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LuckyCarnivalState? LuckyCarnival { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WeekTargetWorldState? WeekTarget { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GroupDupWorldState? GroupDup { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -85,6 +94,12 @@ public sealed class SaveData
     public PremiumRouletteActivation? WeekendDiamondRouletteActivation { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LevelGiftExchangeState? LevelGiftExchange { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MedalShopState? MedalShop { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ShrekAcademySaveState? ShrekAcademy { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ScopedPurchaseLocalState? ScopedLimits { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PremiumRouletteActivation? LevelGiftDiamondActivation { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -157,6 +172,8 @@ public sealed class AccountRecord
     public long? OperatorMailRoleCreatedAtMs { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DragonTreasureAccountState? DragonTreasure { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WeekTargetAccountState? WeekTarget { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TemporaryVipAccountState? TemporaryVip { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -296,6 +313,8 @@ public sealed class AccountRecord
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public BeastDayState? BeastDay { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BeastAutoSettingsState? BeastAutoSettings { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<ulong, EquipmentInvestment>? EquipmentInvestments { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<ulong,ulong>? EquipmentPaidCursors { get; set; }
@@ -311,6 +330,12 @@ public sealed class AccountRecord
     public SignInProgress? AdvancedSignInState { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DailyTaskState? DailyTasks { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ulong DivinityAvailableExperience { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public uint DivinityFailedAttempts { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ProtagonistOffensiveAura { get; set; }
 }
 
 public sealed partial class OperationRecord
@@ -341,6 +366,12 @@ public sealed partial class OperationRecord
     public HorseRacingBet? HorseRacingBet { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public HorseRacingExtra? HorseRacingExtra { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TianMaRacingBetFact? TianMaRacingBet { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TianMaRacingExtraFact? TianMaRacingExtra { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TianMaRacingSettleEventFact? TianMaRacingSettleEvent { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FunAnswerReceipt? FunAnswerReceipt { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -619,6 +650,8 @@ public sealed partial class OperationRecord
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GroupDupCrossSettlementReceipt? GroupDupCrossSettlement { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SeaTrialTeamHomeSettlementReceipt? SeaTrialTeamSettlement { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CrossDragonLegendMirrorReceipt? CrossDragonLegendMirror { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CrossFieldFightTransaction? CrossFieldFightTransaction { get; set; }
@@ -636,10 +669,9 @@ public sealed partial class LocalStore
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     private static readonly JsonSerializerOptions SaveWriteJson = new(Json) { DefaultBufferSize = 256 * 1024 };
     private readonly object _gate = new();
-    private readonly CloneByteArrayConverter _cloneConverter = new();
-    private readonly JsonSerializerOptions _cloneJson;
-    private MemoryStream? _worldCloneScratch;
-    private bool _mutationOrCaptureActive;
+    private readonly object _clockGate = new();
+    private readonly object _paidHistoryGate = new();
+    private int _activeMutationThreadId = -1;
     private SaveData? _activeDraft;
     private bool? _activeShopPreludeChanged;
     private bool _crossBatchInvalidated;
@@ -647,123 +679,266 @@ public sealed partial class LocalStore
     private readonly SaveCheckpointStorage? _checkpoints;
     internal string SavePath => _path;
     internal object SyncGate => _gate;
+    // _data mirrors _published.Data for existing diagnostic/reflection inspection; readers consume _published atomically.
     private SaveData _data;
-    private object _snapshotVersion = new();
-    private readonly Dictionary<ulong, ulong> _publishedTemporaryVipReady = new();
+    private PublishedState _published;
     private DateTimeOffset? _timedDressAcceptedAt;
     private DateTimeOffset? _timedDressBoundaryAt;
-    private DateTimeOffset? _timedDressPreparedAt;
-    private DateTimeOffset? _timedDressCaptureAt;
-    private (object? Version, long? AtSeconds) _timedDressExpiryBoundary;
     private DateTimeOffset? _lastTimedDressBusinessAt;
-    internal DateTimeOffset TimedDressMutationTime() => _mutationOrCaptureActive && _timedDressAcceptedAt is { } at ? at : throw new InvalidOperationException("Timed dress accepted time requires its active store transaction.");
-    private DateTimeOffset TimedDressBusinessTime()
+    [ThreadStatic] private static ActiveCapture? _threadCapture;
+
+    private sealed class ActiveCapture(LocalStore store, SaveData root, DateTimeOffset? timedDressCaptureAt, ActiveCapture? previous)
     {
-        var at = (_timedDressClock ?? throw new InvalidOperationException("Timed dress business requires explicitly bound clock.")).GetUtcNow();
-        if (_data.Accounts.Any(x => x.DressState?.Timed is not null))
+        public readonly LocalStore Store = store;
+        public readonly SaveData Root = root;
+        public readonly DateTimeOffset? TimedDressCaptureAt = timedDressCaptureAt;
+        public readonly ActiveCapture? Previous = previous;
+    }
+
+    private sealed class PublishedState
+    {
+        public readonly SaveData Data;
+        public readonly object Version;
+        public readonly bool HasTimedDress;
+        public readonly ConcurrentDictionary<ulong, ulong> ValidatedTemporaryVipReady = new();
+        private readonly object _expiryBoundaryGate = new();
+        private bool _expiryBoundaryComputed;
+        private long? _expiryBoundaryAtSeconds;
+
+        public PublishedState(SaveData data, object version)
         {
-            if (_lastTimedDressBusinessAt is { } previous && at < previous)
-                throw new DurableClockBehindException("Timed dress observed clock", at.ToUnixTimeMilliseconds(),
-                    previous.ToUnixTimeMilliseconds());
-            _lastTimedDressBusinessAt = at;
+            Data = data;
+            Version = version;
+            HasTimedDress = data.Accounts.Any(account => account.DressState?.Timed is not null);
         }
-        return at;
+
+        public long? GetOrComputeTimedDressExpiryBoundary(long observedSeconds)
+        {
+            if (Volatile.Read(ref _expiryBoundaryComputed))
+                return _expiryBoundaryAtSeconds;
+            lock (_expiryBoundaryGate)
+            {
+                if (_expiryBoundaryComputed)
+                    return _expiryBoundaryAtSeconds;
+                var boundary = DressService.FindTimedExpiryBoundary(Data, observedSeconds);
+                if (boundary is null || boundary > observedSeconds)
+                {
+                    _expiryBoundaryAtSeconds = boundary;
+                    Volatile.Write(ref _expiryBoundaryComputed, true);
+                }
+                return boundary;
+            }
+        }
+    }
+
+    private bool IsCurrentThreadInMutation() =>
+        Volatile.Read(ref _activeMutationThreadId) == Environment.CurrentManagedThreadId;
+
+    private bool IsCurrentThreadInCapture()
+    {
+        for (var current = _threadCapture; current is not null; current = current.Previous)
+            if (ReferenceEquals(current.Store, this)) return true;
+        return false;
+    }
+
+    private bool IsCurrentThreadInMutationOrCapture() =>
+        IsCurrentThreadInMutation() || IsCurrentThreadInCapture();
+
+    internal DateTimeOffset TimedDressMutationTime() => IsCurrentThreadInMutation() && _timedDressAcceptedAt is { } at
+        ? at
+        : throw new InvalidOperationException("Timed dress accepted time requires its active store transaction.");
+
+    private DateTimeOffset TimedDressBusinessTime(bool hasTimedDress)
+    {
+        lock (_clockGate)
+        {
+            var clock = _timedDressClock ?? throw new InvalidOperationException("Timed dress business requires explicitly bound clock.");
+            var at = clock.GetUtcNow();
+            if (hasTimedDress)
+            {
+                if (_lastTimedDressBusinessAt is { } previous && at < previous)
+                    throw new DurableClockBehindException("Timed dress observed clock", at.ToUnixTimeMilliseconds(),
+                        previous.ToUnixTimeMilliseconds());
+                _lastTimedDressBusinessAt = at;
+            }
+            return at;
+        }
     }
     private TimeProvider? _timedDressClock;
     private Action<SaveData, DateTimeOffset>? _timedDressSettlement;
     internal bool BindTimedDressClock(TimeProvider clock, Action<SaveData, DateTimeOffset> settlement)
     {
-        lock (_gate)
+        lock (_clockGate)
         {
             if (_timedDressClock is not null && !ReferenceEquals(_timedDressClock, clock)) throw new InvalidOperationException("Conflicting timed dress business clock.");
-            _timedDressClock = clock; _timedDressSettlement = settlement; return true;
+            _timedDressSettlement = settlement;
+            Volatile.Write(ref _timedDressClock, clock);
+            return true;
         }
     }
     internal bool HasAutomaticSettlementWork()
     {
-        lock (_gate)
-        {
-            ValidateAuthorityOnDisk();
-            return HasAutomaticSettlementWorkLocked();
-        }
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+        return HasAutomaticSettlementWorkFor(state);
     }
 
-    private bool HasAutomaticSettlementWorkLocked()
+    private bool HasAutomaticSettlementWorkLocked() => HasAutomaticSettlementWorkFor(_published);
+
+    private bool HasAutomaticSettlementWorkFor(PublishedState state)
     {
-        if (_data.TemporaryVipActivation is not null)
+        if (state.Data.TemporaryVipActivation is not null)
         {
             var now = TemporaryVipBusinessTime();
-            TemporaryVipService.ValidateBusinessTime(_data, now);
-            if (TemporaryVipService.HasDue(_data, now)) return true;
+            TemporaryVipService.ValidateBusinessTime(state.Data, now, state.ValidatedTemporaryVipReady);
+            if (TemporaryVipService.HasDue(state.Data, now)) return true;
         }
-        if (!_data.Accounts.Any(a => a.DressState?.Timed is not null)) return false;
-        var at = _timedDressBoundaryAt ?? TimedDressBusinessTime();
-        return HasTimedDressExpiry(at);
+        if (!state.HasTimedDress) return false;
+        var at = (Monitor.IsEntered(_gate) ? _timedDressBoundaryAt : null) ?? TimedDressBusinessTime(hasTimedDress: true);
+        return HasTimedDressExpiry(state, at);
     }
 
-    private bool HasTimedDressExpiry(DateTimeOffset at)
+    private static bool HasTimedDressExpiry(PublishedState state, DateTimeOffset at)
     {
-        DressService.ValidateTimedTime(_data, at);
+        DressService.ValidateTimedTime(state.Data, at);
         var seconds = at.ToUnixTimeSeconds();
-        if (!ReferenceEquals(_timedDressExpiryBoundary.Version, _snapshotVersion))
-            _timedDressExpiryBoundary = (_snapshotVersion, DressService.FindTimedExpiryBoundary(_data, seconds));
-        return _timedDressExpiryBoundary.AtSeconds is { } boundary && boundary <= seconds;
+        return state.GetOrComputeTimedDressExpiryBoundary(seconds) is { } boundary && boundary <= seconds;
     }
 
     internal void SettleTimedDressBeforeBusiness()
     {
-        lock (_gate)
+        if (Monitor.IsEntered(_gate))
         {
-            if (_timedDressClock is null)
-            {
-                if (_data.Accounts.Any(x => x.DressState?.Timed is not null)) throw new InvalidOperationException("Timed dress business requires explicit bound clock.");
-                return;
-            }
-            if (_mutationOrCaptureActive) throw new InvalidOperationException("Timed dress preparation cannot reenter mutation.");
-            var at = TimedDressBusinessTime();
-            if (HasTimedDressExpiry(at))
-            {
-                _timedDressBoundaryAt = at;
-                try { CommitCore(_ => true); }
-                finally { _timedDressBoundaryAt = null; }
-            }
-            _timedDressPreparedAt = at;
+            _ = SettleTimedDressLocked();
+            return;
         }
+        var state = Volatile.Read(ref _published);
+        var clock = Volatile.Read(ref _timedDressClock);
+        if (clock is null)
+        {
+            if (state.HasTimedDress) throw new InvalidOperationException("Timed dress business requires explicit bound clock.");
+            return;
+        }
+        if (IsCurrentThreadInMutationOrCapture()) throw new InvalidOperationException("Timed dress preparation cannot reenter mutation.");
+        var at = TimedDressBusinessTime(state.HasTimedDress);
+        if (!state.HasTimedDress || !HasTimedDressExpiry(state, at)) return;
+        lock (_gate)
+            _ = SettleTimedDressLocked();
+    }
+
+    private DateTimeOffset? SettleTimedDressLocked()
+    {
+        var state = _published;
+        var clock = Volatile.Read(ref _timedDressClock);
+        if (clock is null)
+        {
+            if (state.HasTimedDress) throw new InvalidOperationException("Timed dress business requires explicit bound clock.");
+            return null;
+        }
+        if (IsCurrentThreadInMutationOrCapture()) throw new InvalidOperationException("Timed dress preparation cannot reenter mutation.");
+        var at = TimedDressBusinessTime(state.HasTimedDress);
+        if (state.HasTimedDress && HasTimedDressExpiry(state, at))
+        {
+            _timedDressBoundaryAt = at;
+            try { CommitCore(_ => true); }
+            finally { _timedDressBoundaryAt = null; }
+        }
+        return at;
     }
     private TimeProvider? _temporaryVipClock;
     private DateTimeOffset? _temporaryVipAcceptedAt;
 
     internal DateTimeOffset TemporaryVipMutationTime()
     {
-        lock (_gate)
-        {
-            if (!_mutationOrCaptureActive || _temporaryVipAcceptedAt is not { } accepted)
-                throw new InvalidOperationException("Temporary-VIP accepted time is available only inside its active store mutation.");
-            return accepted;
-        }
+        if (!Monitor.IsEntered(_gate) || !IsCurrentThreadInMutation() || _temporaryVipAcceptedAt is not { } accepted)
+            throw new InvalidOperationException("Temporary-VIP accepted time is available only inside its active store mutation.");
+        return accepted;
     }
 
     internal void BindTemporaryVipClock(TimeProvider clock)
     {
         ArgumentNullException.ThrowIfNull(clock);
-        lock (_gate)
+        lock (_clockGate)
         {
             if (_temporaryVipClock is not null && !ReferenceEquals(_temporaryVipClock, clock))
                 throw new InvalidOperationException("A store cannot bind conflicting temporary-VIP business clocks.");
-            _temporaryVipClock = clock;
+            Volatile.Write(ref _temporaryVipClock, clock);
         }
     }
-    private DateTimeOffset TemporaryVipBusinessTime() => (_temporaryVipClock ?? throw new InvalidOperationException("Activated temporary-VIP business access requires an explicitly bound TimeProvider.")).GetUtcNow();
+    private DateTimeOffset TemporaryVipBusinessTime() => (Volatile.Read(ref _temporaryVipClock) ?? throw new InvalidOperationException("Activated temporary-VIP business access requires an explicitly bound TimeProvider.")).GetUtcNow();
     internal void SettleTemporaryVipBeforeBusiness()
     {
+        if (Monitor.IsEntered(_gate))
+        {
+            SettleTemporaryVipLocked();
+            return;
+        }
+        var state = Volatile.Read(ref _published);
+        if (state.Data.TemporaryVipActivation is null) return;
+        if (IsCurrentThreadInMutationOrCapture()) throw new InvalidOperationException("Temporary-VIP business preparation cannot reenter an active mutation/capture.");
+        ValidateAuthorityOnDisk(state.Data);
+        var now = TemporaryVipBusinessTime();
+        TemporaryVipService.ValidateBusinessTime(state.Data, now, state.ValidatedTemporaryVipReady);
+        if (!TemporaryVipService.HasDue(state.Data, now)) return;
+        lock (_gate)
+            SettleTemporaryVipLocked();
+    }
+
+    private void SettleTemporaryVipLocked()
+    {
+        var state = _published;
+        if (state.Data.TemporaryVipActivation is null) return;
+        if (IsCurrentThreadInMutationOrCapture()) throw new InvalidOperationException("Temporary-VIP business preparation cannot reenter an active mutation/capture.");
+        ValidateAuthorityOnDisk(state.Data);
+        var now = TemporaryVipBusinessTime();
+        TemporaryVipService.ValidateBusinessTime(state.Data, now, state.ValidatedTemporaryVipReady);
+        if (TemporaryVipService.HasDue(state.Data, now)) CommitCore(_ => true);
+    }
+
+    private (PublishedState State, DateTimeOffset? TimedDressPreparedAt) PrepareBusinessRead()
+    {
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+
+        var needsSettlement = false;
+        if (state.Data.TemporaryVipActivation is not null)
+        {
+            if (IsCurrentThreadInMutationOrCapture())
+                throw new InvalidOperationException("Temporary-VIP business preparation cannot reenter an active mutation/capture.");
+            var vipNow = TemporaryVipBusinessTime();
+            TemporaryVipService.ValidateBusinessTime(state.Data, vipNow, state.ValidatedTemporaryVipReady);
+            if (TemporaryVipService.HasDue(state.Data, vipNow))
+                needsSettlement = true;
+        }
+
+        DateTimeOffset? timedDressAt = null;
+        if (!needsSettlement)
+        {
+            var timedDressClock = Volatile.Read(ref _timedDressClock);
+            if (timedDressClock is null)
+            {
+                if (state.HasTimedDress)
+                    throw new InvalidOperationException("Timed dress business requires explicit bound clock.");
+            }
+            else
+            {
+                if (IsCurrentThreadInMutationOrCapture())
+                    throw new InvalidOperationException("Timed dress preparation cannot reenter mutation.");
+                timedDressAt = TimedDressBusinessTime(state.HasTimedDress);
+                if (state.HasTimedDress && HasTimedDressExpiry(state, timedDressAt.Value))
+                    needsSettlement = true;
+            }
+        }
+
+        if (!needsSettlement)
+            return (state, timedDressAt);
+
         lock (_gate)
         {
-            if (_data.TemporaryVipActivation is null) return;
-            if (_mutationOrCaptureActive) throw new InvalidOperationException("Temporary-VIP business preparation cannot reenter an active mutation/capture.");
-            ValidateAuthorityOnDisk();
-            var now = TemporaryVipBusinessTime();
-            TemporaryVipService.ValidateBusinessTime(_data, now, _publishedTemporaryVipReady);
-            if (TemporaryVipService.HasDue(_data, now)) CommitCore(_ => true);
+            ValidateAuthorityOnDisk(_published.Data);
+            SettleTemporaryVipLocked();
+            var settledDressAt = SettleTimedDressLocked();
+            return (_published, settledDressAt);
         }
     }
 
@@ -771,11 +946,9 @@ public sealed partial class LocalStore
     {
         _path = Path.GetFullPath(path);
         _checkpoints = checkpoints;
-        _data = data;
         ActivityReceiptReadIndex.Publish(data);
-        // The detached clone never uses the save's human-readable indentation.
-        _cloneJson = new JsonSerializerOptions(Json) { WriteIndented = false };
-        _cloneJson.Converters.Insert(0, _cloneConverter);
+        _data = data;
+        _published = new PublishedState(data, new object());
     }
 
     public static LocalStore Create(string path)
@@ -951,6 +1124,8 @@ public sealed partial class LocalStore
         var receiptAudit = new FormationReceiptPolicy.StartupAudit(data);
         if (requireAuthority) AdminNoticeService.ValidateState(data);
         else AdminNoticeService.ValidateShape(data);
+        if (requireAuthority) LocalLoginAnnouncementService.ValidateState(data);
+        else LocalLoginAnnouncementService.ValidateShape(data);
         OperatorMailService.ValidateState(data, requireAuthority);
         if(requireAuthority)FormationReceiptPolicy.RequireOpenAuthority(data);
         foreach (var account in data.Accounts.Where(account => account.World is not null))
@@ -977,10 +1152,12 @@ public sealed partial class LocalStore
         GroupDupWeekMailService.ValidateState(data);
         HorseRacingMigration.Validate(data);
         HorseRacingPhase2Migration.Validate(data);
+        TianMaRacingStatePolicy.Validate(data);
         FunAnswerMigration.Validate(data);
         GroupDupTitleService.ValidateState(data);
         DragonLegendService.ValidateState(data);
         DragonLegendWeekMailService.ValidateState(data);
+        WeekTargetService.ValidateState(data);
         GuildDungeonResetService.ValidateState(data);
         GuildDungeonService.ValidateState(data);
         GuildTimedShopService.ValidateState(data);
@@ -1017,7 +1194,7 @@ public sealed partial class LocalStore
             var parts = key.Split('/');
             if (parts.Length != 3 || !ulong.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var owner) ||
                 !ids.Contains(owner) || !(ushort.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var command) && command != 0 ||
-                    parts[1].StartsWith("admin.", StringComparison.Ordinal) && parts[1].Length > 6 || CrossFoundationService.IsMirrorNamespace(parts[1]) || parts[1] == ForbiddenService.PatrolSystemNamespace || parts[1] == ForbiddenService.SweepStepNamespace || parts[1] == MineService.WeeklyNamespace || parts[1] == ArenaService.RulerEventNamespace || parts[1] == ArenaService.GodKingEventNamespace || parts[1] == ArenaService.PeakRoadEventNamespace || parts[1] == ZeroPurchaseService.EventNamespace || parts[1] == SourceMineService.EventNamespace || parts[1] == FieldFightService.EventNamespace || parts[1] == CrossFieldFightService.CrossEventNamespace || parts[1] == TemporaryVipService.EventNamespace) ||
+                    parts[1].StartsWith("admin.", StringComparison.Ordinal) && parts[1].Length > 6 || CrossFoundationService.IsMirrorNamespace(parts[1]) || parts[1] == ForbiddenService.PatrolSystemNamespace || parts[1] == ForbiddenService.SweepStepNamespace || parts[1] == MineService.WeeklyNamespace || parts[1] == ArenaService.RulerEventNamespace || parts[1] == ArenaService.GodKingEventNamespace || parts[1] == ArenaService.PeakRoadEventNamespace || parts[1] == ZeroPurchaseService.EventNamespace || parts[1] == SourceMineService.EventNamespace || parts[1] == FieldFightService.EventNamespace || parts[1] == CrossFieldFightService.CrossEventNamespace || parts[1] == TemporaryVipService.EventNamespace || parts[1] == TianMaRacingRules.SettleEventNamespace) ||
                 !IsHex(parts[2], 32) || operation is null || !IsHex(operation.RequestSha256, 64) ||
                 operation.Response is not { Length: > 0 } || operation.CommittedAtMs < 0)
                 throw new InvalidDataException("Saved operation ledger contains an invalid owner, operation ID or receipt header.");
@@ -1041,12 +1218,23 @@ public sealed partial class LocalStore
             }
             CrossFoundationService.ValidateCrossMirrorOperation(operation, key, command);
             if (CrossFoundationService.IsMirrorReceipt(operation))
+            {
+                if (operation.SeaTrialTeamSettlement is not null)
+                    SeaTrialTeamService.ValidateHomeOperation(operation, key, command);
                 continue;
+            }
             if ((parts[1] == TemporaryVipService.EventNamespace) != (operation.ReceiptFormat == TemporaryVipService.EventFormat))
                 throw new InvalidDataException("Temporary-VIP namespace and protected system format disagree.");
             if (TemporaryVipService.IsReceipt(operation))
             {
                 TemporaryVipService.ValidateOperation(operation, key, command);
+                continue;
+            }
+            if ((parts[1] == TianMaRacingRules.SettleEventNamespace) != (operation.ReceiptFormat == TianMaRacingRules.SettleEventVersion))
+                throw new InvalidDataException("TianMa racing settlement namespace and exact settlement format disagree.");
+            if (TianMaRacingService.IsReceipt(operation))
+            {
+                TianMaRacingService.ValidateOperation(operation, key, owner, command);
                 continue;
             }
             if ((parts[1] == FieldFightService.EventNamespace) != (operation.ReceiptFormat == FieldFightService.EventFormat))
@@ -1142,6 +1330,11 @@ public sealed partial class LocalStore
                 SeaTrialService.ValidateOperationSource(operation,key,command);
                 continue;
             }
+            if (SeaTrialTeamService.IsLeaderReceipt(operation) || operation.SeaTrialTeamSettlement is not null)
+            {
+                SeaTrialTeamService.ValidateHomeOperation(operation, key, command);
+                continue;
+            }
             if (DailyDungeonService.IsReceipt(operation))
             {
                 DailyDungeonService.ValidateOperationSource(key, operation, command);
@@ -1189,6 +1382,7 @@ public sealed partial class LocalStore
             SignInCatalog.ValidateOperationSource(operation);
             SignInAdvancedMigration.ValidateOperation(operation, key, command);
             PremiumRouletteService.ValidateOperation(operation, key, command);
+            LuckyCarnivalService.ValidateOperation(operation, key, command);
             PremiumRouletteService.ValidateWeekendOperation(operation, key, command);
             PremiumRouletteService.ValidateWeekendDiamondOperation(operation, key, command);
             LevelGiftService.ValidateExchangeOperation(operation, key, command);
@@ -1207,6 +1401,7 @@ public sealed partial class LocalStore
             HorseRacingService.ValidateOperation(operation, key, owner, command);
             HorseRacingService.ValidateExtraOperation(operation, key, owner, command);
             FunAnswerService.ValidateOperation(operation, key, owner, command);
+            WeekTargetService.ValidateOperationSource(operation, key, command);
             MailService.ValidateOperationSource(operation);
             TaskCatalog.ValidateOperationSource(operation, command);
             EquipmentService.ValidateOperationSource(operation);
@@ -1230,7 +1425,7 @@ public sealed partial class LocalStore
             if (command == 53 && DLHH.Protocol.ItemUse.V1.ItemUseMutation.Parser.ParseFrom(operation.Response).Rewards.Any(row => row.RewardType == 9) &&
                 operation.InventoryRuleVersion != BeastCatalog.Version)
                 throw new InvalidDataException("A beast-token use receipt lost its source policy.");
-            if (command == 259 && operation.ReceiptFormat!=DungeonService.FoeReceiptFormat && operation.ReceiptFormat!=ZeroPurchaseService.Version && operation.ReceiptFormat!=WorldBossService.ReceiptFormat && operation.BeastRuleVersion != BeastCatalog.Version && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version && operation.ReceiptFormat!=SourceSalesService.Version&&operation.ReceiptFormat!=TitleAcquisitionService.ReceiptFormat&&operation.ReceiptFormat!=PartnerStarService.Version&&operation.ReceiptFormat!=PartnerStarRetirement.Version&&operation.ReceiptFormat!=FunAnswerRules.Version&&operation.ReceiptFormat!=LuckyDrawCatalog.Version)
+            if (command == 259 && operation.ReceiptFormat!=DressService.StrengthenAllFormat && operation.ReceiptFormat!=HeroAwakeningService.ResetVersion && operation.ReceiptFormat!=SoulWeaponService.CastUpgradeVersion && operation.ReceiptFormat!=SoulWeaponService.SyncMirrorVersion && operation.ReceiptFormat!=SoulSpiritService.BatchFormat && operation.ReceiptFormat!=DungeonService.FoeReceiptFormat && operation.ReceiptFormat!=ZeroPurchaseService.Version && operation.ReceiptFormat!=WorldBossService.ReceiptFormat && operation.ReceiptFormat!=DivineWingService.Version && operation.BeastRuleVersion != BeastCatalog.Version && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version && operation.ReceiptFormat!=SourceSalesService.Version&&operation.ReceiptFormat!=TitleAcquisitionService.ReceiptFormat&&operation.ReceiptFormat!=PartnerStarService.Version&&operation.ReceiptFormat!=PartnerStarRetirement.Version&&operation.ReceiptFormat!=FunAnswerRules.Version&&operation.ReceiptFormat!=LuckyDrawCatalog.Version&&operation.ReceiptFormat!=MedalShopService.ReceiptFormat)
                 throw new InvalidDataException("A beast mutation lacks its published source and policy receipt.");
             if(operation.DependencyRuleVersion is not null && command is not(158 or 259) || operation.DependencySourceSha256 is not null && operation.DependencyRuleVersion!=SixBoxDependencyCatalog.Version)
                 throw new InvalidDataException("Dependency provenance is attached to another command or lacks its exact version.");
@@ -1264,6 +1459,7 @@ public sealed partial class LocalStore
                     case SignInAdvancedMigration.QualifierFormat when command == 237:
                     case SignInAdvancedMigration.ClaimFormat when command == 179:
                     case PremiumRouletteService.Version when command == 179:
+                    case LuckyCarnivalService.Version when command == 179:
                     case PremiumRouletteService.WeekendVersion when command == 179:
                     case PremiumRouletteService.WeekendDiamondVersion when command == 179:
                     case LevelGiftService.ExchangeReceiptFormat when command == 179:
@@ -1307,15 +1503,18 @@ public sealed partial class LocalStore
                     case ChatService.TeamVersion when command == 133:
                         ChatService.ValidateCommitted(data, key, operation);
                         break;
-                    case DivineWingService.Version when command is >=86 and <=96 and not 94:
+                    case DivineWingService.Version when command is (>=86 and <=96 and not 94) or DivineWingService.FeatureActionCommand or DivineWingService.ConvertGemCommand:
                         DivineWingService.ValidateCommitted(data,operation,operationId,owner,command);
                         break;
                     case SoulWeaponService.Version when command is >=97 and <=108 and not 107 or 188:
+                    case SoulWeaponService.CastUpgradeVersion when command == 259:
+                    case SoulWeaponService.SyncMirrorVersion when command == 259:
                         SoulWeaponService.ValidateCommitted(data,operation,operationId,owner,command);
                         break;
                     case DressService.TimedEventFormat when command == 148:
                     case DressService.TimedUseFormat when command == 148:
                     case DressService.Version when command == 148:
+                    case DressService.StrengthenAllFormat when command == 259:
                         checkedDressTransitions.Add(key, DressService.CheckHistoryStep(data, operation, operationId, owner, command));
                         break;
                     case DungeonService.FoeReceiptFormat when command==259:
@@ -1344,6 +1543,12 @@ public sealed partial class LocalStore
                         break;
                     case TitleAcquisitionService.ReceiptFormat when command==259:
                         TitleAcquisitionService.ValidateReceipt(key,operation);
+                        break;
+                    case MedalShopService.ReceiptFormat when command == 259:
+                        MedalShopService.ValidateCommitted(operation, operationId, command);
+                        break;
+                    case ShrekAcademyService.ReceiptFormat when command == 226:
+                        ShrekAcademyService.ValidateCommitted(operation, operationId, command);
                         break;
                     case TitleService.BadgeReceiptFormat when command==266:
                         TitleService.ValidateBadgeReceipt(key,operation);
@@ -1391,6 +1596,9 @@ public sealed partial class LocalStore
                         break;
                     case SoulSpiritService.Format when command == 228:
                         SoulSpiritService.ValidateOperation(operation, operationId);
+                        break;
+                    case SoulSpiritService.BatchFormat when command == 259:
+                        SoulSpiritService.ValidateBatchOperation(operation, operationId);
                         break;
                     case SourceSalesService.Version when command is 107 or 259:
                         SourceSalesService.ValidateCommitted(operation,operationId,command);
@@ -1443,6 +1651,9 @@ public sealed partial class LocalStore
                     case HorseRacingPhase2Migration.ItemsVersion when command == 219:
                     case HorseRacingPhase2Migration.ChatVersion when command == 219:
                     case FunAnswerRules.Version when command == 259:
+                        break;
+                    case HeroAwakeningService.ResetVersion when command == 259:
+                        HeroAwakeningService.ValidateResetCommitted(data, operation, operationId, owner);
                         break;
                     case HeroMirrorService.Version when command == 190:
                         HeroMirrorService.ValidateCommitted(operation, operationId);
@@ -1506,13 +1717,13 @@ public sealed partial class LocalStore
     public WorldPublicationCapture ReadPublished(ulong accountId, Func<SaveData, WorldPublicationStamp, byte[]> serialize) =>
         ReadPublishedCore(accountId, (data, stamp, _) => new WorldPublicationCapture(stamp, serialize(data, stamp).ToArray()), detachRoot: true);
 
-    // The fixed projector sees the live role under the gate; callers receive only detached wire and an opaque version.
+    // The fixed projector reads the immutable published snapshot; callers receive only detached wire and an opaque version.
     internal (object Version, OperateDressResponse? Response) ReadPublishedTimedDress(ulong accountId,
         OperateDressResponse? response = null, uint target = 0, object? checkedVersion = null) =>
         ReadPublishedCore<(object, OperateDressResponse?)>(accountId, (data, stamp, version) =>
         {
             var account = WorldService.RequireAccount(data, accountId);
-            var at = _timedDressCaptureAt ?? throw new InvalidOperationException("Timed dress capture time requires its active publication.");
+            var at = _threadCapture?.TimedDressCaptureAt ?? throw new InvalidOperationException("Timed dress capture time requires its active publication.");
             var captureMs = checked((ulong)at.ToUnixTimeMilliseconds());
             if (captureMs == 0) throw new InvalidDataException("Dress publication requires a positive capture time.");
             // Preparation runs before the comparison, so an expiry publishes a new version.
@@ -1522,21 +1733,18 @@ public sealed partial class LocalStore
 
     private T ReadPublishedCore<T>(ulong accountId, Func<SaveData, WorldPublicationStamp, object, T> project, bool detachRoot)
     {
-        lock (_gate)
+        if (IsCurrentThreadInMutationOrCapture())
+            throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
+        var (state, timedDressPreparedAt) = PrepareBusinessRead();
+        var frozen = detachRoot ? CloneDetached(state.Data) : state.Data;
+        var previousCapture = _threadCapture;
+        _threadCapture = new ActiveCapture(this, frozen, timedDressPreparedAt, previousCapture);
+        try
         {
-            if (_mutationOrCaptureActive) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
-            ValidateAuthorityOnDisk();
-            SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness();
-            _timedDressCaptureAt = _timedDressPreparedAt;
-            _mutationOrCaptureActive = true;
-            try
-            {
-                var frozen = detachRoot ? Clone(_data) : _data;
-                var stamp = WorldPublicationPolicy.ForAccount(frozen, accountId);
-                return project(frozen, stamp, _snapshotVersion);
-            }
-            finally { _timedDressCaptureAt = null; _mutationOrCaptureActive = false; }
+            var stamp = WorldPublicationPolicy.ForAccount(frozen, accountId);
+            return project(frozen, stamp, state.Version);
         }
+        finally { _threadCapture = previousCapture; }
     }
 
     public WorldPublicationCapture CommitPublished<T>(ulong accountId, Func<SaveData, T> mutation, Func<SaveData, T, WorldPublicationStamp, byte[]> serialize) =>
@@ -1550,7 +1758,9 @@ public sealed partial class LocalStore
 
     public byte[] ExportSnapshot()
     {
-        lock (_gate) {ValidateAuthorityOnDisk();return JsonSerializer.SerializeToUtf8Bytes(_data, Json);}
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+        return JsonSerializer.SerializeToUtf8Bytes(state.Data, Json);
     }
 
     internal byte[] ExportBackupSnapshot() => ExportPersistedSnapshot();
@@ -1559,65 +1769,120 @@ public sealed partial class LocalStore
     {
         lock (_gate)
         {
-            ValidateAuthorityOnDisk();
-            RequireNoPendingCrossBatch(_path, _data);
+            var current = _published.Data;
+            ValidateAuthorityOnDisk(current);
+            RequireNoPendingCrossBatch(_path, current);
             if (_checkpoints is null) return File.ReadAllBytes(_path);
             return _checkpoints.Export();
+        }
+    }
+
+    internal string HashPersistedSnapshot()
+    {
+        lock (_gate)
+            return InspectPersistedSnapshotLocked().Sha256;
+    }
+
+    internal (string Sha256, long Length, bool Minified) InspectPersistedSnapshotLocked()
+    {
+        var current = _published.Data;
+        ValidateAuthorityOnDisk(current);
+        RequireNoPendingCrossBatch(_path, current);
+        if (_checkpoints is not null) return _checkpoints.InspectExport();
+        using var file = File.OpenRead(_path);
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[64 * 1024];
+        long total = 0;
+        byte secondByte = 0;
+        int read;
+        while ((read = file.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            if (total == 0 && read > 1) secondByte = buffer[1];
+            else if (total == 1) secondByte = buffer[0];
+            total += read;
+            hasher.AppendData(buffer, 0, read);
+        }
+        return (Convert.ToHexString(hasher.GetHashAndReset()), total, total > 1 && secondByte == (byte)'"');
+    }
+
+    internal (long Length, string Sha256) ExportPersistedSnapshotToStream(Stream destination)
+    {
+        lock (_gate)
+        {
+            var current = _published.Data;
+            ValidateAuthorityOnDisk(current);
+            RequireNoPendingCrossBatch(_path, current);
+            if (_checkpoints is not null) return _checkpoints.ExportToStream(destination);
+            using var file = File.OpenRead(_path);
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = new byte[64 * 1024];
+            long total = 0;
+            int read;
+            while ((read = file.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                hasher.AppendData(buffer, 0, read);
+                destination.Write(buffer, 0, read);
+            }
+            return (total, Convert.ToHexString(hasher.GetHashAndReset()));
         }
     }
 
     // Reusing a validated detached startup snapshot still checks its independently owned authority.
     internal void ValidateOwnedAuthority()
     {
-        lock (_gate) { ValidateAuthorityOnDisk(); }
+        ValidateAuthorityOnDisk(Volatile.Read(ref _published).Data);
     }
 
     public SaveData ReadBusiness()
     {
-        lock (_gate) { ValidateAuthorityOnDisk(); SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness(); return Clone(_data); }
+        var (state, _) = PrepareBusinessRead();
+        return CloneDetached(state.Data);
     }
 
     public SaveData Read()
     {
-        lock (_gate) {ValidateAuthorityOnDisk();return Clone(_data);}
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+        return CloneDetached(state.Data);
     }
 
     internal (SaveData Snapshot, IReadOnlyList<string> EquipmentKeys) ReadBattleHistory(ulong owner)
     {
-        lock (_gate)
-        {
-            ValidateAuthorityOnDisk();
-            return (Clone(_data), ActivityReceiptReadIndex.PublishedEquipmentKeys(_data, owner));
-        }
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+        return (CloneDetached(state.Data), ActivityReceiptReadIndex.PublishedEquipmentKeys(state.Data, owner));
     }
 
     // Cross-home inspection needs the post-settlement root and that exact root's owner keys.
     internal (SaveData Snapshot, IReadOnlyList<string> EquipmentKeys) ReadBusinessBattleHistory(ulong owner) =>
-        ReadActivityProjection(published => (Clone(published), ActivityReceiptReadIndex.PublishedEquipmentKeys(published, owner)));
+        ReadActivityProjection(published => (CloneDetached(published), ActivityReceiptReadIndex.PublishedEquipmentKeys(published, owner)));
 
     // Startup validators share a detached snapshot only until a committed root replaces it.
     internal SaveData ReadStartupSnapshot(ref (object? Version, SaveData? Detached) cache)
     {
-        lock (_gate)
-        {
-            ValidateAuthorityOnDisk();
-            if (ReferenceEquals(cache.Version, _snapshotVersion) && cache.Detached is { } current)
-                return current;
-            var detached = Clone(_data);
-            cache = (_snapshotVersion, detached);
-            return detached;
-        }
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+        if (ReferenceEquals(cache.Version, state.Version) && cache.Detached is { } current)
+            return current;
+        var detached = CloneDetached(state.Data);
+        cache = (state.Version, detached);
+        return detached;
     }
 
     // Internal pure projections return detached data and never settle business state.
     internal T ReadUnsettledProjection<T>(Func<SaveData, T> project)
     {
-        lock (_gate) { ValidateAuthorityOnDisk(); return project(_data); }
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+        return project(state.Data);
     }
 
     internal T ReadUnsettledProjection<T>(Func<SaveData, object, T> project)
     {
-        lock (_gate) { ValidateAuthorityOnDisk(); return project(_data, _snapshotVersion); }
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+        return project(state.Data, state.Version);
     }
 
     // Notice polling is strictly read-only, including when unrelated temporary VIP expiry is due.
@@ -1627,61 +1892,61 @@ public sealed partial class LocalStore
     // Activity polling returns detached projections without cloning unrelated battle history.
     internal T ReadActivityProjection<T>(Func<SaveData, T> projection)
     {
-        lock (_gate) { ValidateAuthorityOnDisk(); SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness(); return projection(_data); }
+        var (state, _) = PrepareBusinessRead();
+        return projection(state.Data);
     }
 
     internal T ReadActivityProjectionWithVersion<T>(Func<SaveData, object, T> projection)
     {
-        lock (_gate)
-        {
-            ValidateAuthorityOnDisk();
-            SettleTemporaryVipBeforeBusiness();
-            SettleTimedDressBeforeBusiness();
-            return projection(_data, _snapshotVersion);
-        }
+        var (state, _) = PrepareBusinessRead();
+        return projection(state.Data, state.Version);
     }
 
     internal (uint Rank, uint HighestRank)? ReadArenaRanks(ulong accountId)
     {
-        lock (_gate)
-        {
-            ValidateAuthorityOnDisk();
-            var state = _data.Accounts.SingleOrDefault(row => row.AccountId == accountId)?.Arena;
-            return state is null ? null : (state.Rank, state.HighestRank);
-        }
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+        var arena = state.Data.Accounts.SingleOrDefault(row => row.AccountId == accountId)?.Arena;
+        return arena is null ? null : (arena.Rank, arena.HighestRank);
     }
 
     // Pure internal scheduling predicates only: observe the current store under its
-    // authority/lock boundary and return a bool, never a mutable saved-state reference.
+    // authority boundary and return a bool, never a mutable saved-state reference.
     internal bool ReadSettlementDecision(Func<SaveData, bool> isDue)
     {
-        lock (_gate) { ValidateAuthorityOnDisk(); return isDue(_data); }
+        var state = Volatile.Read(ref _published);
+        ValidateAuthorityOnDisk(state.Data);
+        return isDue(state.Data);
     }
 
     public T Commit<T>(Func<SaveData, T> mutation) => CommitCore(mutation);
 
     // These battle entry points cannot change paid-equipment receipts before assembling their own formation.
     internal T CommitWithBattleEquipmentKeys<T>(ulong owner, Func<SaveData, IReadOnlyList<string>, T> mutation) =>
-        CommitCore(draft => mutation(draft, ActivityReceiptReadIndex.PublishedEquipmentKeys(_data, owner)));
+        CommitCore(draft => mutation(draft, ActivityReceiptReadIndex.PublishedEquipmentKeys(_published.Data, owner)));
 
     internal T CommitWithBattleEquipmentOwners<T>(Func<SaveData, Func<ulong, IReadOnlyList<string>>, T> mutation) =>
         CommitCore(draft =>
         {
-            var published = _data;
+            var published = _published.Data;
             return mutation(draft, owner => ActivityReceiptReadIndex.PublishedEquipmentKeys(published, owner));
         });
 
     // Only the forbidden shop's exact transaction can use these keys before it appends its own receipt.
     internal T CommitWithForbiddenShopKeys<T>(ulong owner, Func<SaveData, SaveData, IReadOnlyList<string>, T> mutation) =>
-        CommitCore(draft => mutation(draft, _data, ActivityReceiptReadIndex.PublishedForbiddenShopKeys(_data, owner)));
+        CommitCore(draft =>
+        {
+            var published = _published.Data;
+            return mutation(draft, published, ActivityReceiptReadIndex.PublishedForbiddenShopKeys(published, owner));
+        });
 
     // World settlement does not append or change equipment-payment receipts.
     internal T CommitWorldRead<T>(ulong owner, Func<SaveData, IReadOnlyList<string>, T> mutation, bool prepareCheckpoint = false)
     {
         var timing = StoreCommitEvents.Log.IsEnabled() ? new WorldCommitTiming() : null;
         Action? prewrite = null;
-        var result = CommitCore(draft => mutation(draft, ActivityReceiptReadIndex.PublishedEquipmentKeys(_data, owner)),
-            timing: timing, checkpointWork: prepareCheckpoint ? work => prewrite = work : null, reuseWorldCloneScratch: true);
+        var result = CommitCore(draft => mutation(draft, ActivityReceiptReadIndex.PublishedEquipmentKeys(_published.Data, owner)),
+            timing: timing, checkpointWork: prepareCheckpoint ? work => prewrite = work : null);
         if (prewrite is not null)
         {
             prewrite();
@@ -1696,10 +1961,11 @@ public sealed partial class LocalStore
     {
         lock (_gate)
         {
-            if (_mutationOrCaptureActive) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
-            ValidateAuthorityOnDisk();
-            SettleTemporaryVipBeforeBusiness(); SettleTimedDressBeforeBusiness();
-            return resolve(_data) ?? CommitCore(mutation);
+            if (IsCurrentThreadInMutationOrCapture()) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
+            ValidateAuthorityOnDisk(_published.Data);
+            SettleTemporaryVipLocked();
+            _ = SettleTimedDressLocked();
+            return resolve(_published.Data) ?? CommitCore(mutation);
         }
     }
 
@@ -1709,13 +1975,14 @@ public sealed partial class LocalStore
     {
         lock (_gate)
         {
-            if (_mutationOrCaptureActive)
+            if (IsCurrentThreadInMutationOrCapture())
                 throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
-            ValidateAuthorityOnDisk();
-            RequireNoPendingCrossBatch(_path, _data);
-            if (canTryNoOp?.Invoke(_data) == false || HasAutomaticSettlementWorkLocked())
+            var current = _published;
+            ValidateAuthorityOnDisk(current.Data);
+            RequireNoPendingCrossBatch(_path, current.Data);
+            if (canTryNoOp?.Invoke(current.Data) == false || HasAutomaticSettlementWorkFor(current))
                 return CommitCore(mutation);
-            return resolve(_data) ?? CommitCore(mutation);
+            return resolve(current.Data) ?? CommitCore(mutation);
         }
     }
 
@@ -1723,14 +1990,14 @@ public sealed partial class LocalStore
     {
         if (!Monitor.IsEntered(_gate) || !ReferenceEquals(draft, _activeDraft) || _activeShopPreludeChanged is not { } preludeChanged)
             throw new InvalidOperationException("A shop publication stamp requires the current prepared shop draft.");
-        return preludeChanged ? draftStamp : WorldPublicationPolicy.ForAccount(_data, draftStamp.AccountId);
+        return preludeChanged ? draftStamp : WorldPublicationPolicy.ForAccount(_published.Data, draftStamp.AccountId);
     }
 
     // Only battle draft paths that cannot change paid equipment receipts may use the published selection.
     internal IReadOnlyList<string> ReadBattleEquipmentKeysInDraft(SaveData draft, ulong owner)
     {
         RequireActiveDraft(draft, "Battle equipment history selection");
-        return ActivityReceiptReadIndex.PublishedEquipmentKeys(_data, owner);
+        return ActivityReceiptReadIndex.PublishedEquipmentKeys(_published.Data, owner);
     }
 
     private void RequireActiveDraft(SaveData draft, string operation)
@@ -1764,33 +2031,34 @@ public sealed partial class LocalStore
 
     private void PublishInMemorySnapshot(SaveData data)
     {
+        var next = new PublishedState(data, new object());
         _data = data;
-        _snapshotVersion = new();
-        // A validated Ready scalar is only valid for its owner in this exact published version.
-        _publishedTemporaryVipReady.Clear();
+        Volatile.Write(ref _published, next);
     }
 
-    internal void InvalidateCrossBatch() => _crossBatchInvalidated = true;
+    internal void InvalidateCrossBatch() => Volatile.Write(ref _crossBatchInvalidated, true);
 
     private T CommitCore<T>(Func<SaveData, T> mutation, Action<SaveData>? keepCrossDraft = null, WorldCommitTiming? timing = null,
         Action<Action?>? checkpointWork = null, Func<bool>? unchangedShopRead = null,
         Func<SaveData, (DateTimeOffset? VipAt, DateTimeOffset? DressAt, T? Result)>? probeShopRead = null,
-        Func<SaveData, bool>? holdForHiddenProof = null, bool reuseWorldCloneScratch = false)
+        Func<SaveData, bool>? holdForHiddenProof = null)
     {
         lock (_gate)
         {
             if (timing is not null) timing.Wait = timing.Split();
-            if (_mutationOrCaptureActive) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
-            _mutationOrCaptureActive = true;
+            if (IsCurrentThreadInMutationOrCapture()) throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
+            Volatile.Write(ref _activeMutationThreadId, Environment.CurrentManagedThreadId);
             try
             {
-                ValidateAuthorityOnDisk();
-                RequireNoPendingCrossBatch(_path, _data);
+                var originState = _published;
+                var origin = originState.Data;
+                ValidateAuthorityOnDisk(origin);
+                RequireNoPendingCrossBatch(_path, origin);
                 if (timing is not null) timing.Guards = timing.Split();
-                var shopRead = probeShopRead?.Invoke(_data);
+                var shopRead = probeShopRead?.Invoke(origin);
                 if (shopRead is { Result: { } unchanged }) return unchanged;
-                var pending = _activeDraft = Clone(_data, reuseWorldCloneScratch);
-                ActivityReceiptReadIndex.SeedDraft(_data, pending);
+                var pending = _activeDraft = CloneDraft(origin);
+                ActivityReceiptReadIndex.SeedDraft(origin, pending);
                 if (timing is not null) timing.Clone = timing.Split();
                 WorldPublicationPolicy.Advance(pending);
                 var publication = pending.PublicationState;
@@ -1800,13 +2068,13 @@ public sealed partial class LocalStore
                     _temporaryVipAcceptedAt = shopRead?.VipAt ?? TemporaryVipBusinessTime();
                     preludeChanged = TemporaryVipService.SettleDue(pending, _temporaryVipAcceptedAt.Value);
                 }
-                if (_timedDressClock is not null)
-                    _timedDressAcceptedAt = shopRead?.DressAt ?? _timedDressBoundaryAt ?? TimedDressBusinessTime();
-                if (pending.Accounts.Any(x => x.DressState?.Timed is not null))
+                if (Volatile.Read(ref _timedDressClock) is not null)
+                    _timedDressAcceptedAt = shopRead?.DressAt ?? _timedDressBoundaryAt ?? TimedDressBusinessTime(originState.HasTimedDress);
+                if (originState.HasTimedDress)
                 {
                     var timedAt = _timedDressAcceptedAt ?? throw new InvalidOperationException("Timed dress mutation requires explicit bound clock.");
                     // The VIP prelude changes profile and balances, not the committed dress ownership or deadline.
-                    if (HasTimedDressExpiry(timedAt))
+                    if (HasTimedDressExpiry(originState, timedAt))
                     {
                         _timedDressSettlement!(pending, timedAt);
                         preludeChanged = true;
@@ -1818,7 +2086,7 @@ public sealed partial class LocalStore
                 if (timing is not null) timing.Business = timing.Split();
                 if (pending.PublicationState != publication)
                     throw new InvalidDataException("Business mutation/capture cannot replace or roll back the store-owned publication clock.");
-                if (pending.SchemaVersion != _data.SchemaVersion)
+                if (pending.SchemaVersion != origin.SchemaVersion)
                     throw new InvalidDataException("Business mutation cannot change the store-owned save format.");
                 // These shop-only observations made no world, shelf, recruit-state or receipt changes.
                 if (!preludeChanged && unchangedShopRead?.Invoke() == true) return result;
@@ -1826,20 +2094,23 @@ public sealed partial class LocalStore
                     FinishMutation(pending, keepCrossDraft, timing, checkpointWork);
                 return result;
             }
-            finally { _activeDraft = null; _activeShopPreludeChanged = null; _temporaryVipAcceptedAt = null; _timedDressAcceptedAt = null; _mutationOrCaptureActive = false; }
+            finally { _activeDraft = null; _activeShopPreludeChanged = null; _temporaryVipAcceptedAt = null; _timedDressAcceptedAt = null; Volatile.Write(ref _activeMutationThreadId, -1); }
         }
     }
 
     private void FinishMutation(SaveData pending, Action<SaveData>? keepCrossDraft = null,
         WorldCommitTiming? timing = null, Action<Action?>? checkpointWork = null)
     {
-        HandbookDiscovery.Observe(_data, pending);
-        LevelGiftExchangeMigration.ObserveProgress(_data, pending);
-        SevenDayRebateService.ObserveProgress(_data, pending);
+        var origin = _published.Data;
+        HandbookDiscovery.Observe(origin, pending);
+        LevelGiftExchangeMigration.ObserveProgress(origin, pending);
+        SevenDayRebateService.ObserveProgress(origin, pending);
+        ShrekAcademyService.ObserveProgress(origin, pending);
         if (timing is not null) timing.Observers = timing.Split();
-        FormationReceiptPolicy.ValidateCommit(pending, _data);
-        ForbiddenService.ValidatePrivilegeChanges(_data, pending);
+        FormationReceiptPolicy.ValidateCommit(pending, origin);
+        ForbiddenService.ValidatePrivilegeChanges(origin, pending);
         AdminNoticeService.ValidateState(pending);
+        LocalLoginAnnouncementService.ValidateState(pending);
         if (timing is not null) timing.Audit = timing.Split();
         if (keepCrossDraft is not null)
         {
@@ -1862,11 +2133,13 @@ public sealed partial class LocalStore
         checkpointWork?.Invoke(_checkpoints?.ReserveCompaction());
     }
 
-    private void ValidateAuthorityOnDisk()
+    private void ValidateAuthorityOnDisk() => ValidateAuthorityOnDisk(Volatile.Read(ref _published).Data);
+
+    private void ValidateAuthorityOnDisk(SaveData published)
     {
-        if (_crossBatchInvalidated)
+        if (Volatile.Read(ref _crossBatchInvalidated))
             throw new InvalidDataException("A committed cross-store batch needs recovery; close the host and reopen the full save set.");
-        var actual=FormationReceiptPolicy.LoadAuthority(_path);var expected=_data.FormationReceiptAuthority;
+        var actual=FormationReceiptPolicy.LoadAuthority(_path);var expected=published.FormationReceiptAuthority;
         if(expected is null)
         {
             if(actual is not null)throw new InvalidDataException("Formation authority appeared outside this open store; close and explicitly reopen the validated pair.");
@@ -1876,63 +2149,19 @@ public sealed partial class LocalStore
             !CryptographicOperations.FixedTimeEquals(actual.SigningKey,expected.SigningKey) || actual.PublicationActivationId != expected.PublicationActivationId || actual.TitleActivationSha256!=expected.TitleActivationSha256||actual.TitleAcquisitionActivationSha256!=expected.TitleAcquisitionActivationSha256 || actual.MineActivationSha256!=expected.MineActivationSha256)
             throw new InvalidDataException("The open store's independent formation authority was removed or changed.");
     }
-    private SaveData Clone(SaveData data, bool reuseWorldScratch = false)
-    {
-        _cloneConverter.Begin();
-        MemoryStream? scratch = null;
-        try
-        {
-            ReadOnlySpan<byte> json;
-            if (reuseWorldScratch)
-            {
-                scratch = _worldCloneScratch ??= new(_cloneJson.DefaultBufferSize);
-                JsonSerializer.Serialize(scratch, data, _cloneJson);
-                json = scratch.GetBuffer().AsSpan(0, checked((int)scratch.Length));
-            }
-            else json = JsonSerializer.SerializeToUtf8Bytes(data, _cloneJson);
 
-            var copy = JsonSerializer.Deserialize<SaveData>(json, _cloneJson)!;
-            copy.FormationReceiptAuthority = data.FormationReceiptAuthority;
-            RecordHashMemo.BindClone(data, copy, _checkpoints?.HistoryDictionary);
-            return copy;
-        }
-        finally
-        {
-            try
-            {
-                // Only cleared capacity survives a world clone, never bytes or draft references.
-                if (scratch is not null)
-                {
-                    scratch.GetBuffer().AsSpan(0, checked((int)scratch.Length)).Clear();
-                    scratch.SetLength(0);
-                }
-            }
-            finally { _cloneConverter.End(); }
-        }
-    }
-    // Each clone owns its original byte-array table under the store gate.
-    private sealed class CloneByteArrayConverter : JsonConverter<byte[]>
+    private SaveData CloneDraft(SaveData data)
     {
-        private readonly List<byte[]> _buffers = [];
-        private bool _active;
-        public void Begin()
-        {
-            if (_active) throw new InvalidOperationException("A detached clone cannot reenter its active buffer table.");
-            _active = true;
-        }
-        public void End() { _buffers.Clear(); _active = false; }
-        public override void Write(Utf8JsonWriter writer, byte[] value, JsonSerializerOptions options)
-        {
-            writer.WriteNumberValue(_buffers.Count);
-            _buffers.Add(value);
-        }
-        public override byte[] Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
-        {
-            var index = reader.GetInt32();
-            if (index < 0 || index >= _buffers.Count)
-                throw new JsonException("Internal clone buffer index is outside this clone.");
-            return _buffers[index].ToArray();
-        }
+        var copy = SaveDataCloner.CloneDraft(data);
+        RecordHashMemo.BindClone(data, copy, _checkpoints?.HistoryDictionary);
+        return copy;
+    }
+
+    private SaveData CloneDetached(SaveData data)
+    {
+        var copy = SaveDataCloner.CloneDetached(data);
+        RecordHashMemo.BindClone(data, copy, _checkpoints?.HistoryDictionary);
+        return copy;
     }
     internal void CopyFormationAuthorityTo(string path)
     {

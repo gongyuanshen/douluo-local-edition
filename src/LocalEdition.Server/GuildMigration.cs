@@ -12,7 +12,7 @@ public static class GuildMigration
         using var lease = LocalStore.AcquireWriterLease(path); var original = File.ReadAllBytes(path);
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || now.ToUnixTimeMilliseconds() <= 0)
             throw new InvalidDataException("Guild activation requires the exact current save SHA256 and positive clock.");
-        var store = LocalStore.Open(path); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before);
+        var store = MigrationStoreLoader.OpenForMigration(path, now); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before);
         if (before.Guilds is not null) { GuildService.ValidateState(before); return new(false, null); }
         if (before.Operations.Any(pair => GuildService.IsReceipt(pair.Value) || pair.Key.Split('/') is [_, var command, _] && ushort.TryParse(command, out var number) && GuildService.IsMutation(number)) ||
             before.Accounts.Where(row => row.World is not null).Any(row => EnterWorldResponse.Parser.ParseFrom(row.World).Guild.Snapshot.Membership.GuildId != 0))

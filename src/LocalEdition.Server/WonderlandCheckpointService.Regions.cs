@@ -97,7 +97,7 @@ public sealed partial class WonderlandCheckpointService
     }
 
     private static bool RegionalUnlocked(WonderlandCheckpointRole role, uint region) => region == 1 ||
-        role.Exploration is not null && role.Exploration.Regions.Single(row => row.RegionId == region - 1).Process == 500;
+        role.Exploration is not null && RegionUnlocked(role.Exploration, region);
     private static bool RegionalCleared(WonderlandCheckpointRole role, uint region)
     {
         var progress = RegionalProgress(role, region); return progress.Completed == 10 && progress.ClaimedBoxes.SequenceEqual(new uint[] { 2, 4, 8, 10 });

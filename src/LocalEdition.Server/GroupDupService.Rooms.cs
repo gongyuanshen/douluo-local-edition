@@ -26,7 +26,11 @@ public sealed partial class GroupDupService
         ProjectPurchases(data, player, world, day, projection);
         projection.Score = WeeklyScore(player, now);
         if (includeRankings || titlesActive) projection.MyRank = GroupDupRankRules.RankOf(ranked, id);
-        if (includeRankings) ProjectRankings(data, projection, ranked);
+        if (includeRankings)
+        {
+            ProjectRankings(data, projection, ranked, now);
+            projection.RankRewards.Add(GroupDupWeekMailService.ProjectRankRewards());
+        }
         if (titlesActive) projection.Titles.Add(GroupDupTitleRules.Project());
         projection.Currency = Currency(world);
         var today = player?.SoloProgress.GetValueOrDefault(weekday) ?? 0;

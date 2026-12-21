@@ -360,7 +360,7 @@ public sealed partial class SoulBoneRobService
 
             _rewards.Grant(attacker, attackerWorld, now, grants);
             PlayerProgression.AddExperience(attackerWorld, partners, _dungeonCatalog, _growth, run.Experience,
-                HeartMethodService.Context(attacker.HeartMethods, now, SoulCoreService.CombatContext(attacker.SoulCore), titleBefore));
+                HeartMethodService.Context(attacker.HeartMethods, now, SoulCoreService.CombatContext(attacker.SoulCore), titleBefore), attacker);
             attacker.PartnerState = partners.ToByteArray();
             ResourceRecovery.AfterMutation(attackerWorld);
             AddProgress(attackerRobBlock, 101, 1);

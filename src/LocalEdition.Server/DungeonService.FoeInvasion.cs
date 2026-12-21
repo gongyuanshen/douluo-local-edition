@@ -19,11 +19,11 @@ public sealed class FoeInvasionProgress
     internal void Validate()
     {
         if (QualifiedAtMs is null || QualifiedAtMs.Count == 0 || ActiveByChapter is null || Defeated is null ||
-            QualifiedAtMs.Any(x => x.Key is < 12001 or > 12084 || x.Value <= 0) || Slots is < 0 or > 3 ||
+            QualifiedAtMs.Any(x => x.Key is < 12001 or > 12128 || x.Value <= 0) || Slots is < 0 or > 3 ||
             Day == 0 && Slots != 0 || Slots == 0 && ActiveByChapter.Count != 0 ||
             Day != 0 && !DateOnly.TryParseExact(Day.ToString(System.Globalization.CultureInfo.InvariantCulture), "yyyyMMdd",
                 System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out _) ||
-            ActiveByChapter.Any(x => !QualifiedAtMs.ContainsKey(x.Key) || x.Value is < 500101 or > 500352) ||
+            ActiveByChapter.Any(x => !QualifiedAtMs.ContainsKey(x.Key) || x.Value is < 500101 or > 500484) ||
             ActiveByChapter.Values.Distinct().Count() != ActiveByChapter.Count || !Defeated.IsSubsetOf(ActiveByChapter.Values))
             throw new InvalidDataException("Invalid saved foe eligibility, processed slots, or encounters.");
     }
@@ -42,7 +42,10 @@ public sealed partial class DungeonService
         if (Convert.ToHexString(SHA256.HashData(bytes)) != "37C4C5D5443E77BE1243E60F5E8455E138F85ABB109A1B7AA2258824F696BAC2")
             throw new InvalidDataException("External invasion source digest differs from the tested rules.");
         using var json = JsonDocument.Parse(bytes);
-        var rows = json.RootElement.GetProperty("foes").Deserialize<FoeRow[]>(new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })!;
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var rows = json.RootElement.GetProperty("foes").Deserialize<FoeRow[]>(options)!
+            .Concat(EliteChapterExtension.Rows("foes").Select(row => row.Deserialize<FoeRow>(options)!))
+            .ToArray();
         return new(rows.ToDictionary(r => r.Id), rows.ToLookup(r => r.Chapter));
     }
 
@@ -108,7 +111,7 @@ public sealed partial class DungeonService
                 foreach (var (key, op) in data.Operations.Where(p => p.Key.StartsWith(prefix,StringComparison.Ordinal)
                     && p.Value.EliteRuleVersion is not null))
                 {
-                    if (op.EliteRuleVersion != EliteDungeonCatalog.Version || op.EliteSourceSha256 != EliteDungeonCatalog.ManifestSha256)
+                    if (op.EliteRuleVersion != EliteDungeonCatalog.Version || !EliteChapterExtension.IsAcceptedEliteSource(op.EliteSourceSha256))
                         throw new InvalidDataException("Unknown elite battle source in " + key);
                     var saved = JsonSerializer.Deserialize<SavedDungeonBattle>(op.Response) ?? throw new InvalidDataException(key);
                     var result = BattleResult.Parser.ParseFrom(saved.Response);

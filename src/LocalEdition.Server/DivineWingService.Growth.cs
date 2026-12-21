@@ -72,9 +72,10 @@ public sealed partial class DivineWingService
         var action=BeginAction(account,item,89,request.ActionId,0,4);
         if(request.DesiredMaterialTotals.Where((total,index)=>total<action.Processed[index]||action.Sealed&&total!=action.Processed[index]).Any())
             throw Reject(ResultCode.RequestConflict,"精炼累计材料目标倒退或已封口。");
-        var maximum=Catalog.Source.RefineLevels.Max(x=>x.Level);
+        var quality=Catalog.Definition(item.DivineWingDefinitionId).Quality;
+        var maximum=Catalog.MaxRefineLevel(quality);
         if(item.RefineLevel==maximum&&request.DesiredMaterialTotals.Where((total,index)=>total>action.Processed[index]).Any())throw Reject(ResultCode.DivineWingMaxed,"神翼精炼已满级。");
-        ulong gained=0;var before=item.RefineLevel;var quality=Catalog.Definition(item.DivineWingDefinitionId).Quality;
+        ulong gained=0;var before=item.RefineLevel;
         for(var index=0;index<4&&item.RefineLevel<maximum;index++)
         {
             var count=request.DesiredMaterialTotals[index]-action.Processed[index];var material=Catalog.Source.RefineMaterialIds[index];
@@ -118,6 +119,8 @@ public sealed partial class DivineWingService
         if(item.EclosionLevel<definition.Quality)throw Reject(ResultCode.DivineWingFeatureLocked,"进阶前须羽化达到当前品质星数。");
         var next=Catalog.Definition(definition.NextDefinitionId);PayCultivation(account,world,item,"AdvanceQuality",Catalog.AdvanceRule(next.DefinitionId).Costs);
         item.DivineWingDefinitionId=next.DefinitionId;
+        var targetSlots=Math.Max(DivineWingSourceCatalog.LegacySlotCount,checked((int)Catalog.InlayRule(next.DefinitionId).UnlockedSlotCount));
+        while(item.GemDefinitionIds.Count<targetSlots)item.GemDefinitionIds.Add(0u);
         return new(){Mutation=new(),BeforeDefinitionId=definition.DefinitionId,AfterDefinitionId=next.DefinitionId};
     }
     private static DivineWingAction BeginAction(AccountRecord account,DivineWingInstance item,ushort command,ByteString actionId,uint mode,int totals)

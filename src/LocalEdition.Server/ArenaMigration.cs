@@ -16,7 +16,7 @@ public static class ArenaMigration
             throw new ArgumentException("Arena migration requires exactly --migrate-arena <explicit-save-path>.");
         var path = Path.GetFullPath(supplied);
         using var lease = LocalStore.AcquireWriterLease(path);
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path);
         var tasks = new TaskCatalog(catalogRoot);
         if (store.Read().Arena is not null)
         {

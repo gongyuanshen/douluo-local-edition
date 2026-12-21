@@ -8,6 +8,7 @@ using DLHH.Protocol.HorseRacing.V1;
 using DLHH.Protocol.Resource.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
+using LocalEdition.PlayerActions;
 
 namespace LocalEdition.Server;
 
@@ -19,12 +20,14 @@ public sealed partial class HorseRacingService
     private const int MessageCount = 11;
     private const int ItemLimit = 5;
 
-    private ExecuteHorseRacingActionResponse ExecuteExtra(ulong accountId, ExecuteHorseRacingActionRequest request)
+    private ExecuteHorseRacingActionResponse ExecuteExtra(ulong accountId, ExecuteHorseRacingActionRequest request, byte[] bytes, string expectedRoundId)
     {
-        var bytes = request.ToByteArray();
         var key = Key(accountId, request.OpId);
         var hash = FormationReceiptPolicy.Hash(bytes);
-        return store.ResolveOrCommit(data =>
+        var committed = false;
+        uint committedWindow = 0;
+        var committedPayload = "";
+        var result = store.ResolveOrCommit(data =>
         {
             if (data.HorseRacingPhase2 is null)
                 throw Reject(ResultCode.UnsupportedCommand, "赛马操作类型不受支持。");
@@ -47,7 +50,9 @@ public sealed partial class HorseRacingService
             var now = clock.GetUtcNow();
             var state = RequireActive(data, now);
             var window = HorseRacingRules.ViewWindow(now);
-            if (request.WindowId != window.Id) throw Reject(ResultCode.RequestConflict, "赛马期次已更新，请重新选择。");
+            if (request.WindowId != window.Id ||
+                (!string.IsNullOrEmpty(expectedRoundId) && !string.Equals(expectedRoundId, WindowText(window), StringComparison.Ordinal)))
+                throw Reject(ResultCode.RequestConflict, "赛马期次已更新，请重新选择。");
             if (!HorseRacingPhase2Migration.Enabled(data, window))
                 throw Reject(ResultCode.ActivityUnavailable, "本赛期尚未启用赛马道具和频道。");
             var account = WorldService.RequireAccount(data, accountId);
@@ -94,8 +99,13 @@ public sealed partial class HorseRacingService
                 ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256, HorseRacingExtra = extra };
             data.Operations.Add(key, operation);
             store.RegisterFinalReceipt(data, key, operation);
+            committed = true;
+            committedWindow = window.Id;
+            committedPayload = reply.PayloadJson;
             return reply;
         });
+        if (committed) RecordChange(committedWindow, request.ActionKind, accountId, committedPayload);
+        return result;
     }
 
     internal static bool IsPhase2Receipt(OperationRecord record) => record.HorseRacingExtra is not null ||
@@ -107,7 +117,7 @@ public sealed partial class HorseRacingService
         if (command != BetCommand || operation.HorseRacingExtra is not { } fact || operation.HorseRacingBet is not null)
             throw new InvalidDataException($"Race phase2 receipt {key} is missing its typed original action.");
         var request = ExecuteHorseRacingActionRequest.Parser.ParseFrom(fact.Request);
-        try { ValidateExtraRequest(request); }
+        try { ValidateExtraRequest(request, requireMatchingExpectedRound: true); }
         catch (CommandRejectedException error) { throw new InvalidDataException($"Race phase2 receipt {key} has an invalid request.", error); }
         var response = ExecuteHorseRacingActionResponse.Parser.ParseFrom(operation.Response);
         var world = EnterWorldResponse.Parser.ParseFrom(fact.BeforeWorld);
@@ -195,11 +205,20 @@ public sealed partial class HorseRacingService
         }
     }
 
-    private static void ValidateExtraRequest(ExecuteHorseRacingActionRequest request)
+    private static void ValidateExtraRequest(ExecuteHorseRacingActionRequest request, bool requireMatchingExpectedRound = false)
     {
         if (request.ActionKind is not (HorseRacingActionKind.Cheer or HorseRacingActionKind.SendMessage))
             throw Reject(ResultCode.UnsupportedCommand, "赛马操作类型不受支持。");
-        CheckView(request.ActivityId, request.WindowId, true);
+        var wire = request.ToByteArray();
+        var validWire = HorseRacingWire.TryReadExpectedRoundId(wire, out var expectedRoundId);
+        CheckView(request.ActivityId, request.WindowId, validWire);
+        if (!string.IsNullOrEmpty(expectedRoundId))
+        {
+            if (!HorseRacingRules.TryParseWindowId(expectedRoundId, out var expectedWindow))
+                throw Reject(ResultCode.BadPayload, "赛马预期期次格式无效。");
+            if (requireMatchingExpectedRound && expectedWindow != request.WindowId)
+                throw Reject(ResultCode.RequestConflict, "赛马期次已更新，请重新选择。");
+        }
         if (request.OpId.Length != 16 || request.Amount != 0)
             throw Reject(ResultCode.BadPayload, "赛马道具和聊天需要原操作号且不携带助威金额。");
         if (request.ActionKind == HorseRacingActionKind.Cheer)

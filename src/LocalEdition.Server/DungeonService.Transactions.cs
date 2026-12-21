@@ -30,6 +30,8 @@ public sealed partial class DungeonService
             if (data.Operations.TryGetValue(key, out var committed))
             {
                 var replay = ReadTransaction(committed, hash, bytes, CommandId.ClaimDungeonBox, ClaimDungeonBoxResponse.Parser);
+                if (NormalChapterExtension.IsChapter(request.ChapterId) && committed.MapBoxRuleVersion != NormalChapterExtension.Version)
+                    throw new InvalidDataException("Committed extension box lacks its chapter 175–200 source identity.");
                 if (request.Kind == DungeonBoxKind.Checkpoint && committed.MapBoxRuleVersion is null && committed.EliteRuleVersion is null && committed.MemoryRuleVersion is null)
                     throw new InvalidDataException("Committed checkpoint-box receipt is missing its required map-box source identity.");
                 if (!replay.OpId.Equals(request.OpId) || replay.Kind != request.Kind || replay.ChapterId != request.ChapterId ||
@@ -118,7 +120,9 @@ public sealed partial class DungeonService
             account.PartnerState = partners.ToByteArray();
             SaveTransaction(data, key, hash, bytes, response, CommandId.ClaimDungeonBox, chosen[0].Chapter.AttemptBusinessDay,
                 chosen.Any(row => row.Box.Kind == DungeonBoxKind.Checkpoint && _catalog.GetChapter(row.Chapter.ChapterId).ChapterType == 1),
+                extensionBoxes: chosen.Any(row => NormalChapterExtension.IsChapter(row.Chapter.ChapterId)),
                 eliteSource: chosen.Any(row => _catalog.GetChapter(row.Chapter.ChapterId).ChapterType == 2),
+                eliteExtension: chosen.Any(row => EliteChapterExtension.IsChapter(row.Chapter.ChapterId)),
                 memorySource: chosen.Any(row => _catalog.GetChapter(row.Chapter.ChapterId).ChapterType == 4),
                 committedAtMs: acceptedAt.ToUnixTimeMilliseconds());
             return response;
@@ -163,7 +167,7 @@ public sealed partial class DungeonService
                 { OpId = request.OpId, ChapterId = stage.ChapterId, StageId = stage.StageId, DiamondCost = cost };
             ReconcilePurchase(response, world);
             account.World = world.ToByteArray();
-            SaveTransaction(data, key, hash, bytes, response, CommandId.PurchaseDungeonAttempts, chapter.AttemptBusinessDay, eliteSource: stage.StageType == 2);
+            SaveTransaction(data, key, hash, bytes, response, CommandId.PurchaseDungeonAttempts, chapter.AttemptBusinessDay, eliteSource: stage.StageType == 2, eliteExtension: EliteChapterExtension.IsStage(stage.StageId));
             return response;
         });
     }
@@ -237,7 +241,7 @@ public sealed partial class DungeonService
             if (stage.StageType == 4) MemoryAttempts(world).UsedCount++;
             var soulCoins = world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 2);
             soulCoins.Balance = checked(soulCoins.Balance + coins);
-            PlayerProgression.AddExperience(world, partners, _catalog, _growth, experience, HeartMethodService.Context(account.HeartMethods,titleCapturedAt,SoulCoreService.CombatContext(account.SoulCore),titleContext));
+            PlayerProgression.AddExperience(world, partners, _catalog, _growth, experience, HeartMethodService.Context(account.HeartMethods,titleCapturedAt,SoulCoreService.CombatContext(account.SoulCore),titleContext), account);
             ResourceRecovery.AfterMutation(world);
             var response = new AdvanceDungeonSweepResponse
             {
@@ -275,7 +279,7 @@ public sealed partial class DungeonService
             account.World = world.ToByteArray();
             account.PartnerState = partners.ToByteArray();
             SaveTransaction(data, key, hash, bytes, response, CommandId.AdvanceDungeonSweep, chapter.AttemptBusinessDay,
-                dropAudit: dropAudit, discovery: discovery is null ? null : BeastDiscoveryEvidence.Create(world.Profile.Baseline.Role.Level, discovery), eliteSource: stage.StageType == 2, memorySource: stage.StageType == 4,titleEconomy:titleEconomy,
+                dropAudit: dropAudit, discovery: discovery is null ? null : BeastDiscoveryEvidence.Create(world.Profile.Baseline.Role.Level, discovery), eliteSource: stage.StageType == 2, eliteExtension: EliteChapterExtension.IsStage(stage.StageId), memorySource: stage.StageType == 4,titleEconomy:titleEconomy,
                 researchIncome:researchContext is null?null:new(researchContext,stage.StageType,level,stage.StaminaCost,true,experience),
                 luckyDrawStageDrop: luckyDrawStageDrop, festivalDrop: festivalDrop, committedAtMs: sweepAtMs);
             BeastDiscoveryEvidence.ValidateSource(data.Operations[key], (ushort)CommandId.AdvanceDungeonSweep, accountId, Beasts.Catalog);
@@ -407,12 +411,12 @@ public sealed partial class DungeonService
             !saved.Request.AsSpan().SequenceEqual(request) || saved.Response is not { Length: > 0 })
             throw new InvalidDataException("Committed dungeon transaction request, command, version or response is inconsistent.");
         if(saved.RuleVersion == EliteDungeonCatalog.TransactionVersion &&
-            (committed.EliteRuleVersion != EliteDungeonCatalog.Version || committed.EliteSourceSha256 != EliteDungeonCatalog.ManifestSha256))
+            (committed.EliteRuleVersion != EliteDungeonCatalog.Version || !EliteChapterExtension.IsAcceptedEliteSource(committed.EliteSourceSha256)))
             throw new InvalidDataException("Committed elite transaction is missing its independently frozen source identity.");
         return parser.ParseFrom(saved.Response);
     }
     private void SaveTransaction(SaveData data, string key, string hash, byte[] request, IMessage response, CommandId command, uint businessDay,
-        bool hasMapBoxes = false, NormalDropAudit? dropAudit = null, BeastDiscoveryReceipt? discovery = null, bool eliteSource = false, bool memorySource = false,TitleEconomicAudit? titleEconomy=null,GuildResearchIncomeAudit? researchIncome=null, LuckyDrawStageDropAudit? luckyDrawStageDrop = null, FestivalSpecialRewardAudit? festivalDrop = null, long? committedAtMs = null)
+        bool hasMapBoxes = false, NormalDropAudit? dropAudit = null, BeastDiscoveryReceipt? discovery = null, bool eliteSource = false, bool eliteExtension = false, bool memorySource = false,TitleEconomicAudit? titleEconomy=null,GuildResearchIncomeAudit? researchIncome=null, LuckyDrawStageDropAudit? luckyDrawStageDrop = null, FestivalSpecialRewardAudit? festivalDrop = null, long? committedAtMs = null, bool extensionBoxes = false)
     {
         data.Operations.Add(key, new OperationRecord
         {
@@ -420,12 +424,12 @@ public sealed partial class DungeonService
             GuildResearchContext=researchIncome?.Context,
             GuildResearchIncome=researchIncome,
             ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = _catalog.Resources.SourceSha256,
-            MapBoxRuleVersion = hasMapBoxes ? DungeonCatalog.MapBoxVersion : null,
-            MapBoxSourceSha256 = hasMapBoxes ? DungeonCatalog.MapBoxManifestSha256 : null,
+            MapBoxRuleVersion = extensionBoxes ? NormalChapterExtension.Version : hasMapBoxes ? DungeonCatalog.MapBoxVersion : null,
+            MapBoxSourceSha256 = extensionBoxes ? NormalChapterExtension.Sha256 : hasMapBoxes ? DungeonCatalog.MapBoxManifestSha256 : null,
             TaskRuleVersion = command == CommandId.AdvanceDungeonSweep ? TaskCatalog.Version : null,
             TaskSourceSha256 = command == CommandId.AdvanceDungeonSweep ? TaskCatalog.ManifestSha256 : null,
             EliteRuleVersion = eliteSource ? EliteDungeonCatalog.Version : null,
-            EliteSourceSha256 = eliteSource ? EliteDungeonCatalog.ManifestSha256 : null,
+            EliteSourceSha256 = eliteSource ? (eliteExtension ? EliteChapterExtension.Sha256 : EliteDungeonCatalog.ManifestSha256) : null,
             MemoryRuleVersion = memorySource ? MemoryDungeonCatalog.Version : null,
             MemorySourceSha256 = memorySource ? MemoryDungeonCatalog.ManifestSha256 : null,
             DropRuleVersion = dropAudit is not null ? DropVersion(dropAudit.StageId) : null,

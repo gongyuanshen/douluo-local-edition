@@ -13,7 +13,7 @@ public static class GodKingMigration
         _ = new GodKingCatalog(catalogRoot); path = Path.GetFullPath(path);
         using var lease = LocalStore.AcquireWriterLease(path); var original = File.ReadAllBytes(path);
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || now.ToUnixTimeMilliseconds() <= 0) throw new InvalidDataException("GodKing activation requires the exact stopped-save SHA256 and a positive clock.");
-        var store = LocalStore.Open(path); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before); ArenaService.RequireCurrent(before);
+        var store = MigrationStoreLoader.OpenForMigration(path, now); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before); ArenaService.RequireCurrent(before);
         if (before.GodKing is not null)
         {
             new ArenaService(store, TimeProvider.System, catalogRoot, _ => throw new InvalidDataException("GodKing validation cannot draw rewards."), _ => throw new InvalidDataException("GodKing validation cannot draw battle entropy.")).ValidateGodKingSourceReceipts(before);

@@ -79,7 +79,7 @@ public sealed partial class SoulWeaponService
             {
                 foreach (var group in Investment(account, item.SoulWeaponInstanceId).Costs.GroupBy(x => (x.Kind, x.RewardType, x.DefinitionId)))
                 {
-                    if (group.Key.Kind == "Lock") continue;
+                    if (group.Key.Kind is "Lock" or "CastDiamond") continue;
                     var quantity = group.Aggregate(0uL, (n, x) => checked(n + x.Quantity));
                     if (group.Key.Kind is "Wash" or "Cast") quantity /= 2;
                     AddReward(refunds, group.Key.RewardType, group.Key.DefinitionId, quantity);

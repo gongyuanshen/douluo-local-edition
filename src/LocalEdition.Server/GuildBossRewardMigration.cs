@@ -6,7 +6,7 @@ public static class GuildBossRewardMigration
     {
         path=Path.GetFullPath(path);using var lease=LocalStore.AcquireWriterLease(path);var bytes=File.ReadAllBytes(path);
         if(FormationReceiptPolicy.Hash(bytes)!=expectedSha256 || now.ToUnixTimeMilliseconds()<=0)throw new InvalidDataException("Boss daily rewards require exact current save SHA256 and positive activation clock.");
-        var store=LocalStore.Open(path);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
+        var store=MigrationStoreLoader.OpenForMigration(path,now);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
         if(before.GuildBossRewards is not null){GuildBossRewardService.ValidateState(before);return new(false,null);}
         if(before.GuildBoss is null || before.Guilds is null || before.GuildEconomy is null || before.GuildResearch is null || before.GuildDungeon is null)throw new InvalidDataException("Boss attacks and original guild domains must be activated first.");
         if(before.Operations.Values.Any(GuildBossRewardService.IsReceipt) || before.Accounts.Any(account=>account.GuildBossRewardRuleVersion is not null))throw new InvalidDataException("Boss rewards cannot relabel historical claims.");

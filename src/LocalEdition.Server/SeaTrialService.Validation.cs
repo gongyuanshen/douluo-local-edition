@@ -23,7 +23,7 @@ public sealed partial class SeaTrialService
     {
         if(data.SeaTrialRuleVersion is null)
         {
-            if(data.Accounts.Any(row=>row.SeaTrial is not null)||data.Operations.Values.Any(row=>row.SeaTrialReceipt is not null||IsReceipt(row)))
+            if(data.Accounts.Any(row=>row.SeaTrial is not null)||data.Operations.Values.Any(row=>row.SeaTrialReceipt is not null||IsReceipt(row)||SeaTrialTeamService.IsHomeReceipt(row)))
                 throw new InvalidDataException("Trial state/receipts exist without explicit policy activation.");
             return;
         }
@@ -42,9 +42,12 @@ public sealed partial class SeaTrialService
                 throw new InvalidDataException("Trial account source, activation or permanent purchase/claim state is invalid.");
             var world=EnterWorldResponse.Parser.ParseFrom(account.World);
             var chapters=world.StageProgress.SelectMany(row=>row.BaselineChunk.Chapters).Where(row=>IsChapter(row.ChapterId)).OrderBy(row=>row.ChapterId).ToArray();
-            if(chapters.Length!=8||!chapters.SelectMany(row=>row.Checkpoints.Select(stage=>stage.StageId)).SequenceEqual(StageIds)||
+            var stageSequence=chapters.SelectMany(row=>row.Checkpoints.Select(stage=>stage.StageId)).ToArray();
+            var validBase=chapters.Length==8&&stageSequence.SequenceEqual(BaseStageIds);
+            var validWithChapter9=chapters.Length==9&&stageSequence.SequenceEqual(StageIds);
+            if((!validBase&&!validWithChapter9)||
                 chapters.Any(row=>row.ClaimedStarThresholds.Count!=0||row.Checkpoints.Any(stage=>stage.PurchasedCount!=0||stage.PassedStarMask is not(0 or 1 or 3 or 5 or 7))))
-                throw new InvalidDataException("Trial permanent64-stage progress was removed or changed into story/day/star progress.");
+                throw new InvalidDataException("Trial permanent stage progress was removed or changed into story/day/star progress.");
         }
         foreach(var(key,operation)in data.Operations)
         {
@@ -95,25 +98,59 @@ public sealed partial class SeaTrialService
     private void ValidateState(SaveData data,AccountRecord account,EnterWorldResponse world)
     {
         ValidateShape(data);
-        ValidateProgress(data,account,world);
     }
     private static void ValidateProgress(SaveData data,AccountRecord account,EnterWorldResponse world)
     {
+        var hasChapter9=HasChapter(world,SeaTrialChapter9Extension.ChapterId);
+        var battleMasks=new Dictionary<uint,(uint Mask,int Count)>();
+        var boxCounts=new Dictionary<uint,int>();
+        var purchases=new List<uint>();
+        var achievements=new List<uint>();
+        var ownerPrefix = account.AccountId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/";
+        foreach(var(opKey,operation) in data.Operations)
+        {
+            if(operation.SeaTrialTeamSettlement is { } teamSettlement && opKey.StartsWith(ownerPrefix, StringComparison.Ordinal))
+            {
+                battleMasks.TryGetValue(teamSettlement.StageId,out var curTeam);
+                battleMasks[teamSettlement.StageId]=(curTeam.Mask|teamSettlement.PassedStarMask,curTeam.Count+1);
+                continue;
+            }
+            var receipt=operation.SeaTrialReceipt;
+            if(receipt is null||receipt.AccountId!=account.AccountId)continue;
+            switch(receipt.Command)
+            {
+                case 33:
+                    var stageId=receipt.Battle!.StageId;
+                    var mask=BattleFrozenScript.Parser.ParseFrom(receipt.Battle.Script).PassedStarMask;
+                    battleMasks.TryGetValue(stageId,out var cur);
+                    battleMasks[stageId]=(cur.Mask|mask,cur.Count+1);
+                    break;
+                case 67:
+                    var boxStage=ClaimDungeonBoxRequest.Parser.ParseFrom(receipt.Request).StageId;
+                    boxCounts.TryGetValue(boxStage,out var cnt);
+                    boxCounts[boxStage]=cnt+1;
+                    break;
+                case 193:
+                    purchases.Add(DLHH.Protocol.SeaTrial.V1.PurchaseSeaTrialProductRequest.Parser.ParseFrom(receipt.Request).ProductId);
+                    break;
+                case 237:
+                    achievements.Add(DLHH.Protocol.Task.V1.ClaimTaskRewardRequest.Parser.ParseFrom(receipt.Request).DefinitionId);
+                    break;
+            }
+        }
         foreach(var stage in StageIds)
         {
-            var rows=data.Operations.Where(pair=>pair.Value.SeaTrialReceipt is {Command:33} receipt&&receipt.AccountId==account.AccountId&&receipt.Battle!.StageId==stage)
-                .Select(pair=>pair.Value.SeaTrialReceipt!).ToArray();
-            var mask=rows.Aggregate(0u,(value,row)=>value|BattleFrozenScript.Parser.ParseFrom(row.Battle!.Script).PassedStarMask);
+            battleMasks.TryGetValue(stage,out var info);
+            boxCounts.TryGetValue(stage,out var boxes);
+            if(!hasChapter9&&SeaTrialChapter9Extension.IsStage(stage))
+            {
+                if(info.Count!=0||boxes!=0)throw new InvalidDataException("Trial chapter 9 receipts exist without chapter 9 stage progress.");
+                continue;
+            }
             var actual=Checkpoint(world,stage);
-            var boxes=data.Operations.Values.Where(row=>row.SeaTrialReceipt is {Command:67} receipt&&receipt.AccountId==account.AccountId)
-                .Select(row=>ClaimDungeonBoxRequest.Parser.ParseFrom(row.SeaTrialReceipt!.Request)).Count(row=>row.StageId==stage);
-            if(actual.PassedStarMask!=mask||actual.UsedCount!=rows.Length||boxes>1||actual.CheckpointBoxClaimed!=(boxes==1))
+            if(actual.PassedStarMask!=info.Mask||actual.UsedCount!=info.Count||boxes>1||actual.CheckpointBoxClaimed!=(boxes==1))
                 throw new InvalidDataException("Trial progress differs from its complete protected real challenge history.");
         }
-        var purchases=data.Operations.Values.Where(row=>row.SeaTrialReceipt is {Command:193} receipt&&receipt.AccountId==account.AccountId)
-            .Select(row=>DLHH.Protocol.SeaTrial.V1.PurchaseSeaTrialProductRequest.Parser.ParseFrom(row.SeaTrialReceipt!.Request).ProductId);
-        var achievements=data.Operations.Values.Where(row=>row.SeaTrialReceipt is {Command:237} receipt&&receipt.AccountId==account.AccountId)
-            .Select(row=>DLHH.Protocol.Task.V1.ClaimTaskRewardRequest.Parser.ParseFrom(row.SeaTrialReceipt!.Request).DefinitionId);
         if(!account.SeaTrial!.PurchasedProducts.SequenceEqual(purchases)||!account.SeaTrial.ClaimedAchievements.SequenceEqual(achievements))
             throw new InvalidDataException("Trial permanent purchases/achievements differ from their protected actual history.");
     }

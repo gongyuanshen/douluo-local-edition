@@ -26,9 +26,11 @@ public sealed partial class SeaTrialService
     private readonly Func<int,int> _draw;
     private readonly DailyTaskService _tasks;
     public SeaTrialCatalog Catalog { get; }
-    public static IReadOnlyList<uint> StageIds { get; } = Enumerable.Range(1,8).SelectMany(chapter => Enumerable.Range(1,8).Select(stage => checked(600000u + (uint)chapter * 100 + (uint)stage))).ToArray();
+    public static IReadOnlyList<uint> BaseStageIds { get; } = Enumerable.Range(1,8).SelectMany(chapter => Enumerable.Range(1,8).Select(stage => checked(600000u + (uint)chapter * 100 + (uint)stage))).ToArray();
+    public static IReadOnlyList<uint> StageIds { get; } = BaseStageIds.Concat(SeaTrialChapter9Extension.StageIds).ToArray();
     public static bool IsStage(uint id) => StageIds.Contains(id);
-    public static bool IsChapter(uint id) => id is >= 17001 and <= 17008;
+    public static bool IsChapter(uint id) => id is >= 17001 and <= 17008 or SeaTrialChapter9Extension.ChapterId;
+    public static bool IsShopChapter(uint id) => id is >= 17001 and <= 17008;
 
     public SeaTrialService(LocalStore store, TimeProvider clock, DungeonCatalog dungeons, HeroGrowth growth,
         DungeonService battle, Func<int,int> draw)
@@ -53,16 +55,28 @@ public sealed partial class SeaTrialService
 
     public GetDungeonChapterViewResponse View(ulong accountId,GetDungeonChapterViewRequest request)
     {
-        if(!IsChapter(request.ChapterId))throw Reject(ResultCode.BadPayload,"Trial chapter must be one of the eight complete source chapters.");
+        if(!IsChapter(request.ChapterId))throw Reject(ResultCode.BadPayload,"Trial chapter must be one of the supported SeaTrial chapters.");
         var captured=_store.ReadPublished(accountId,(data,stamp)=>
         {
             var (account,world)=Read(data,accountId);ValidateState(data,account,world);
-            var result=new GetDungeonChapterViewResponse{ChapterId=request.ChapterId,StageProgress={world.StageProgress.Select(row=>row.Clone())}};
-            var stage=Catalog.Stages.Single(row=>row.ChapterId==request.ChapterId&&row.Order==8);
-            result.Boxes.Add(new DungeonBoxRule{Kind=DungeonBoxKind.Checkpoint,ChapterId=stage.ChapterId,StageId=stage.Id,
-                Rewards={Summary(Catalog.Boxes[stage.Id])}});
-            result.RewardPreviews.Add(Catalog.Stages.Where(row=>row.ChapterId==request.ChapterId).Select(row=>new DungeonStageRewardPreview{StageId=row.Id,Experience=checked((ulong)world.Profile.Baseline.Role.Level*20)}));
-            return SeaTrialProtocol.Stamp(result,180,world,stamp);
+            var viewWorld=world;
+            if(request.ChapterId==SeaTrialChapter9Extension.ChapterId&&!HasChapter(world,SeaTrialChapter9Extension.ChapterId))
+            {
+                viewWorld=world.Clone();
+                EnsureChapter17010(viewWorld,_clock.GetUtcNow());
+            }
+            var result=new GetDungeonChapterViewResponse{ChapterId=request.ChapterId,StageProgress={viewWorld.StageProgress.Select(row=>row.Clone())}};
+            var stage=Catalog.Stages.Where(row=>row.ChapterId==request.ChapterId).OrderBy(row=>row.Order).Last();
+            if(Catalog.Boxes.TryGetValue(stage.Id,out var boxReward))
+                result.Boxes.Add(new DungeonBoxRule{Kind=DungeonBoxKind.Checkpoint,ChapterId=stage.ChapterId,StageId=stage.Id,
+                    Rewards={Summary(boxReward)}});
+            result.RewardPreviews.Add(Catalog.Stages.Where(row=>row.ChapterId==request.ChapterId).Select(row=>
+            {
+                var preview=new DungeonStageRewardPreview{StageId=row.Id,Experience=checked((ulong)viewWorld.Profile.Baseline.Role.Level*20)};
+                LocalEdition.PlayerActions.SeaTrialObjectiveRewardWire.Publish(preview,row.Targets.Select(Summary).ToArray());
+                return preview;
+            }));
+            return SeaTrialProtocol.Stamp(result,180,viewWorld,stamp);
         });
         return GetDungeonChapterViewResponse.Parser.ParseFrom(captured.Payload.Span);
     }
@@ -102,10 +116,13 @@ public sealed partial class SeaTrialService
         StartDungeonBattleRequest request,DateTimeOffset now,SeaTrialBattleEvidence? frozen,SoulCoreBattleRoleInputs.HistorySelection? history,
         IReadOnlyList<string>? equipmentKeys = null, FormationReceiptPolicy.StartupAudit? startupAudit = null)
     {
-        var stage=Catalog.Stages.Single(row=>row.Id==request.StageId);var checkpoint=Checkpoint(world,stage.Id);
+        var stage=Catalog.Stages.Single(row=>row.Id==request.StageId);
+        if(stage.ChapterId==SeaTrialChapter9Extension.ChapterId)EnsureChapter17010(world,now);
+        var checkpoint=Checkpoint(world,stage.Id);
         if(checkpoint.PassedStarMask==7)throw Reject(ResultCode.ActivityUnavailable,"本轮三项目标已经全部达成，不能继续挑战。");
+        var previousChapter=SeaTrialChapter9Extension.PreviousChapter(stage.ChapterId);
         if(stage.PreviousStageId is { } previous&&Checkpoint(world,previous).PassedStarMask==0 ||
-            stage.ChapterOrder>1&&!ChapterPassed(world,stage.ChapterId-1))
+            previousChapter is { } prevChapter&&!ChapterPassed(world,prevChapter))
             throw Reject(ResultCode.ActivityUnavailable,"试炼前关或前章尚未实际通过。");
         var stamina=world.Wallet.Baseline.Currencies.Single(row=>row.CurrencyId==5);
         if(stamina.Balance<10)throw Reject(ResultCode.ShopCurrencyNotEnough,"Trial real challenge requires10 stamina.");
@@ -130,7 +147,18 @@ public sealed partial class SeaTrialService
         if(frozen is not null&&(cursor!=frozen.RandomDraws.Count||!Bytes(evidence).SequenceEqual(Bytes(frozen))))
             throw new InvalidDataException("Trial source actors, full script, damage, effects, RNG or final health were modified.");
         var won=run.Script.Completion==BattleCompletionReason.Victory;
-        var expected=won?1u|(run.Script.Rounds<=5?2u:0u)|(players.Where(row=>row.Position is >=1 and <=6).All(row=>run.FinalHealthByPosition[row.Position]>0)?4u:0u):0u;
+        uint expected;
+        if(!won)expected=0u;
+        else if(SeaTrialChapter9Extension.IsStage(stage.Id))
+        {
+            var friends=players.Where(row=>row.Position is >=1 and <=6).ToArray();
+            var alive=friends.Count(row=>run.FinalHealthByPosition[row.Position]>0);
+            var totalHp=friends.Aggregate(0uL,(sum,row)=>checked(sum+run.FinalHealthByPosition[row.Position]));
+            var totalMaxHp=friends.Aggregate(0uL,(sum,row)=>checked(sum+row.Hero.Health));
+            var maxEnemyStun=run.EnemyStunnedRoundsByPosition.Count==0?0u:run.EnemyStunnedRoundsByPosition.Values.Max();
+            expected=SeaTrialChapter9Extension.EvaluateStarMask(stage.Id,run.Script.Rounds,alive,friends.Length-alive,totalHp,totalMaxHp,maxEnemyStun);
+        }
+        else expected=1u|(run.Script.Rounds<=5?2u:0u)|(players.Where(row=>row.Position is >=1 and <=6).All(row=>run.FinalHealthByPosition[row.Position]>0)?4u:0u);
         if(run.Script.PassedStarMask!=expected)throw new InvalidDataException("Trial actual engine targets disagree with real rounds/final survivors.");
         var newMask=expected&~checkpoint.PassedStarMask;var oldMask=checkpoint.PassedStarMask;
         checkpoint.UsedCount=checked(checkpoint.UsedCount+1);checkpoint.PassedStarMask|=expected;
@@ -138,7 +166,7 @@ public sealed partial class SeaTrialService
         _rewards.Grant(account,world,now,rewards);
         var experience=won?checked((ulong)world.Profile.Baseline.Role.Level*20):0;
         var partners=GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState!);
-        if(won)PlayerProgression.AddExperience(world,partners,_dungeons,_growth,experience,HeartMethodService.Context(account,now));
+        if(won)PlayerProgression.AddExperience(world,partners,_dungeons,_growth,experience,HeartMethodService.Context(account,now),account);
         account.PartnerState=partners.ToByteArray();ResourceRecovery.AfterMutation(world);
         var commit=new DungeonBattleCommit{ChapterId=stage.ChapterId,StageType=7,PassedStarMask=expected,FirstWin=oldMask==0&&won,BaseExperience=experience,
             Rewards={rewards.Select(Summary)}};
@@ -155,7 +183,7 @@ public sealed partial class SeaTrialService
             Settlement=new(){Completion=script.Completion,Rounds=script.Rounds,SkipAllowed=true,Damage=script.Events.Last().Completed.TotalFriendDamage,
                 Rewards={commit.Rewards.Select(row=>new BattleSettlementReward{RewardType=row.RewardType,DefinitionId=row.DefinitionId,Quantity=row.Quantity})}}};
     }
-    private void Reconcile(DungeonBattleCommit commit,EnterWorldResponse world,uint stageId)
+    internal void Reconcile(DungeonBattleCommit commit,EnterWorldResponse world,uint stageId)
     {
         commit.ChapterProgress=Chapter(world,Catalog.Stages.Single(row=>row.Id==stageId).ChapterId).Clone();commit.ChapterProgresses.Clear();
         commit.ChapterProgresses.Add(world.StageProgress.SelectMany(row=>row.BaselineChunk.Chapters).Where(row=>IsChapter(row.ChapterId)).Select(row=>row.Clone()));
@@ -167,17 +195,30 @@ public sealed partial class SeaTrialService
         commit.StaminaBalance=world.Wallet.Baseline.Currencies.Single(row=>row.CurrencyId==5).Balance;commit.ProtagonistUpsert=world.Heroes.SelectMany(row=>row.BaselineChunk.Heroes).Single(row=>row.HeroInstanceId==1).Clone();
         commit.FormationCombatPower=world.Formation.Baseline.CombatPower;
     }
-    private static ChapterStageProgress Chapter(EnterWorldResponse world,uint id)=>world.StageProgress.SelectMany(row=>row.BaselineChunk.Chapters).Single(row=>row.ChapterId==id);
-    private static CheckpointStageProgress Checkpoint(EnterWorldResponse world,uint id)=>world.StageProgress.SelectMany(row=>row.BaselineChunk.Chapters).SelectMany(row=>row.Checkpoints).Single(row=>row.StageId==id);
-    private static bool ChapterPassed(EnterWorldResponse world,uint id)=>Chapter(world,id).Checkpoints.All(row=>(row.PassedStarMask&1)!=0);
-    private static DungeonRewardSummary Summary(ResourceRewardSummary row)=>new(){RewardType=row.RewardType,DefinitionId=row.DefinitionId,Quantity=row.Quantity};
+    internal static bool HasChapter(EnterWorldResponse world,uint id)=>world.StageProgress.SelectMany(row=>row.BaselineChunk.Chapters).Any(row=>row.ChapterId==id);
+    internal static void EnsureChapter17010(EnterWorldResponse world,DateTimeOffset now)
+    {
+        if(HasChapter(world,SeaTrialChapter9Extension.ChapterId))return;
+        var date=now.ToOffset(TimeSpan.FromHours(8));
+        var day=checked((uint)(date.Year*10000+date.Month*100+date.Day));
+        world.StageProgress[0].BaselineChunk.Chapters.Add(new ChapterStageProgress
+        {
+            ChapterId=SeaTrialChapter9Extension.ChapterId,
+            AttemptBusinessDay=day,
+            Checkpoints={SeaTrialChapter9Extension.StageIds.Select(id=>new CheckpointStageProgress{StageId=id})}
+        });
+    }
+    internal static ChapterStageProgress Chapter(EnterWorldResponse world,uint id)=>world.StageProgress.SelectMany(row=>row.BaselineChunk.Chapters).Single(row=>row.ChapterId==id);
+    internal static CheckpointStageProgress Checkpoint(EnterWorldResponse world,uint id)=>world.StageProgress.SelectMany(row=>row.BaselineChunk.Chapters).SelectMany(row=>row.Checkpoints).Single(row=>row.StageId==id);
+    internal static bool ChapterPassed(EnterWorldResponse world,uint id)=>Chapter(world,id).Checkpoints.All(row=>(row.PassedStarMask&1)!=0);
+    internal static DungeonRewardSummary Summary(ResourceRewardSummary row)=>new(){RewardType=row.RewardType,DefinitionId=row.DefinitionId,Quantity=row.Quantity};
     private static byte[] Bytes<T>(T value)=>JsonSerializer.SerializeToUtf8Bytes(value);
     private static T Copy<T>(T value)=>JsonSerializer.Deserialize<T>(Bytes(value))!;
-    private static string Key(ulong account,ushort command,ByteString operation)=>$"{account}/{command}/{Convert.ToHexString(operation.Span)}";
+    internal static string Key(ulong account,ushort command,ByteString operation)=>$"{account}/{command}/{Convert.ToHexString(operation.Span)}";
     private static string RequestHash(IMessage message)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(SeaTrialCatalog.Version+"/round1/").Concat(message.ToByteArray()).ToArray()));
     private static void Operation(ByteString value){if(value.Length!=16)throw Reject(ResultCode.BadPayload,"Trial requires a16-byte operation identity.");}
     private static CommandRejectedException Reject(ResultCode code,string message)=>new(code,message);
-    private static ulong BattleId(ulong account,ByteString operation)
+    internal static ulong BattleId(ulong account,ByteString operation)
     {
         Span<byte> bytes=stackalloc byte[26];BinaryPrimitives.WriteUInt64LittleEndian(bytes,account);BinaryPrimitives.WriteUInt16LittleEndian(bytes[8..],33);operation.Span.CopyTo(bytes[10..]);
         var result=BinaryPrimitives.ReadUInt64LittleEndian(SHA256.HashData(bytes));return result!=0?result:throw new InvalidDataException("Trial actual operation produced zero battle identity.");

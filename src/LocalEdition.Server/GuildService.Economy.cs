@@ -197,12 +197,35 @@ public sealed partial class GuildService
         { RewardType = reward.RewardType, DefinitionId = reward.DefinitionId, Quantity = checked(reward.Quantity * quantity) };
     private static void Debit(EnterWorldResponse world, IEnumerable<ResourceRewardSummary> costs)
     {
+        var totals = new Dictionary<uint, ulong>();
+        var order = new List<uint>();
         foreach (var cost in costs)
         {
-            var id = cost.RewardType switch { 95 => 3u, 57 => 57u, _ => throw new InvalidDataException("Guild source cost has no mapped actual wallet.") };
+            if (cost.Quantity == 0) continue;
+            var id = cost.RewardType switch { 95 or 51 or 3 => 3u, 57 => 57u, 52 or 2 => 2u, _ => throw new InvalidDataException("Guild source cost has no mapped actual wallet.") };
+            if (!totals.TryGetValue(id, out var prior))
+            {
+                order.Add(id);
+                totals[id] = cost.Quantity;
+            }
+            else
+            {
+                totals[id] = checked(prior + cost.Quantity);
+            }
+        }
+        foreach (var id in order)
+        {
             var balance = world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == id);
-            if (balance.Balance < cost.Quantity) throw Reject((ResultCode)32, $"Actual currency{id} balance is insufficient for this guild operation.");
-            balance.Balance -= cost.Quantity;
+            if (balance.Balance < totals[id])
+            {
+                var label = id switch { 57u => "公会贡献", 3u => "钻石", 2u => "魂币", _ => $"货币{id}" };
+                throw Reject((ResultCode)32, $"斗罗，您的{label}不足，无法完成支付");
+            }
+        }
+        foreach (var id in order)
+        {
+            var balance = world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == id);
+            balance.Balance -= totals[id];
         }
     }
 }

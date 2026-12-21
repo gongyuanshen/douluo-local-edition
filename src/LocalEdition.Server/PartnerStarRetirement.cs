@@ -36,7 +36,7 @@ public static class PartnerStarRetirement
         var hash = FormationReceiptPolicy.Hash(original);
         if (!hash.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Partner star retirement requires the exact selected save SHA256.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, clock);
         var (stars, linked, operationCount) = store.ReadUnsettledProjection(data =>
             (CountLiveStars(data), data.FormationReceiptAudit?.CrossFoundation is not null || data.FormationReceiptAudit?.CrossHomeZone is not null, data.Operations.Count));
         if (stars == 0) return new(0, null, hash);

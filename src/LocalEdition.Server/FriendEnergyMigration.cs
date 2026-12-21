@@ -39,7 +39,8 @@ public static class FriendEnergyMigration
             throw new InvalidDataException("Friend energy backup pair differs from the complete original input.");
         var ids = data.Accounts.Where(row => row.World is not null).Select(row => row.AccountId).Order().ToArray();
         // This offline entry has no WorldService to bind the store's real expiry handlers.
-        var businessClock = new MigrationClock(now);
+        var businessClock = MigrationStoreLoader.CreateFixedClock(now);
+        MigrationStoreLoader.BindTemporaryVipClock(store, businessClock);
         _ = new TemporaryVipService(store, businessClock);
         if (hasTimedDress)
         {
@@ -62,10 +63,6 @@ public static class FriendEnergyMigration
         return new(true, backup, ids);
     }
 
-    private sealed class MigrationClock(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
     private static void ValidateBefore(SaveData data, TaskCatalog tasks, DateTimeOffset now)
     {
         FormationReceiptPolicy.RequireCurrent(data); _ = WorldPublicationPolicy.RequireActive(data); ForbiddenService.RequireCurrent(data); ForbiddenFriendService.ValidateShape(data);

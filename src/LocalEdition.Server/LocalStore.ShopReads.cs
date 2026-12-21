@@ -16,20 +16,21 @@ public sealed partial class LocalStore
 
         (DateTimeOffset? VipAt, DateTimeOffset? DressAt, T? Result) Probe(SaveData data)
         {
+            var state = _published;
             DateTimeOffset? vipAt = null, dressAt = null;
             if (data.TemporaryVipActivation is not null)
             {
                 var at = TemporaryVipBusinessTime();
-                TemporaryVipService.ValidateBusinessTime(data, at);
+                TemporaryVipService.ValidateBusinessTime(data, at, state.ValidatedTemporaryVipReady);
                 if (TemporaryVipService.HasDue(data, at)) return (at, null, null);
                 vipAt = at;
             }
 
-            bool timedDress = data.Accounts.Any(account => account.DressState?.Timed is not null);
-            if (timedDress || (vipAt.HasValue && _timedDressClock is not null))
+            bool timedDress = state.HasTimedDress;
+            if (timedDress || (vipAt.HasValue && Volatile.Read(ref _timedDressClock) is not null))
             {
-                var at = _timedDressBoundaryAt ?? TimedDressBusinessTime();
-                if (timedDress && HasTimedDressExpiry(at)) return (vipAt, at, null);
+                var at = _timedDressBoundaryAt ?? TimedDressBusinessTime(timedDress);
+                if (timedDress && HasTimedDressExpiry(state, at)) return (vipAt, at, null);
                 dressAt = at;
             }
 

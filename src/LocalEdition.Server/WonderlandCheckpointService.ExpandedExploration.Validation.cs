@@ -8,20 +8,12 @@ namespace LocalEdition.Server;
 
 public sealed partial class WonderlandCheckpointService
 {
-    private static void ValidateExplorationOperation(OperationRecord record,string key,ushort command)
+    private static WonderlandCheckpointRole ValidateExplorationOperation(OperationRecord record,string key,ushort command)
     {
         if(record.ReceiptFormat==ExpandedExplorationVersion || record.WonderlandCheckpointTransaction?.SourceSha256==WonderlandCheckpointCatalog.RegionsSourceSha256)
-            ValidateExpandedExplorationOperation(record,key,command);
-        else ValidateLegacyExplorationOperation(record,key,command);
+            return ValidateExpandedExplorationOperation(record,key,command);
+        return ValidateLegacyExplorationOperation(record,key,command);
     }
-
-    private static ExplorationStep ReplayExplorationForVersion(OperationRecord record,ExplorationAction action,EnterWorldResponse world,
-        WonderlandCheckpointRole progress,ByteString operationId,DateTimeOffset now,WonderlandExplorationFact evidence)=>record.ReceiptFormat switch
-    {
-        ExplorationVersion=>ReplayExploration(action,world,progress,operationId,now,evidence),
-        ExpandedExplorationVersion=>ReplayExpandedExploration(action,world,progress,operationId,now,evidence),
-        _=>throw new InvalidDataException("Unknown exact exploration receipt version.")
-    };
 
     private static ExplorationStep ReplayExpandedExploration(ExplorationAction action, EnterWorldResponse world, WonderlandCheckpointRole progress,
         ByteString operationId, DateTimeOffset now, WonderlandExplorationFact original)
@@ -40,7 +32,7 @@ public sealed partial class WonderlandCheckpointService
         return step;
     }
 
-    private static void ValidateExpandedExplorationOperation(OperationRecord record, string key, ushort command)
+    private static WonderlandCheckpointRole ValidateExpandedExplorationOperation(OperationRecord record, string key, ushort command)
     {
         var fact = record.WonderlandCheckpointTransaction ?? throw new InvalidDataException("Exploration receipt lost its complete before-source transaction.");
         if (record.ReceiptFormat != ExpandedExplorationVersion || fact.SourceSha256 != WonderlandCheckpointCatalog.RegionsSourceSha256 || fact.Exploration is null || fact.Battle is not null ||
@@ -58,6 +50,7 @@ public sealed partial class WonderlandCheckpointService
             fact.BeforeProgress.Box4Claimed && fact.BeforeProgress.Completed < 4 || fact.BeforeProgress.Box8Claimed && fact.BeforeProgress.Completed < 8 ||
             fact.BeforeProgress.Box10Claimed && fact.BeforeProgress.Completed < 10)
             throw new InvalidDataException("Exploration before-account or exact checkpoint progress is invalid.");
+        CheckRegionalProgress(fact.BeforeProgress);
         CheckExplorationProgress(fact.BeforeProgress.Exploration, fact.AccountId);
         var world = WorldService.ReadSavedWorld(before);
         if (world.Ready.ServerTimeMs != (ulong)record.CommittedAtMs || before.ObservedWorldInteractionAtMs > (ulong)record.CommittedAtMs)
@@ -70,6 +63,7 @@ public sealed partial class WonderlandCheckpointService
             reply.Grant.SoulBoneUpserts.Count != 0 || reply.Grant.GrantedHeroes.Count != 0 || reply.Grant.GrantedEquipment.Count != 0 ||
             !reply.ResultJson.Equals(ExpandedExplorationResult(action.Action, false, step.After, world, now, step.ExpeditionId, fact.Exploration.GatheringBefore)))
             throw new InvalidDataException("Exploration frozen source costs/RNG/rewards/projection disagree with its actual feature response.");
+        return step.After;
     }
 
     private static void CheckExplorationProgress(WonderlandExplorationProgress? progress, ulong owner)

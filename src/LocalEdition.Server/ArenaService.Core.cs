@@ -24,7 +24,7 @@ public sealed partial class ArenaService
     }
     private static void ValidateCoreActors(AccountRecord owner,DungeonBattleActorSnapshot[] actors)
     {
-        var expected=owner.SoulCore is {} core?new SoulCoreBattleBase(SoulCoreBattleBase.CurrentVersion,SoulCoreCatalog.SourceSha256,owner.AccountId,core.Sequence,core.BattleBaseId,
+        var expected=owner.SoulCore is {} core?new SoulCoreBattleBase(SoulCoreBattleBase.CurrentVersion,core.SourceSha256,owner.AccountId,core.Sequence,core.BattleBaseId,
             SoulCoreCatalog.FrozenBattleBaseResource(core.BattleBaseId)??throw new InvalidDataException("Arena source Core base is unknown.")):null;
         expected?.Validate();if(actors.Any(x=>x.SoulCoreBase!=expected))throw new InvalidDataException("Arena source actor base differs from its actual frozen account/generation.");
     }

@@ -21,7 +21,7 @@ public static class FunAnswerMigration
         var at = now.ToUnixTimeMilliseconds();
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || at <= 0)
             throw new InvalidDataException("Quiz activation requires the exact current pair and timestamp.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         _ = WorldPublicationPolicy.RequireActive(before);
         FormationReceiptPolicy.RequireCurrent(before);

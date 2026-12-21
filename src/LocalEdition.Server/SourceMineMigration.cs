@@ -12,7 +12,7 @@ public static class SourceMineMigration
         var at = now.ToUnixTimeMilliseconds();
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || at <= 0)
             throw new InvalidDataException("Source-mine activation requires exact current SHA256 and positive clock.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var data = store.Read();
         _ = WorldPublicationPolicy.RequireActive(data);
         var audit = data.FormationReceiptAudit!;

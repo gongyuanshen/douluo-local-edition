@@ -47,12 +47,20 @@ public sealed class NormalShopCatalog
         redRuntime.OfferId = red.OfferId; redRuntime.Reward = red.Reward.Clone(); redRuntime.SortWeight = red.SortWeight;
         redRuntime.Costs.Clear(); redRuntime.Costs.Add(red.Costs.Select(row => row.Clone()));
         offers.Add(red.OfferId, new(redRuntime, [], [], RedPartnerExchangeVersion, HorseShopCatalog.SourceSha256));
+        var extendedCold=cores.IsExtended
+            ? DLHH.Protocol.Catalog.V1.ShopCatalog.Parser.ParseFrom(Hh6SoulCoreShopCatalog.ReadVerifiedShopCatalog(catalogRoot))
+            : cold;
         foreach(var row in cores.ScoreOffers.Values)
         {
-            var exact=cold.Offers.Single(x=>x.OfferId==row.OfferId);
-            if(exact.OriginalShopType!=19||exact.Costs.Count!=1||exact.Costs[0].RewardType!=89||exact.Costs[0].DefinitionId!=0||exact.Costs[0].Quantity!=row.Price||exact.Reward.RewardType!=4||exact.Reward.DefinitionId!=row.DefinitionId||exact.Reward.Quantity!=1||exact.DailyLimit!=row.DailyLimit||exact.MinimumPlayerLevel!=0||exact.Condition!=0||exact.TotalLimit!=0||exact.SortWeight!=row.SortWeight||exact.PriceSchedule.Count!=0)throw new InvalidDataException("Existing original52 score-shop row differs from complete source economics.");
+            var isLegacyOffer=SoulCoreCatalog.IsLegacyScoreOffer(row.OfferId);
+            var exact=(isLegacyOffer?cold:extendedCold).Offers.Single(x=>x.OfferId==row.OfferId);
+            if(exact.OriginalShopType!=19||exact.Costs.Count!=1||exact.Costs[0].RewardType!=89||exact.Costs[0].DefinitionId!=0||exact.Costs[0].Quantity!=row.Price||exact.Reward.RewardType!=4||exact.Reward.DefinitionId!=row.DefinitionId||exact.Reward.Quantity!=1||exact.DailyLimit!=row.DailyLimit||exact.MinimumPlayerLevel!=0||exact.Condition!=0||exact.TotalLimit!=0||exact.SortWeight!=row.SortWeight||exact.PriceSchedule.Count!=0)throw new InvalidDataException("SoulCore score-shop row differs from complete source economics.");
+            if(!isLegacyOffer&&(exact.ShopKey!="soul-battle-store"||exact.Tab!=(row.OfferId<=1019060?4u:5u)))throw new InvalidDataException($"SoulCore extended score-shop row {row.OfferId} tab or shopKey differs.");
             var runtime=new ShopRuntimeOffer{OfferId=exact.OfferId,Reward=exact.Reward.Clone(),Enabled=true,ShopKey=exact.ShopKey,OriginalShopType=exact.OriginalShopType,Tab=exact.Tab,SortWeight=exact.SortWeight,MinimumPlayerLevel=exact.MinimumPlayerLevel,Condition=exact.Condition,DailyLimit=exact.DailyLimit,TotalLimit=exact.TotalLimit};
-            runtime.Costs.Add(exact.Costs.Select(x=>x.Clone()));offers.Add(row.OfferId,new(runtime,[],[],SoulCoreCatalog.Version,SoulCoreCatalog.SourceSha256));
+            runtime.Costs.Add(exact.Costs.Select(x=>x.Clone()));
+            var offerVersion=isLegacyOffer?SoulCoreCatalog.LegacyVersion:SoulCoreCatalog.Version;
+            var offerSha=isLegacyOffer?SoulCoreCatalog.LegacySourceSha256:SoulCoreCatalog.SourceSha256;
+            offers.Add(row.OfferId,new(runtime,[],[],offerVersion,offerSha));
         }
         foreach (var (id, row) in new ForbiddenShopCatalog(catalogRoot).Offers)
         {
@@ -71,7 +79,7 @@ public sealed class NormalShopCatalog
             if (cold.Offers.Any(existing => existing.OfferId == row.Runtime.OfferId) || !offers.TryAdd(row.Runtime.OfferId, row))
                 throw new InvalidDataException($"Temporary VIP supply offer {row.Runtime.OfferId} collides with an existing source offer.");
         }
-        foreach (var row in PermanentDressSupplyCatalog.Shared.Offers)
+        foreach (var row in PermanentDressSupplyCatalog.Shared.AllOffers)
             if (cold.Offers.Any(x => x.OfferId == row.Runtime.OfferId) || !offers.TryAdd(row.Runtime.OfferId, row))
                 throw new InvalidDataException("Permanent dress supply offer collision.");
         foreach (var row in TimedDressSupplyCatalog.Offers)
@@ -99,7 +107,7 @@ public sealed class NormalShopCatalog
             (version == AncientDragonShopCatalog.Version && sourceSha256 == AncientDragonShopCatalog.SourceSha256) ||
             (version == LuckyDrawSupplyCatalog.Version && sourceSha256 == LuckyDrawSupplyCatalog.SourceSha256) ||
             (version == TimedDressSupplyCatalog.Version && sourceSha256 == TimedDressSupplyCatalog.SourceSha256) ||
-            (version == PermanentDressSupplyCatalog.Version && sourceSha256 == PermanentDressSupplyCatalog.SourceSha256) ||
+            (version == PermanentDressSupplyCatalog.Version && PermanentDressSupplyCatalog.IsAcceptedSourceSha256(sourceSha256)) ||
             (version == TemporaryVipSupplyCatalog.Version && sourceSha256 == TemporaryVipSupplyCatalog.SourceSha256) ||
             (version == LegacyVersion && sourceSha256 == LegacyManifestSha256) ||
             (version == HorseShopCatalog.Version && sourceSha256 == HorseShopCatalog.SourceSha256) ||

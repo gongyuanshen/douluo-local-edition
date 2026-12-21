@@ -35,6 +35,7 @@ public sealed partial class InventoryService
         _items = _randomBoxes.Items.Definitions.ToDictionary(item => item.DefinitionId);
         foreach(var definition in new SixBoxDependencyCatalog(catalogRoot).Definitions) _items.Add(definition.DefinitionId,definition.Clone());
         foreach(var definition in new TitleSourceGiftCatalog(catalogRoot).Definitions) _items.Add(definition.DefinitionId,definition.Clone());
+        foreach(var definition in new Hh6SelectedItemCatalog(catalogRoot).Definitions) _items.Add(definition.DefinitionId,definition.Clone());
         foreach(var definition in DivineWingSourceCatalog.Shared.ExtraDefinitions) _items.Add(definition.DefinitionId,definition.Clone());
         _items.Add(WonderlandMediumResourcePackCatalog.ItemId,WonderlandMediumResourcePackCatalog.Definition());
         _game = ClientGameCatalog.Parser.ParseFrom(_resources.ReadCatalog("GameCatalog.bytes"));

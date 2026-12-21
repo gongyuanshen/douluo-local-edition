@@ -15,7 +15,7 @@ public sealed partial class BeastService
     {
         if (data.Beasts is null)
         {
-            if (data.Accounts.Any(account => account.BeastDay is not null || account.World is not null &&
+            if (data.Accounts.Any(account => account.BeastDay is not null || account.BeastAutoSettings is not null || account.World is not null &&
                 EnterWorldResponse.Parser.ParseFrom(account.World).Wallet.Baseline.Currencies.Any(row => row.CurrencyId == 9)))
                 throw new InvalidDataException("Beast account state or attempts exist without the shared activation.");
             return;
@@ -30,9 +30,12 @@ public sealed partial class BeastService
         {
             if (account.World is null)
             {
-                if (account.BeastDay is not null) throw new InvalidDataException("A roleless account has beast participation state.");
+                if (account.BeastDay is not null || account.BeastAutoSettings is not null) throw new InvalidDataException("A roleless account has beast participation state.");
                 continue;
             }
+            if (account.BeastAutoSettings is { } autoSettings &&
+                (autoSettings.Strength is not { Length: 3 } || autoSettings.Strength.Any(value => value is not (0 or 1))))
+                throw new InvalidDataException($"Account {account.AccountId} has invalid beast auto-kill settings.");
             var day = account.BeastDay;
             if (day is null || day.RuleVersion != BeastCatalog.Version || day.SourceSha256 != BeastCatalog.ManifestSha256 ||
                 !ValidDay(day.BusinessDay) || day.ClaimedMeritIds is null || day.ShopDailyPurchases is null || day.ShopLifetimePurchases is null ||

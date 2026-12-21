@@ -21,6 +21,12 @@ public sealed class FormationCatalog
                     affinity.GetProperty("requiredDefinitionIds").EnumerateArray().Select(id => id.GetUInt32()).ToArray(),
                     affinity.GetProperty("attributes").EnumerateObject().ToDictionary(value => value.Name, value => value.Value.GetDecimal())))
                 .ToArray());
+        foreach (var rainbowId in new[] { DivinitySourceCatalog.MaleRainbowDefinitionId, DivinitySourceCatalog.FemaleRainbowDefinitionId })
+        {
+            var fallbackId = DivinitySourceCatalog.GrowthFallbackDefinition(rainbowId);
+            _factions.Add(rainbowId, _factions[fallbackId]);
+            _affinities.Add(rainbowId, _affinities[fallbackId]);
+        }
     }
 
     public uint Faction(uint definitionId) => _factions[definitionId];

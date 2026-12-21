@@ -15,7 +15,7 @@ namespace LocalEdition.Server;
 public sealed record HeroMirrorQuote(string Version, ulong AccountId, ulong SourceId, uint SourceDefinitionId, uint TargetDefinitionId, long ExpiresAtMs, string Fingerprint);
 
 // B08 189/190: original MirrorManager.lua rules. The copy keeps every cultivation level and swaps HeroDefinitionId in place.
-public sealed class HeroMirrorService(LocalStore store, TimeProvider clock, HeroDevelopmentService heroes, HeroGrowth growth)
+public sealed partial class HeroMirrorService(LocalStore store, TimeProvider clock, HeroDevelopmentService heroes, HeroGrowth growth)
 {
     public const string Version = "hero-mirror-v1";
     public const string Kind = "HeroMirror";
@@ -35,7 +35,13 @@ public sealed class HeroMirrorService(LocalStore store, TimeProvider clock, Hero
     {
         var data = store.Read();
         var now = clock.GetUtcNow();
-        var plan = Quote(data, accountId, request.SourceHeroInstanceId, request.TargetHeroDefinitionId, now);
+        var (account, world, _, partners, _) = heroes.ReadRole(data, accountId, projectionTime: now);
+        var plan = Quote(account, world, partners, request.SourceHeroInstanceId, request.TargetHeroDefinitionId, Version);
+        return Preview(data, plan, now, Version);
+    }
+
+    private PreviewHeroMirrorResponse Preview(SaveData data, Plan plan, DateTimeOffset now, string version)
+    {
         var source = plan.Hero.Clone();
         var sourceState = plan.Partners.States.Single(x => x.HeroInstanceId == source.HeroInstanceId).Clone();
         // Preview only projects on a detached copy; shortages are shown by the client, the charge happens on confirm.
@@ -43,7 +49,7 @@ public sealed class HeroMirrorService(LocalStore store, TimeProvider clock, Hero
         catch (Exception error) when (error is InvalidDataException or ArgumentOutOfRangeException or KeyNotFoundException)
         { throw Reject(ResultCode.RequestConflict, "目标魂师无法承接当前培养，不能镜像：" + error.Message); }
         var target = All(plan.World).Single(x => x.HeroInstanceId == source.HeroInstanceId);
-        var quote = new HeroMirrorQuote(Version, accountId, source.HeroInstanceId, plan.From.Id, plan.To.Id, now.AddMinutes(5).ToUnixTimeMilliseconds(), plan.Fingerprint);
+        var quote = new HeroMirrorQuote(version, plan.Account.AccountId, source.HeroInstanceId, plan.From.Id, plan.To.Id, now.AddMinutes(5).ToUnixTimeMilliseconds(), plan.Fingerprint);
         var payload = JsonSerializer.SerializeToUtf8Bytes(quote);
         var response = new PreviewHeroMirrorResponse
         {
@@ -70,11 +76,13 @@ public sealed class HeroMirrorService(LocalStore store, TimeProvider clock, Hero
             {
                 if (existing.ReceiptFormat != Version || existing.RequestSha256 != hash)
                     throw Reject(ResultCode.RequestConflict, "魂师镜像操作号已用于另一请求。");
-                return Replay(data, accountId, existing);
+                return Replay(data, accountId, existing) ??
+                    throw Reject(ResultCode.RequestConflict, "镜像已完成，魂师之后又有变化，请重新登录同步；不会重复扣费。");
             }
             var now = clock.GetUtcNow();
             var quote = ReadQuote(data, accountId, request.PreviewToken, now);
-            var plan = Quote(data, accountId, quote.SourceId, quote.TargetDefinitionId, now);
+            var (account, world, _, partners, _) = heroes.ReadRole(data, accountId, projectionTime: now);
+            var plan = Quote(account, world, partners, quote.SourceId, quote.TargetDefinitionId, quote.Version);
             if (plan.From.Id != quote.SourceDefinitionId || plan.Fingerprint != quote.Fingerprint)
                 throw Reject(ResultCode.RequestConflict, "魂师或镜像价格已变化，请重新预览。");
             var capture = PartnerInvestmentLedger.Capture(plan.Account, plan.Hero.HeroInstanceId, plan.World, plan.Partners);
@@ -95,30 +103,28 @@ public sealed class HeroMirrorService(LocalStore store, TimeProvider clock, Hero
         });
     }
 
-    private Plan Quote(SaveData data, ulong accountId, ulong sourceId, uint targetId, DateTimeOffset now)
+    private Plan Quote(AccountRecord account, EnterWorldResponse world, GetPartnerDevelopmentStateResponse partners,
+        ulong sourceId, uint targetId, string version)
     {
         var rules = _rules.Value;
-        var (account, world, _, partners, _) = heroes.ReadRole(data, accountId, projectionTime: now);
         var level = world.Profile.Baseline.Role.Level;
         if (level < rules.OpenLevel) throw Reject(ResultCode.RequestConflict, $"{rules.OpenLevel}级开启该功能");
         var hero = sourceId <= 1 ? null : All(world).SingleOrDefault(x => x.HeroInstanceId == sourceId);
         if (hero is null) throw Reject(ResultCode.BadPayload, "镜像来源魂师不存在。");
-        var lineup = world.Formation.Baseline.Formations.Single();
-        if (lineup.MainHeroInstanceIds.Contains(sourceId) || lineup.ReinforcementHeroInstanceIds.Contains(sourceId))
+        if (PartnerDevelopmentService.InFormation(world, sourceId))
             throw Reject(ResultCode.RequestConflict, "阵容和援助中的魂师不能镜像。");
         if (!rules.Partners.TryGetValue(hero.HeroDefinitionId, out var from) || from.Faction == 0)
             throw Reject(ResultCode.RequestConflict, "该魂师不能镜像。");
-        var eligible = hero.GoldAdvanced
-            ? level >= rules.GoldSourceOpenLevel && from.GoldFaceId > 0 && from.GoldModelId > 0
-            : from.Color == 5 || from.Color == 6 && level >= rules.RedSourceOpenLevel;
-        if (!eligible) throw Reject(ResultCode.RequestConflict, "该魂师当前不能镜像。");
-        if (!rules.Partners.TryGetValue(targetId, out var to) || to.Id == from.Id || to.Color != from.Color || to.Faction == 0 ||
-            hero.GoldAdvanced && (to.GoldFaceId == 0 || to.GoldModelId == 0))
+        if (!CanMirror(rules, hero, from, level)) throw Reject(ResultCode.RequestConflict, "该魂师当前不能镜像。");
+        if (!rules.Partners.TryGetValue(targetId, out var to) || !MatchesTarget(from, to, hero.GoldAdvanced))
             throw Reject(ResultCode.BadPayload, "镜像目标魂师无效。");
         if (from.Color == 5 && to.Faction != from.Faction && level < rules.CrossFactionOpenLevel)
             throw Reject(ResultCode.RequestConflict, $"{rules.CrossFactionOpenLevel}级后可以复制其他阵营的魂师");
-        if (partners.States.Single(x => x.HeroInstanceId == sourceId).TrainingPending is not null)
+        var state = partners.States.Single(x => x.HeroInstanceId == sourceId);
+        if (state.TrainingPending is not null)
             throw Reject(ResultCode.RequestConflict, "请先确认或放弃当前培养结果再镜像。");
+        if (version == BatchFeature && !PartnerDevelopmentService.Pristine(hero, state, account))
+            throw Reject(ResultCode.RequestConflict, "批量镜像只能选择1级未培养的魂师。");
         // MirrorManager.getMirrorCost: breakthrough + awakening same-name cards + 1, plus fengshen fragments.
         ulong copies = rules.BaseCopies, fragments = 0;
         for (uint next = 1; next <= hero.BreakthroughLevel; next++) copies = checked(copies + growth.Partners.Breakthrough(from.Id, next).PartnerCost);
@@ -148,7 +154,7 @@ public sealed class HeroMirrorService(LocalStore store, TimeProvider clock, Hero
             DebitCurrency(world, MartialSoulCurrency, plan.Diamonds, "武魂不足");
             if (plan.Essence > 0) { DebitItem(world, rules.RedEssenceItemId, plan.Essence, "红色魂师精华不足"); debited.Add(rules.RedEssenceItemId); }
         }
-        var nextAwakening = hero.AwakeningLevel < 70 && growth.Awakening.IsAvailable(plan.To.Id) ? growth.Awakening.Level(plan.To.Id, hero.AwakeningLevel + 1) : null;
+        var nextAwakening = hero.AwakeningLevel < AwakeningCatalog.MaximumLevel && growth.Awakening.IsAvailable(plan.To.Id) ? growth.Awakening.Level(plan.To.Id, hero.AwakeningLevel + 1) : null;
         hero.HeroDefinitionId = plan.To.Id;
         for (var index = 0; index < hero.AwakeningItemIds.Count; index++)
             if (hero.AwakeningItemIds[index] != 0)
@@ -172,14 +178,13 @@ public sealed class HeroMirrorService(LocalStore store, TimeProvider clock, Hero
         return grant;
     }
 
-    private static ConfirmHeroMirrorResponse Replay(SaveData data, ulong accountId, OperationRecord record)
+    private static ConfirmHeroMirrorResponse? Replay(SaveData data, ulong accountId, OperationRecord record)
     {
         var response = ConfirmHeroMirrorResponse.Parser.ParseFrom(record.Response);
         var account = WorldService.RequireAccount(data, accountId); var world = WorldService.ReadSavedWorld(account);
         var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState!);
         var hero = All(world).SingleOrDefault(x => x.HeroInstanceId == response.Hero.HeroInstanceId);
-        if (hero is null || hero.HeroDefinitionId != response.Hero.HeroDefinitionId)
-            throw Reject(ResultCode.RequestConflict, "镜像已完成，魂师之后又有变化，请重新登录同步；不会重复扣费。");
+        if (hero is null || hero.HeroDefinitionId != response.Hero.HeroDefinitionId) return null;
         response.Replayed = true; response.Hero = hero.Clone();
         response.Development = partners.States.Single(x => x.HeroInstanceId == hero.HeroInstanceId).Clone();
         response.Grant.CurrencyBalances.Clear();
@@ -196,7 +201,7 @@ public sealed class HeroMirrorService(LocalStore store, TimeProvider clock, Hero
         if (bytes.Length <= 32 || !CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(data.TicketSigningKey, bytes.AsSpan(0, bytes.Length - 32)), bytes.AsSpan(bytes.Length - 32)))
             throw Reject(ResultCode.BadPayload, "魂师镜像预览签名无效。");
         var quote = JsonSerializer.Deserialize<HeroMirrorQuote>(bytes.AsSpan(0, bytes.Length - 32)) ?? throw Reject(ResultCode.BadPayload, "魂师镜像预览内容无效。");
-        if (quote.Version != Version || quote.AccountId != accountId || quote.ExpiresAtMs <= now.ToUnixTimeMilliseconds())
+        if (quote.Version is not (Version or BatchFeature) || quote.AccountId != accountId || quote.ExpiresAtMs <= now.ToUnixTimeMilliseconds())
             throw Reject(ResultCode.RequestConflict, "魂师镜像预览已过期，请重新预览。");
         return quote;
     }
@@ -219,9 +224,16 @@ public sealed class HeroMirrorService(LocalStore store, TimeProvider clock, Hero
         };
     }
 
+    private static bool CanMirror(Rules rules, HeroSummary hero, Partner from, uint level) => hero.GoldAdvanced
+        ? level >= rules.GoldSourceOpenLevel && from.GoldFaceId > 0 && from.GoldModelId > 0
+        : from.Color == 5 || from.Color == 6 && level >= rules.RedSourceOpenLevel;
+
+    private static bool MatchesTarget(Partner from, Partner to, bool gold) =>
+        to.Id != from.Id && to.Color == from.Color && to.Faction != 0 && (!gold || to.GoldFaceId > 0 && to.GoldModelId > 0);
+
     // Test/inspection hook: same-color mirror targets for a source definition.
     public uint[] Targets(uint sourceDefinitionId) => _rules.Value.Partners.TryGetValue(sourceDefinitionId, out var from)
-        ? _rules.Value.Partners.Values.Where(x => x.Id != from.Id && x.Color == from.Color && x.Faction != 0).Select(x => x.Id).Order().ToArray() : [];
+        ? _rules.Value.Partners.Values.Where(x => MatchesTarget(from, x, false)).Select(x => x.Id).Order().ToArray() : [];
     public bool IsSource(uint definitionId) => _rules.Value.Partners.TryGetValue(definitionId, out var row) && row.Faction != 0;
 
     internal static void ValidateCommitted(OperationRecord record, ByteString operationId)

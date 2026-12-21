@@ -122,7 +122,7 @@ public sealed partial class ArenaService
             if (GodReplay(data, key, request, out var old))
             {
                 var replay = BuyGodKingMatchCountResponse.Parser.ParseFrom(old!.Response); replay.Replayed = true;
-                replay.State = GodKingProjection(data, data.GodKing!, account, world, now, false); _rewards.Reconcile(replay.Grant, world); account.World = world.ToByteArray(); return replay;
+                replay.State = GodKingProjection(data, data.GodKing!, account, world, now, false, liveTitles: true); _rewards.Reconcile(replay.Grant, world); account.World = world.ToByteArray(); return replay;
             }
             account.World = world.ToByteArray(); var before = GodCopy(data.GodKing!); var frozen = Copy(account); var inputs = SoulCoreBattleRoleInputs.Capture(data, account);
             var response = ApplyGodPurchase(data, data.GodKing!, account, world, request, now); account.World = world.ToByteArray();
@@ -152,7 +152,7 @@ public sealed partial class ArenaService
             if (GodReplay(data, key, request, out var old))
             {
                 var replay = ClaimGodKingDailyRewardResponse.Parser.ParseFrom(old!.Response); replay.Replayed = true;
-                replay.State = GodKingProjection(data, data.GodKing!, account, world, now, false); _rewards.Reconcile(replay.Grant, world); account.World = world.ToByteArray(); return replay;
+                replay.State = GodKingProjection(data, data.GodKing!, account, world, now, false, liveTitles: true); _rewards.Reconcile(replay.Grant, world); account.World = world.ToByteArray(); return replay;
             }
             account.World = world.ToByteArray(); var before = GodCopy(data.GodKing!); var frozen = Copy(account); var inputs = SoulCoreBattleRoleInputs.Capture(data, account);
             var response = ApplyGodClaim(data, data.GodKing!, account, world, now); account.World = world.ToByteArray();

@@ -140,12 +140,16 @@ public sealed partial class DragonTreasureService
                 : (false, false);
 
             var samples = new List<DragonTreasureRngSample>();
+            var beforeHighEntered = FindSavedWindow(account.DragonTreasure, curWindow.WindowId)?.HighRankEntered ?? false;
+            var hallTop50 = rankActive && !beforeHighEntered && EliteRankPowerGate.IsInHallOfFameTop50(data, accountId);
             var response = Reduce(account, request, now, _catalog, _rewards.Value,
                 (kind, step, upper) => Sample(_random, samples, kind, step, upper),
                 out var diamondCost,
                 trackRankTimestamp: rankActive,
                 normalRankClaimable: retNormalClaimable,
-                highRankClaimable: retHighClaimable);
+                highRankClaimable: retHighClaimable,
+                allowHighRankEntry: hallTop50);
+            var latchedHighRank = !beforeHighEntered && (account.DragonTreasure?.Current.HighRankEntered ?? false);
 
             var afterBytes = SerializeAccount(account);
             var responseBytes = response.ToByteArray();
@@ -166,7 +170,8 @@ public sealed partial class DragonTreasureService
                 BeforeReceiptSha256 = beforeReceiptSha,
                 RankRuleVersion = rankActive ? RankVersion : null,
                 ReturnedNormalRankClaimable = retNormalClaimable,
-                ReturnedHighRankClaimable = retHighClaimable
+                ReturnedHighRankClaimable = retHighClaimable,
+                HighRankEntryAllowed = latchedHighRank
             };
             var record = new OperationRecord
             {
@@ -192,7 +197,8 @@ public sealed partial class DragonTreasureService
         out ulong diamondCost,
         bool trackRankTimestamp = false,
         bool normalRankClaimable = false,
-        bool highRankClaimable = false)
+        bool highRankClaimable = false,
+        bool allowHighRankEntry = false)
     {
         var nowMs = now.ToUnixTimeMilliseconds();
         if (nowMs <= 0)
@@ -254,7 +260,8 @@ public sealed partial class DragonTreasureService
                     state.Current.PointsReachedAtMs,
                     state.Current.NormalRankClaimed,
                     state.Current.HighRankClaimed,
-                    state.Current.RankClaimAtMs);
+                    state.Current.RankClaimAtMs,
+                    state.Current.HighRankEntered);
                 archivedWindows = [.. state.ArchivedWindows, archived];
                 activeWindow = NewWindowState(catalog, window, nowMs);
             }
@@ -329,6 +336,8 @@ public sealed partial class DragonTreasureService
                 activeWindow.DrawCount = checked(activeWindow.DrawCount + drawRule.Quantity);
                 if (trackRankTimestamp)
                     activeWindow.PointsReachedAtMs = nowMs;
+                if (allowHighRankEntry && !activeWindow.HighRankEntered && activeWindow.Points >= DragonTreasureWireSchema.HighRankThreshold)
+                    activeWindow.HighRankEntered = true;
                 if (drawRule.ActivatesChest)
                     activeWindow.ChestReady = true;
                 break;
@@ -598,7 +607,7 @@ public sealed partial class DragonTreasureService
             after.AccountId != receipt.AccountId ||
             mutation.Replayed ||
             mutation.State is null ||
-            (receipt.RankRuleVersion is null && (mutation.State.NormalRankClaimable || mutation.State.HighRankClaimable || receipt.ReturnedNormalRankClaimable || receipt.ReturnedHighRankClaimable)) ||
+            (receipt.RankRuleVersion is null && (mutation.State.NormalRankClaimable || mutation.State.HighRankClaimable || receipt.ReturnedNormalRankClaimable || receipt.ReturnedHighRankClaimable || receipt.HighRankEntryAllowed)) ||
             (receipt.RankRuleVersion is not null && receipt.RankRuleVersion != RankVersion) ||
             mutation.State.NormalRankClaimable != receipt.ReturnedNormalRankClaimable ||
             mutation.State.HighRankClaimable != receipt.ReturnedHighRankClaimable ||
@@ -676,7 +685,8 @@ public sealed partial class DragonTreasureService
         PointsReachedAtMs = source.PointsReachedAtMs,
         NormalRankClaimed = source.NormalRankClaimed,
         HighRankClaimed = source.HighRankClaimed,
-        RankClaimAtMs = source.RankClaimAtMs
+        RankClaimAtMs = source.RankClaimAtMs,
+        HighRankEntered = source.HighRankEntered
     };
 
     private static AccountRecord RequireRoleAccount(SaveData data, ulong accountId)

@@ -10,7 +10,7 @@ public static class TemporaryVipMigration
         using var lease = LocalStore.AcquireWriterLease(path);
         var raw = File.ReadAllBytes(path); var at = now.ToUnixTimeMilliseconds();
         if (FormationReceiptPolicy.Hash(raw) != expectedSha256 || at <= 0) throw new InvalidDataException("Temporary-VIP activation requires exact current SHA256 and a positive clock.");
-        var store = LocalStore.Open(path); var data = store.Read();
+        var store = MigrationStoreLoader.OpenForMigration(path, now); var data = store.Read();
         _ = WorldPublicationPolicy.RequireActive(data);
         if (data.TemporaryVipActivation is not null) return new(false, null);
         if (data.FormationReceiptAudit is null || data.Operations.Values.Any(record => record.CommittedAtMs > at) ||

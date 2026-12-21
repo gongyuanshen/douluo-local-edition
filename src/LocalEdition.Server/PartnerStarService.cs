@@ -113,7 +113,8 @@ public sealed class PartnerStarService
                         throw new InvalidDataException("Partner star retirement did not settle the exact unsettled owned star costs.");
                 }
                 foreach(var hero in after)Check(hero);
-                foreach(var removed in before.Where(x=>after.All(y=>y.HeroInstanceId!=x.HeroInstanceId)))state.Remove(removed.HeroInstanceId);
+                var afterIds=after.Select(y=>y.HeroInstanceId).ToHashSet();
+                foreach(var removed in before)if(!afterIds.Contains(removed.HeroInstanceId))state.Remove(removed.HeroInstanceId);
             }
             if(record.PartnerRecovery is{} recovery)
             {

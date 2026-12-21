@@ -38,47 +38,56 @@ public sealed class FoeInvasionBattleCatalog
         var formations = data.GetProperty("formations");
         var monsters = data.GetProperty("monsters");
         var fusion = binding.RootElement.GetProperty("fusion");
+        BattleCombatant BuildFoeActor(JsonElement raw, int index, ulong? maxHpOverride = null, ulong? atkOverride = null, ulong? defOverride = null, ulong? mdefOverride = null)
+        {
+            var id = U(raw,"defineid");
+            uint position = checked((uint)index + 7);
+            var list = raw.GetProperty("skilllist");
+            var normal = skills[U(list,"1")];
+            var ultimate = skills[U(list,"2")];
+            var physical = U(raw,"occupation") is 1 or 3;
+            var faction = U(raw,"faction");
+            var identity = U(raw,"bothmark");
+            uint[] partners = [];
+            BattleSkillDefinition? combined = null, super = null;
+            if (list.TryGetProperty("3", out var third))
+            {
+                var composition = fusion.GetProperty(raw.GetProperty("skills").GetString()!);
+                identity = U(composition,"identity");
+                partners = composition.GetProperty("partners").EnumerateArray().Select(x => x.GetUInt32()).ToArray();
+                combined = skills[third.GetUInt32()];
+                super = skills[U(list,"4")];
+            }
+            var hero = new HeroSummary {
+                HeroInstanceId = position, HeroDefinitionId = id, Level = 1, DestinyLevel = 1,
+                // LocalBattle's MonsterDefine actor builder floors both maxhp and starting hp.
+                Health = maxHpOverride ?? checked((ulong)decimal.Floor(Number(raw,"maxhp"))),
+                Attack = atkOverride ?? raw.GetProperty("atk").GetUInt64(), PhysicalDefense = defOverride ?? raw.GetProperty("def").GetUInt64(),
+                MagicDefense = mdefOverride ?? raw.GetProperty("mdef").GetUInt64(), AdvancedAttributesConfirmed = true,
+                DodgePartsPerMillion = Ppm(raw,"dodge"), CriticalChancePartsPerMillion = Ppm(raw,"crichance"),
+                AntiCriticalChancePartsPerMillion = Ppm(raw,"anticrichance"), DamageAddPartsPerMillion = Ppm(raw,"damadd"),
+                DamageReducePartsPerMillion = Ppm(raw,"hurtsub")
+            };
+            var set = new BattlePartnerSkillSet(id, faction, physical, Array.AsReadOnly(partners), normal, ultimate, combined) { SuperCombined = super };
+            return new BattleCombatant(hero, position, faction, U(raw,"modelID"), U(raw,"color"), physical, set,
+                checked((int)U(raw,"anger")), 0, new(checked((int)U(raw,"maxanger")),4,2),
+                checked((long)Ppm(raw,"hit") - 1_000_000), identity, U(raw,"isboss") == 1)
+            { FoeSource = this, SuperCombinedActivation = super is null ? BattleSuperCombinedActivation.NotApplicable : BattleSuperCombinedActivation.Enabled };
+        }
         foreach (var foe in data.GetProperty("foes").EnumerateArray())
         {
             var slots = formations.GetProperty(foe.GetProperty("team").GetRawText());
-            _teams.Add(U(foe,"id"), slots.EnumerateArray().Select((slot, index) =>
-            {
-                var raw = monsters.GetProperty(slot.GetRawText());
-                var id = U(raw,"defineid");
-                uint position = checked((uint)index + 7);
-                var list = raw.GetProperty("skilllist");
-                var normal = skills[U(list,"1")];
-                var ultimate = skills[U(list,"2")];
-                var physical = U(raw,"occupation") is 1 or 3;
-                var faction = U(raw,"faction");
-                var identity = U(raw,"bothmark");
-                uint[] partners = [];
-                BattleSkillDefinition? combined = null, super = null;
-                if (list.TryGetProperty("3", out var third))
-                {
-                    var composition = fusion.GetProperty(raw.GetProperty("skills").GetString()!);
-                    identity = U(composition,"identity");
-                    partners = composition.GetProperty("partners").EnumerateArray().Select(x => x.GetUInt32()).ToArray();
-                    combined = skills[third.GetUInt32()];
-                    super = skills[U(list,"4")];
-                }
-                var hero = new HeroSummary {
-                    HeroInstanceId = position, HeroDefinitionId = id, Level = 1, DestinyLevel = 1,
-                    // LocalBattle's MonsterDefine actor builder floors both maxhp and starting hp.
-                    Health = checked((ulong)decimal.Floor(Number(raw,"maxhp"))),
-                    Attack = raw.GetProperty("atk").GetUInt64(), PhysicalDefense = raw.GetProperty("def").GetUInt64(),
-                    MagicDefense = raw.GetProperty("mdef").GetUInt64(), AdvancedAttributesConfirmed = true,
-                    DodgePartsPerMillion = Ppm(raw,"dodge"), CriticalChancePartsPerMillion = Ppm(raw,"crichance"),
-                    AntiCriticalChancePartsPerMillion = Ppm(raw,"anticrichance"), DamageAddPartsPerMillion = Ppm(raw,"damadd"),
-                    DamageReducePartsPerMillion = Ppm(raw,"hurtsub")
-                };
-                var set = new BattlePartnerSkillSet(id, faction, physical, Array.AsReadOnly(partners), normal, ultimate, combined) { SuperCombined = super };
-                return new BattleCombatant(hero, position, faction, U(raw,"modelID"), U(raw,"color"), physical, set,
-                    checked((int)U(raw,"anger")), 0, new(checked((int)U(raw,"maxanger")),4,2),
-                    checked((long)Ppm(raw,"hit") - 1_000_000), identity, U(raw,"isboss") == 1)
-                { FoeSource = this, SuperCombinedActivation = super is null ? BattleSuperCombinedActivation.NotApplicable : BattleSuperCombinedActivation.Enabled };
-            }).ToArray());
+            _teams.Add(U(foe,"id"), slots.EnumerateArray().Select((slot, index) => BuildFoeActor(monsters.GetProperty(slot.GetRawText()), index)).ToArray());
         }
+        foreach (var foe in EliteChapterExtension.Rows("foes"))
+        {
+            _teams.Add(U(foe,"id"), foe.GetProperty("slots").EnumerateArray().Select((slot, index) => BuildFoeActor(
+                monsters.GetProperty(slot.GetProperty("templateMonsterId").GetRawText()), index,
+                slot.GetProperty("maxhp").GetUInt64(), slot.GetProperty("atk").GetUInt64(),
+                slot.GetProperty("def").GetUInt64(), slot.GetProperty("mdef").GetUInt64())).ToArray());
+        }
+        if (_teams.Count != 384)
+            throw new InvalidDataException("Foe invasion combat closure must preserve all 384 encounters across chapters 12001–12128.");
     }
 
     public BattleCombatant[] Enemies(uint foeId) =>

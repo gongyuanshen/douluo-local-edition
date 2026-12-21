@@ -20,12 +20,20 @@ internal static class PartnerDisposalPreviewScope
 
     internal static Target[] Targets(AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,ulong[] ids)
     {
-        var owned=world.Heroes.SelectMany(block=>block.BaselineChunk.Heroes).Where(hero=>ids.Contains(hero.HeroInstanceId))
-            .ToDictionary(hero=>hero.HeroInstanceId);
+        var idSet = ids.ToHashSet();
+        var owned = new Dictionary<ulong, DLHH.Protocol.Formation.V1.HeroSummary>(idSet.Count);
+        foreach (var block in world.Heroes)
+            foreach (var hero in block.BaselineChunk.Heroes)
+                if (idSet.Contains(hero.HeroInstanceId))
+                    owned.Add(hero.HeroInstanceId, hero);
+        var states = new Dictionary<ulong, PartnerDevelopmentState>(idSet.Count);
+        foreach (var state in partners.States)
+            if (idSet.Contains(state.HeroInstanceId))
+                states.Add(state.HeroInstanceId, state);
         return ids.Select(id=>{
             var hero=owned[id];
             return new Target(id,hero.Level,hero.Experience,hero.RecoveryBlocked,hero.SpecialTrainingLocked,
-                PartnerInvestmentLedger.History(account,world,partners,id));
+                PartnerInvestmentLedger.History(account,hero,states[id]));
         }).ToArray();
     }
 

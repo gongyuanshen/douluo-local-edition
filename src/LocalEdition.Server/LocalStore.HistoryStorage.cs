@@ -16,6 +16,13 @@ public sealed partial class LocalStore
 
     private static readonly JsonSerializerOptions MinifiedSaveJson = new(SaveWriteJson) { WriteIndented = false };
 
+    internal static void ExpandHistorySnapshotToStream(ReadOnlyMemory<byte> compact, HistorySnapshotDictionary dictionary, bool minified, Stream destination)
+    {
+        var data = JsonSerializer.Deserialize<SaveData>(compact.Span, HistoryOptions(dictionary))
+            ?? throw new InvalidDataException("History checkpoint does not contain a save.");
+        JsonSerializer.Serialize(destination, data, minified ? MinifiedSaveJson : SaveWriteJson);
+    }
+
     internal static byte[] ExpandHistorySnapshot(ReadOnlyMemory<byte> compact, HistorySnapshotDictionary dictionary, bool minified)
     {
         var data = JsonSerializer.Deserialize<SaveData>(compact.Span, HistoryOptions(dictionary))
@@ -36,15 +43,21 @@ public sealed partial class LocalStore
             RequireNoPendingCrossBatch(_path, _data);
             var authority = _data.FormationReceiptAuthority
                 ?? throw new InvalidDataException("History storage requires an existing independent formation authority.");
+            if (pack)
+            {
+                var (sha, _, minified) = InspectPersistedSnapshotLocked();
+                if (sha != portableSha)
+                    throw new InvalidDataException("History storage requires the exact verified portable backup.");
+                var dictionary = HistorySnapshotDictionary.Build(_data);
+                ReadOnlyMemory<byte> encoded = RenderSnapshot(_data, 1024 * 1024, HistoryOptions(dictionary));
+                return SaveCheckpointStorage.StageHistoryRoot(_path, _checkpoints, authority, dictionary, encoded, portableSha, minified, _data.FormationReceiptAudit?.CrossFoundation?.Zones);
+            }
             var before = ExportPersistedSnapshot();
             if (FormationReceiptPolicy.Hash(before) != portableSha)
                 throw new InvalidDataException("History storage requires the exact verified portable backup.");
-            var dictionary = pack ? HistorySnapshotDictionary.Build(_data) : null;
-            ReadOnlyMemory<byte> encoded = dictionary is null ? before :
-                RenderSnapshot(_data, 1024 * 1024, HistoryOptions(dictionary));
             // Explicit restore also writes compact standard JSON. Preserve its physical portable bytes.
-            bool minified = before.Length > 1 && before[1] == (byte)'"';
-            return SaveCheckpointStorage.StageHistoryRoot(_path, _checkpoints, authority, dictionary, encoded, portableSha, minified, _data.FormationReceiptAudit?.CrossFoundation?.Zones);
+            bool unpackedMinified = before.Length > 1 && before[1] == (byte)'"';
+            return SaveCheckpointStorage.StageHistoryRoot(_path, _checkpoints, authority, null, before, portableSha, unpackedMinified, _data.FormationReceiptAudit?.CrossFoundation?.Zones);
         }
     }
 }

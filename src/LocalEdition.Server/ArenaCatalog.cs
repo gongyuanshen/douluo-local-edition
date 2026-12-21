@@ -66,6 +66,11 @@ public sealed class ArenaCatalog
             .Concat(CardPools.SelectMany(row => row.Branches).Select(row => new ResourceRewardSummary { RewardType = row.RewardType, DefinitionId = row.DefinitionId, Quantity = row.Quantity == 0 ? 500 : row.Quantity })));
         using var formation = JsonDocument.Parse(Read(catalogRoot, "formation-catalog.json", "5AB72898C14C304E0234AE624A5DB244CB2F3A272E48B31FDE17CE3001DDB1BD"));
         _portraits = formation.RootElement.GetProperty("partners").EnumerateArray().ToDictionary(r => U(r, "definitionId"), r => (r.GetProperty("name").GetString()!, U(r, "faceId"), U(r, "upFaceId"), U(r, "color"), r.GetProperty("breakthroughFaces").EnumerateArray().Select(x => x.GetUInt32()).ToArray(), U(r, "occupation")));
+        foreach (var (rainbowId, name) in new[] { (DivinitySourceCatalog.MaleRainbowDefinitionId, "主将男(彩)"), (DivinitySourceCatalog.FemaleRainbowDefinitionId, "主将女(彩)") })
+        {
+            var fallback = _portraits[DivinitySourceCatalog.GrowthFallbackDefinition(rainbowId)];
+            _portraits.Add(rainbowId, (name, fallback.Face, fallback.Up, DivinitySourceCatalog.RainbowProtagonistQuality, fallback.Breakthrough, fallback.Occupation));
+        }
     }
     public ArenaCardPool Pool(uint level) => CardPools.Last(row => row.MinimumLevel <= level);
     public static uint NpcLevel(ulong identity)

@@ -22,7 +22,7 @@ public static class SeaTrialMigration
         var original=File.ReadAllBytes(target);
         if(FormationReceiptPolicy.Hash(original)!=expectedSha256||now.ToUnixTimeMilliseconds()<=0)
             throw new InvalidDataException("Trial explicit activation requires the exact current SHA256 and a positive timestamp.");
-        var store=LocalStore.Open(target);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
+        var store=MigrationStoreLoader.OpenForMigration(target,now);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
         if(before.PublicationState is null)throw new InvalidDataException("Trial requires the previously reviewed explicit world-publication activation.");
         if(before.SeaTrialRuleVersion==SeaTrialCatalog.Version)
         {

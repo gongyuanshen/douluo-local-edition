@@ -14,7 +14,7 @@ using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
-public sealed class PeakArenaService
+public sealed partial class PeakArenaService
 {
     private const string AutomaticSignupKeyPrefix = "peakarena/auto-signup/";
     private const string AutomaticSignupSource = "server-arena-top10-v1";
@@ -279,7 +279,7 @@ public sealed class PeakArenaService
         return response;
     }
 
-    // 215 GetPeakArenaReplay (Fix #4: BattleResult with empty StateOps, zero top-level Events)
+    // 215 GetPeakArenaReplay: return persisted PeakArenaReplayStateOps and deterministically backfill legacy saves with empty StateOps.
     public GetPeakArenaReplayResponse GetReplay(uint callerZoneId, ulong callerRoleAccountId, GetPeakArenaReplayRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.MatchId))
@@ -306,8 +306,19 @@ public sealed class PeakArenaService
             };
         });
         if (frozen is null) return new GetPeakArenaReplayResponse { Available = false, MatchId = request.MatchId };
+        var playerOne = ArenaPlayer.Parser.ParseFrom(frozen.First);
+        var playerTwo = ArenaPlayer.Parser.ParseFrom(frozen.Second);
         var battleResult = BattleResult.Parser.ParseFrom(frozen.Battle);
-        battleResult.StateOps = ByteString.Empty;
+        if (battleResult.StateOps.IsEmpty)
+        {
+            battleResult.StateOps = BuildReplayStateOps(
+                frozen.SeasonId,
+                frozen.MatchId,
+                frozen.WinnerCrossId,
+                frozen.PlayerOneWon,
+                playerOne,
+                playerTwo).ToByteString();
+        }
         return new GetPeakArenaReplayResponse
         {
             Available = true,
@@ -315,10 +326,48 @@ public sealed class PeakArenaService
             MatchId = frozen.MatchId,
             WinnerPlayerId = frozen.WinnerCrossId,
             PlayerOneWon = frozen.PlayerOneWon,
-            PlayerOne = ArenaPlayer.Parser.ParseFrom(frozen.First),
-            PlayerTwo = ArenaPlayer.Parser.ParseFrom(frozen.Second),
+            PlayerOne = playerOne,
+            PlayerTwo = playerTwo,
             BattleResult = battleResult
         };
+    }
+
+    internal static PeakArenaReplayStateOps BuildReplayStateOps(
+        string seasonId,
+        string matchId,
+        ulong winnerCrossId,
+        bool playerOneWon,
+        ArenaPlayer playerOne,
+        ArenaPlayer playerTwo) =>
+        new()
+        {
+            SeasonId = seasonId,
+            MatchId = matchId,
+            WinnerPlayerId = winnerCrossId,
+            PlayerOne = playerOne.Clone(),
+            PlayerTwo = playerTwo.Clone(),
+            Available = true,
+            PlayerOneWon = playerOneWon
+        };
+
+    private static BattleResult BuildPeakReplayEnvelope(
+        string seasonId,
+        string matchId,
+        ulong winnerCrossId,
+        bool playerOneWon,
+        P3cParticipantSnapshot first,
+        P3cParticipantSnapshot second,
+        DungeonBattleRun run)
+    {
+        var br = ArenaService.BuildStandaloneBattleEnvelope(run);
+        br.StateOps = BuildReplayStateOps(
+            seasonId,
+            matchId,
+            winnerCrossId,
+            playerOneWon,
+            ArenaPlayer.Parser.ParseFrom(first.ArenaPlayerBytes),
+            ArenaPlayer.Parser.ParseFrom(second.ArenaPlayerBytes)).ToByteString();
+        return br;
     }
 
     // 232 SettlePeakArena
@@ -806,8 +855,14 @@ public sealed class PeakArenaService
             if (eliminatedBand != 9999u)
                 season.Registrants[loserId].FinalRankBand = eliminatedBand;
 
-            var br = ArenaService.BuildStandaloneBattleEnvelope(run);
-            br.StateOps = ByteString.Empty;
+            var br = BuildPeakReplayEnvelope(
+                season.SeasonId,
+                m.MatchId,
+                m.WinnerCrossId,
+                p1Won,
+                r1.FrozenSnapshot,
+                r2.FrozenSnapshot,
+                run);
             m.FrozenBattleResultBytes = br.ToByteArray();
         }
     }
@@ -1266,8 +1321,14 @@ public sealed class PeakArenaService
         };
 
         proto.RankRewards.Add(PeakArenaCatalog.BuildProtocolRankRewards());
-        foreach (var ch in cross.PeakArena!.Champions)
+        foreach (var ch in cross.PeakArena!.Champions.OrderBy(c => c.SeasonIndex))
             proto.Champions.Add(ArenaPlayer.Parser.ParseFrom(ch.ArenaPlayerBytes));
+
+        uint scopeZoneCount = checked((uint)_host.Zones.Count);
+        uint registrationRankLimit = _host.Zones.Any(z => z.ZoneId == zoneId)
+            ? PeakArenaCatalog.MaxArenaSignupRank
+            : 0u;
+        LocalEdition.PlayerActions.PeakArenaWire.AttachRegistrationMeta(proto, registrationRankLimit, scopeZoneCount);
 
         if (season is not null)
         {
@@ -1680,9 +1741,14 @@ public sealed class PeakArenaService
             var second = season.Registrants[match.PlayerTwoCrossId].FrozenSnapshot;
             var run = battles.Simulate(KnockoutSeed(season.SeasonId, match.MatchId), first.BattleActors, second.BattleActors);
             bool firstWon = PlayerOneWins(run.Script.Completion);
-            var expected = ArenaService.BuildStandaloneBattleEnvelope(run).ToByteArray();
-            if (match.FrozenBattleResultBytes is null || !expected.AsSpan().SequenceEqual(match.FrozenBattleResultBytes) ||
-                match.PlayerOneWon != firstWon || match.WinnerCrossId != (firstWon ? match.PlayerOneCrossId : match.PlayerTwoCrossId))
+            ulong expectedWinner = firstWon ? match.PlayerOneCrossId : match.PlayerTwoCrossId;
+            var expectedWithStateOps = BuildPeakReplayEnvelope(
+                season.SeasonId, match.MatchId, expectedWinner, firstWon, first, second, run).ToByteArray();
+            var expectedLegacy = ArenaService.BuildStandaloneBattleEnvelope(run).ToByteArray();
+            if (match.FrozenBattleResultBytes is null ||
+                (!expectedWithStateOps.AsSpan().SequenceEqual(match.FrozenBattleResultBytes) &&
+                 !expectedLegacy.AsSpan().SequenceEqual(match.FrozenBattleResultBytes)) ||
+                match.PlayerOneWon != firstWon || match.WinnerCrossId != expectedWinner)
                 throw new InvalidDataException($"PeakArena match {match.MatchId} does not replay from its frozen battle sources.");
         }
     }

@@ -7,7 +7,7 @@ public static class GuildBossMigration
     {
         path=Path.GetFullPath(path);using var lease=LocalStore.AcquireWriterLease(path);var bytes=File.ReadAllBytes(path);
         if(FormationReceiptPolicy.Hash(bytes)!=expectedSha256 || now.ToUnixTimeMilliseconds()<=0)throw new InvalidDataException("Boss activation requires exact current save SHA256 and positive clock.");
-        var store=LocalStore.Open(path);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
+        var store=MigrationStoreLoader.OpenForMigration(path,now);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
         if(before.GuildBoss is not null){GuildBossService.ValidateState(before);return new(false,null);}
         if(before.Guilds is null || before.GuildEconomy is null || before.GuildResearch is null || before.GuildDungeon is null)throw new InvalidDataException("Activate organization/economy/research/dungeon before Boss.");
         if(before.Operations.Values.Any(GuildBossService.IsReceipt) || before.Accounts.Any(account=>account.GuildBossRuleVersion is not null))throw new InvalidDataException("Boss activation cannot relabel existing history.");

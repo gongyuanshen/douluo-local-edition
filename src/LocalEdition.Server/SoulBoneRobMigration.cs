@@ -16,7 +16,7 @@ public static class SoulBoneRobMigration
         var catalog = new SoulBoneRobCatalog(catalogRoot);
         var path = Path.GetFullPath(args[1]);
         using var lease = LocalStore.AcquireWriterLease(path);
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path);
         if (store.Read().SoulBoneRob is not null)
         {
             SoulBoneRobService.RequireCurrent(store.Read());
@@ -39,6 +39,7 @@ public static class SoulBoneRobMigration
         var snapshot = store.Read();
         if (snapshot.SoulBoneRob is not null) { SoulBoneRobService.RequireCurrent(snapshot); return null; }
         catalog.ValidateSource();
+        MigrationStoreLoader.BindTemporaryVipClock(store, clock);
         var beforeHash = Convert.ToHexString(SHA256.HashData(store.ExportSnapshot()));
         return store.Commit(data =>
         {

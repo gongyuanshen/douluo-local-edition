@@ -123,11 +123,18 @@ public sealed partial class ArenaService
         Enroll(data, account, world, now.ToUnixTimeMilliseconds());
         RecruitService.Settle(world.Shop.Baseline, now);
         var response = new ListArenaRankingsResponse { State = Projection(data, account, world, true, now, equipmentKeys, selfActors) };
-        response.Rankings.Add(data.Arena!.Ranks.Where(p => p.Key <= 1000).OrderBy(p => p.Key).Select(p => Player(data, p.Value, p.Key, false, now, equipmentKeys)));
+        response.Rankings.Add(data.Arena!.Ranks.Where(p => p.Key <= 1000).OrderBy(p => p.Key)
+            .Select(p => WithLiveRankingTitle(data, Player(data, p.Value, p.Key, false, now, equipmentKeys), now)));
         account.Arena!.RankingCandidates = data.Arena.Ranks.Where(p => p.Key <= 1000).ToDictionary(p => p.Key, p => p.Value);
         account.World = world.ToByteArray();
         return response;
     });
+    private static ArenaPlayer WithLiveRankingTitle(SaveData data, ArenaPlayer player, DateTimeOffset now)
+    {
+        if (!player.Robot)
+            player.ActiveTitleId = TitleService.RankingTitleId(data, Account(data, player.PlayerId), now);
+        return player;
+    }
     public GetPublicPlayerFormationResponse Formation(ulong accountId, GetPublicPlayerFormationRequest request) => _store.CommitWithBattleEquipmentOwners((data, equipmentKeys) =>
     {
         if (request.TargetZoneId != 0 && request.TargetZoneId != _homeZoneId || request.TargetRank == 0 || !request.TargetRobot && request.TargetPlayerId == 0)
@@ -195,42 +202,45 @@ public sealed partial class ArenaService
     private ArenaPlayer Player(SaveData data, ArenaSeat seat, uint rank, bool lineup, DateTimeOffset now,
         Func<ulong,IReadOnlyList<string>>? equipmentKeys = null)
     {
-        if (seat.Robot)
-        {
-            var actors = _catalog.NpcActors(seat.Identity);
-            var main = actors.First();
-            var value = new ArenaPlayer
-            {
-                PlayerId = seat.Identity,
-                Robot = true,
-                Rank = rank,
-                Name = _catalog.NpcName(seat.Identity),
-                Level = ArenaCatalog.NpcLevel(seat.Identity),
-                ModelId = main.ModelId,
-                AvatarId = _catalog.MonsterAppearance(main.Hero.HeroDefinitionId).Icon,
-                Quality = main.DisplayQuality,
-                CombatPower = actors.Aggregate(0uL, (n, a) => checked(n + a.Hero.CombatPower)),
-                ZoneId = _homeZoneId,
-                ZoneName = _homeZoneName
-            };
-            if (lineup)
-                value.Lineup.Add(actors.Select(actor => new ArenaLineupMember
-                {
-                    Position = actor.Position - 6,
-                    Hero = actor.Hero.Clone(),
-                    ModelId = actor.ModelId,
-                    AvatarId = _catalog.MonsterAppearance(actor.Hero.HeroDefinitionId).Icon,
-                    Quality = actor.DisplayQuality,
-                    DisplayName = _catalog.MonsterAppearance(actor.Hero.HeroDefinitionId).Name,
-                    Faction = actor.Faction,
-                    Occupation = _catalog.MonsterAppearance(actor.Hero.HeroDefinitionId).Occupation,
-                    SkillIds = { SkillIds(actor) }
-                }));
-            return value;
-        }
+        if (seat.Robot) return NpcPlayer(seat, rank, lineup, _catalog.NpcActors(seat.Identity));
         var account = Account(data, seat.Identity);
         var world = World(account);
-        return PlayerForWorld(data, account, world, rank, lineup, now, equipmentKeys: equipmentKeys?.Invoke(account.AccountId));
+        var player = PlayerForWorld(data, account, world, rank, lineup, now, equipmentKeys: equipmentKeys?.Invoke(account.AccountId));
+        if (lineup) PublishGear(player, world);
+        return player;
+    }
+    private ArenaPlayer NpcPlayer(ArenaSeat seat, uint rank, bool lineup, IReadOnlyList<BattleCombatant> actors)
+    {
+        var main = actors.First();
+        var value = new ArenaPlayer
+        {
+            PlayerId = seat.Identity,
+            Robot = true,
+            Rank = rank,
+            Name = _catalog.NpcName(seat.Identity),
+            Level = ArenaCatalog.NpcLevel(seat.Identity),
+            ModelId = main.ModelId,
+            AvatarId = _catalog.MonsterAppearance(main.Hero.HeroDefinitionId).Icon,
+            Quality = main.DisplayQuality,
+            CombatPower = actors.Aggregate(0uL, (n, a) => checked(n + a.Hero.CombatPower)),
+            ZoneId = _homeZoneId,
+            ZoneName = _homeZoneName
+        };
+        if (lineup)
+            value.Lineup.Add(actors.Select(actor => new ArenaLineupMember
+            {
+                Position = actor.Position - 6,
+                Hero = actor.Hero.Clone(),
+                ModelId = actor.ModelId,
+                AvatarId = _catalog.MonsterAppearance(actor.Hero.HeroDefinitionId).Icon,
+                Quality = actor.DisplayQuality,
+                DisplayName = _catalog.MonsterAppearance(actor.Hero.HeroDefinitionId).Name,
+                Faction = actor.Faction,
+                Occupation = _catalog.MonsterAppearance(actor.Hero.HeroDefinitionId).Occupation,
+                SkillIds = { SkillIds(actor) }
+            }));
+        if (lineup) PublishGear(value, null);
+        return value;
     }
     private ArenaPlayer PlayerForWorld(SaveData data, AccountRecord account, EnterWorldResponse world, uint rank, bool lineup, DateTimeOffset now,
         SoulCoreBattleRoleInputs.HistorySelection? history = null, IReadOnlyList<string>? equipmentKeys = null) =>

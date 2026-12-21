@@ -15,7 +15,7 @@ public static class TitleAcquisitionMigration
     {
         var path=Path.GetFullPath(targetPath);using var lease=LocalStore.AcquireWriterLease(path);var original=File.ReadAllBytes(path);
         if(!FormationReceiptPolicy.Hash(original).Equals(expectedSha256,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Title source activation current save SHA256 differs from explicit input.");
-        var store=LocalStore.Open(path);var data=store.Read();FormationReceiptPolicy.RequireCurrent(data);_=WorldPublicationPolicy.RequireActive(data);
+        var store=MigrationStoreLoader.OpenForMigration(path,now);var data=store.Read();FormationReceiptPolicy.RequireCurrent(data);_=WorldPublicationPolicy.RequireActive(data);
         if(data.FormationReceiptAudit!.Titles is null)throw new InvalidDataException("Title source policy requires explicit title/S02 activation first.");
         if(data.FormationReceiptAudit.TitleAcquisition is not null){TitleAcquisitionService.ValidateState(data);return new(false,null);}
         if(now.ToUnixTimeMilliseconds()<=0)throw new InvalidDataException("Title source activation requires positive time.");

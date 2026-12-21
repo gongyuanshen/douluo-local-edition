@@ -17,17 +17,6 @@ public sealed partial class WonderlandCheckpointService
     private sealed record ExplorationStep(WonderlandCheckpointRole After, ResourceRewardSummary[] Rewards,
         string? ExpeditionId, WonderlandExplorationDraw[] Draws);
 
-    private GetFeatureViewResponse GetLegacyExploration(ulong owner, GetFeatureViewRequest request)
-    {
-        var selected = ExplorationView(request);
-        return store.ReadActivityProjection(data =>
-        {
-            var (account, world) = RequireActive(data, owner);
-            var now = ReadClock(data, account, world, clock.GetUtcNow());
-            return new GetFeatureViewResponse { ProjectionJson = Bytes(ExplorationProjection(Role(data, owner), world, now, request.View, selected)) };
-        });
-    }
-
     public static void ValidateExplorationViewWire(GetFeatureViewRequest request, byte[] wire)
     {
         _ = ExplorationView(request);
@@ -40,48 +29,8 @@ public sealed partial class WonderlandCheckpointService
         if (!wire.AsSpan().SequenceEqual(request.ToByteArray())) throw Reject(ResultCode.BadPayload, "探索动作必须使用canonical protobuf。");
     }
 
-    private ExecuteFeatureActionResponse ExecuteLegacyExploration(ulong owner, ExecuteFeatureActionRequest request)
-    {
-        var action = ParseExplorationRequest(request); var key = Key(owner, request.OperationId);
-        var raw = request.ToByteArray(); var hash = FormationReceiptPolicy.Hash(raw);
-        return store.ResolveOrCommit(data =>
-        {
-            if (!data.Operations.TryGetValue(key, out var prior)) return null;
-            if (!IsExplorationReceipt(prior) || prior.RequestSha256 != hash)
-                throw Reject(ResultCode.RequestConflict, "探索操作编号已用于另一请求。");
-            ValidateOperation(prior, key, 259);
-            var (account, world) = RequireActive(data, owner);
-            var now = ReadClock(data, account, world, clock.GetUtcNow());
-            ResourceRecovery.Settle(world, now);
-            var reply = ExecuteFeatureActionResponse.Parser.ParseFrom(prior.Response);
-            rewards.Reconcile(reply.Grant, world);
-            using var original = JsonDocument.Parse(reply.ResultJson.ToByteArray());
-            var expedition = original.RootElement.GetProperty("expedition_id").GetString();
-            reply.ResultJson = ExplorationResult(action.Action, true, Role(data, owner), world, now, expedition);
-            return reply;
-        }, data =>
-        {
-            var (account, world) = RequireActive(data, owner);
-            var now = ReadClock(data, account, world, clock.GetUtcNow());
-            ResourceRecovery.Settle(world, now);
-            var progress = Role(data, owner); var before = Clone(account); before.World = world.ToByteArray();
-            var prefix = data.FormationReceiptAudit!;
-            var (reply, after, evidence) = ApplyExplorationStep(account, world, progress, action, request.OperationId, now, null);
-            account.World = world.ToByteArray();
-            var fact = new WonderlandCheckpointTransaction(owner, ExplorationSourceSha256, raw,
-                JsonSerializer.SerializeToUtf8Bytes(before), progress, prefix.CurrentReceipts.Length,
-                FormationReceiptPolicy.RegistryHash(prefix.CurrentReceipts), null, AccountHash(account), evidence);
-            var record = new OperationRecord { ReceiptFormat = ExplorationVersion, RequestSha256 = hash,
-                CommittedAtMs = now.ToUnixTimeMilliseconds(), Response = reply.ToByteArray(), WonderlandCheckpointTransaction = fact,
-                ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256 };
-            ValidateOperation(record, key, 259);
-            var state = data.WonderlandCheckpoints!;
-            data.WonderlandCheckpoints = Seal(data, state with { Roles = state.Roles.Select(row => row.AccountId == owner ? after : row).ToArray() });
-            data.Operations.Add(key, record); FormationReceiptPolicy.AddCurrent(data, key, record);
-            return reply;
-        });
-    }
-
+    // Historical EXP-local-v1 receipt replay only; live Regions 1..4 traffic is served by
+    // ExpandedExploration.cs (EXP-local-v2) and Regions.cs (WCP-local-v5).
     private (ExecuteFeatureActionResponse Reply, WonderlandCheckpointRole After, WonderlandExplorationFact Evidence)
         ApplyExplorationStep(AccountRecord account, EnterWorldResponse world, WonderlandCheckpointRole progress,
             ExplorationAction action, ByteString operationId, DateTimeOffset now, WonderlandExplorationFact? original)

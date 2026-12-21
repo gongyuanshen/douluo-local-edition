@@ -12,7 +12,7 @@ public static class ChatMigration
         using var lease = LocalStore.AcquireWriterLease(path); var original = File.ReadAllBytes(path);
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || now.ToUnixTimeMilliseconds() <= 0)
             throw new InvalidDataException("Chat activation requires the exact current save SHA256 and positive clock.");
-        var store = LocalStore.Open(path); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before);
+        var store = MigrationStoreLoader.OpenForMigration(path, now); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before);
         if (before.Chat is not null) { ChatService.ValidateState(before); return new(false, null); }
         if (before.FriendEnergy is null || before.Forbidden is null || before.Operations.Any(pair => ChatService.IsReceipt(pair.Value) || pair.Key.Split('/') is [_, "133", _]))
             throw new InvalidDataException("Chat activation requires real existing friendship/blacklists and a wholly empty unactivated chat domain.");

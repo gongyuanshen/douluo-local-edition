@@ -24,7 +24,8 @@ public static partial class DungeonBattleSimulation
         {
             if(defender.Hp==0 || defender.Input.SoulWeapon?.Skill is not { Kind:SoulWeaponPassiveKind.OnHitHeal } skill || !SoulWeaponRoll(defender,attacker,skill))return;
             Heal(defender,defender,skill.SkillId,BattleSkillEffectKind.Heal,
-                Whole(defender.Hero.Health*skill.MagnitudeBasisPoints/10000m),auditKind:"SoulWeaponOnHitHeal");
+                Whole(defender.Hero.Health*skill.MagnitudeBasisPoints/10000m),
+                auditKind:"SoulWeaponOnHitHeal",effectType:BattleEffectType.OnHitHeal,reactive:true);
         }
 
         private void SoulWeaponAttackAnger(Fighter actor)

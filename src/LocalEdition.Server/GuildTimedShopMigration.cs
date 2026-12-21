@@ -9,7 +9,7 @@ public static class GuildTimedShopMigration
     {
         path=Path.GetFullPath(path);using var lease=LocalStore.AcquireWriterLease(path);var bytes=File.ReadAllBytes(path);
         if(FormationReceiptPolicy.Hash(bytes)!=expectedSha256 || now.ToUnixTimeMilliseconds()<=0)throw new InvalidDataException("Timed shop activation requires the exact current save SHA256 and positive clock.");
-        var store=LocalStore.Open(path);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
+        var store=MigrationStoreLoader.OpenForMigration(path,now);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
         if(before.GuildTimedShop is not null) { GuildTimedShopService.ValidateState(before);return new(false,null); }
         if(before.Guilds is null || before.GuildEconomy is null || before.GuildResearch is null || before.GuildDungeon is null)throw new InvalidDataException("Activate original guild organization,economy,research and dungeon before timed shop.");
         if(before.Operations.Values.Any(GuildTimedShopService.IsReceipt) || before.Accounts.Any(account=>account.GuildTimedShopRuleVersion is not null))throw new InvalidDataException("Timed activation cannot relabel previous shop history.");

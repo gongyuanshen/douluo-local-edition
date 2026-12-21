@@ -19,7 +19,7 @@ public sealed partial class LocalStore
         lock (_gate)
         {
             CheckPredecessor();
-            predecessor = _snapshotVersion;
+            predecessor = _published.Version;
             result = Attempt(detach: true);
         }
 
@@ -30,14 +30,14 @@ public sealed partial class LocalStore
         lock (_gate)
         {
             CheckPredecessor();
-            if (!ReferenceEquals(predecessor, _snapshotVersion))
+            if (!ReferenceEquals(predecessor, _published.Version))
             {
                 // The accepted predecessor changed. Repeat the original operation, including its clocks
                 // and proof, against the now-current state under the gate so contention cannot starve it.
                 return Attempt(detach: false);
             }
 
-            _mutationOrCaptureActive = true;
+            Volatile.Write(ref _activeMutationThreadId, Environment.CurrentManagedThreadId);
             _activeDraft = ready.Draft;
             try
             {
@@ -48,16 +48,17 @@ public sealed partial class LocalStore
             finally
             {
                 _activeDraft = null;
-                _mutationOrCaptureActive = false;
+                Volatile.Write(ref _activeMutationThreadId, -1);
             }
         }
 
         void CheckPredecessor()
         {
-            if (_mutationOrCaptureActive)
+            if (IsCurrentThreadInMutationOrCapture())
                 throw new InvalidOperationException("A store mutation or publication capture cannot reenter another mutation/capture.");
-            ValidateAuthorityOnDisk();
-            RequireNoPendingCrossBatch(_path, _data);
+            var current = _published.Data;
+            ValidateAuthorityOnDisk(current);
+            RequireNoPendingCrossBatch(_path, current);
         }
 
         T Attempt(bool detach)
@@ -66,8 +67,9 @@ public sealed partial class LocalStore
             IReadOnlyList<string>? equipmentKeys = null;
             if (!HasAutomaticSettlementWorkLocked())
             {
-                equipmentKeys = EquipmentKeys(_data);
-                if (resolve(_data, equipmentKeys) is { } replay) return replay;
+                var current = _published.Data;
+                equipmentKeys = EquipmentKeys(current);
+                if (resolve(current, equipmentKeys) is { } replay) return replay;
             }
 
             HiddenWeaponProof? proof = null;

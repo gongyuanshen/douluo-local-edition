@@ -9,11 +9,14 @@ namespace LocalEdition.Server;
 
 public sealed partial class ForbiddenService
 {
-    private ForbiddenService(ForbiddenService actual, TimeProvider clock, Func<int, int> draw)
+    private ForbiddenService(ForbiddenService actual, TimeProvider clock, Func<int, int> draw,
+        ForbiddenAssistConfig? assistConfigOverride = null, bool? recordAssistRuleOverride = null)
     {
         store = actual.store; this.clock = clock; this.draw = draw; catalog = actual.catalog; rewards = actual.rewards;
         dungeon = actual.dungeon; growth = actual.growth; catalogRoot = actual.catalogRoot;
         forbiddenShop = actual.forbiddenShop;
+        assistConfig = assistConfigOverride ?? actual.assistConfig;
+        recordAssistRule = recordAssistRuleOverride ?? actual.recordAssistRule;
     }
     private sealed class ReceiptTime(long milliseconds) : TimeProvider
     { public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeMilliseconds(milliseconds); }
@@ -233,10 +236,17 @@ public sealed partial class ForbiddenService
         if (receipt.FriendsBefore is null)
             throw new InvalidDataException("Forbidden action lacks its actual frozen friendship qualification graph; unpublished earlier candidates are not silently upgraded.");
         var draws = new Queue<ForbiddenRandomDraw>(receipt.RandomDraws);
-        var replay = new ForbiddenService(this, new ReceiptTime(receipt.AtMs), maximum =>
-        { if (!draws.TryDequeue(out var next) || next.UpperBound != maximum) throw new InvalidDataException("Forbidden action source replay RNG intervals differ."); return next.Value; });
-        var account = Copy(receipt.BeforeAccount); var world = DLHH.Protocol.World.V1.EnterWorldResponse.Parser.ParseFrom(account.World);
         var request = DLHH.Protocol.ForbiddenLand.V1.ExecuteForbiddenLandActionRequest.Parser.ParseFrom(receipt.Request);
+        var isAssist = request.ActionCase == DLHH.Protocol.ForbiddenLand.V1.ExecuteForbiddenLandActionRequest.ActionOneofCase.OperatePatrol &&
+            request.OperatePatrol.Operation == DLHH.Protocol.ForbiddenLand.V1.OperateForbiddenLandPatrol.Types.Operation.AssistFriend;
+        var replayAssistConfig = isAssist
+            ? (receipt.AssistRule is { } savedRule ? ForbiddenAssistConfig.FromReceiptRule(savedRule) : ForbiddenAssistConfig.LegacyDefault)
+            : assistConfig;
+        var replayRecordAssist = !isAssist || receipt.AssistRule is not null;
+        var replay = new ForbiddenService(this, new ReceiptTime(receipt.AtMs), maximum =>
+        { if (!draws.TryDequeue(out var next) || next.UpperBound != maximum) throw new InvalidDataException("Forbidden action source replay RNG intervals differ."); return next.Value; },
+            replayAssistConfig, replayRecordAssist);
+        var account = Copy(receipt.BeforeAccount); var world = DLHH.Protocol.World.V1.EnterWorldResponse.Parser.ParseFrom(account.World);
         var detached = new SaveData { SchemaVersion = data.SchemaVersion, NextAccountId = data.NextAccountId, TicketSigningKey = data.TicketSigningKey,
             Accounts = [account, ..(receipt.AffectedAccounts ?? []).Select(row => Copy(row.Before))], Operations = [], Forbidden = NewWorld(), FormationReceiptAuthority = data.FormationReceiptAuthority };
         detached.Forbidden.Friends = JsonSerializer.Deserialize<ForbiddenFriendGraph>(JsonSerializer.SerializeToUtf8Bytes(receipt.FriendsBefore))!;

@@ -1,5 +1,7 @@
 using Google.Protobuf;
 using System.Diagnostics.Tracing;
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -50,6 +52,12 @@ public static class FormationReceiptPolicy
     public const string PartnerRefundFormat="personal-partner-actual-refund-v1";
     public const string AuthoritySuffix=".formation-authority";
     private const int NativeAuditForkMinReceipts = 400;
+    private sealed record VerifiedDigests(
+        FormationReceiptAuthority? Authority,
+        byte[]? AuthorityKey,
+        byte[] TicketKey,
+        Dictionary<string, (OperationRecord Record, string Sha256)> Entries);
+    private static readonly ConditionalWeakTable<SaveData, VerifiedDigests> VerifiedCommitDigests = new();
     public static string Identity(SaveData data)=>Hash(data.TicketSigningKey);
     public static string Hash(byte[] value)=>Convert.ToHexString(SHA256.HashData(value));
     public static string RecordHash(OperationRecord record)
@@ -108,7 +116,7 @@ public static class FormationReceiptPolicy
     internal static bool V1(OperationRecord record)=>record.ReceiptFormat is SoulToolService.Version or HiddenWeaponSourceCatalog.Version;
     internal static bool V2(OperationRecord record)=>record.ReceiptFormat is BeastService.CoreContextReceiptFormat or SoulBoneRobService.CoreContextReceiptFormat or ArenaService.CoreContextReceiptFormat or DungeonService.CoreContextReceiptFormat or SoulToolService.HeartContextReceiptFormat or HiddenWeaponService.HeartContextReceiptFormat or DivinityService.CoreContextReceiptFormat or SoulToolService.CoreContextReceiptFormat or HiddenWeaponService.CoreContextReceiptFormat or HeartMethodService.CoreContextReceiptFormat or ForbiddenShopCatalog.Version or DungeonService.PrivilegeSweepFormat or ForbiddenCatalog.Version or ForbiddenFriendService.Version or FriendEnergyMigration.Version or ForbiddenService.PatrolEventFormat or ForbiddenService.SweepRequestFormat or ForbiddenService.SweepStepFormat || SoulCoreService.IsReceipt(record);
     internal static bool V3(OperationRecord record)=>record.PartnerInvestment is not null || record.PartnerRecovery is not null || record.ReceiptFormat is SourceSalesFormat or PartnerRefundFormat or PartnerRecoveryService.Version;
-    private static bool Current(OperationRecord record)=>SocialMailService.IsReceipt(record)||CrossFoundationService.IsMirrorReceipt(record)||DragonTreasureService.IsRankReceipt(record)||SoulBoneRobService.IsPvpReceipt(record)||DragonTreasureService.IsReceipt(record)||FestivalActivityService.IsCurrentReceipt(record)||FestivalSendSupplyCatalog.IsReceipt(record)||FestivalPlayerSendService.IsSendReceipt(record)||FestivalPlayerSendService.IsCandyUseReceipt(record)||LuckyDrawSupplyCatalog.IsReceipt(record)||LuckyDrawService.IsReceipt(record)||LuckyDrawService.IsBoxUseReceipt(record)||record.LuckyDrawStageDrop is not null||TimedDressSupplyCatalog.IsReceipt(record)||PermanentDressSupplyCatalog.IsReceipt(record)||TemporaryVipSupplyCatalog.IsReceipt(record)||LevelGiftService.IsDiamondReceipt(record)||PremiumRouletteService.IsWeekendDiamondReceipt(record)||UserBarrageService.IsReceipt(record)||TemporaryVipService.IsReceipt(record)||PremiumRouletteService.IsWeekendReceipt(record)||FieldFightService.IsReceipt(record)||WonderlandCheckpointService.IsReceipt(record)||SevenDayRebateService.IsReceipt(record)||SourceMineService.IsReceipt(record)||ClaimCenterService.IsReceipt(record)||ZeroPurchaseService.IsReceipt(record)||OpeningFundService.IsReceipt(record)||MonthCardService.IsReceipt(record)||VoucherRedemptionService.IsReceipt(record)||VoucherCampaignService.IsReceipt(record)||VoucherCommerceService.IsReceipt(record)||PrivilegeInvestmentService.IsReceipt(record)||NightMarketVoucherService.IsReceipt(record)||NightMarketBuffService.IsReceipt(record)||NightMarketService.IsReceipt(record)||FunAnswerService.IsReceipt(record)||HorseRacingService.IsReceipt(record)||HorseRacingService.IsPhase2Receipt(record)||ArenaService.IsPeakRoadReceipt(record)||DailyDungeonService.IsReceipt(record)||SausageFeastService.IsReceipt(record)||LevelGiftService.IsExchangeReceipt(record)||PremiumRouletteService.IsReceipt(record)||SignInAdvancedMigration.IsReceipt(record)||ForbiddenDailyMigration.IsClaimReceipt(record)||DragonLegendService.IsReceipt(record)||GroupDupService.IsReceipt(record)||CrossGroupDupService.IsLeaderReceipt(record)||GuildWarService.IsReceipt(record)||GuildBossRewardService.IsReceipt(record)||GuildBossService.IsReceipt(record)||GuildDungeonResetService.IsReceipt(record)||GuildDungeonTreasureService.IsReceipt(record)||GuildDungeonChapterRewardService.IsReceipt(record)||GuildTimedShopService.IsReceipt(record)||GuildDungeonService.IsReceipt(record)||GuildResearchService.IsReceipt(record)||record.GuildResearchContext is not null||record.GuildResearchIncome is not null||GuildService.IsEconomyReceipt(record)||GuildService.IsReceipt(record)||ChatService.IsReceipt(record)||record.GodKingReceipt is not null||record.ReceiptFormat is ArenaService.GodKingReceiptFormat or ArenaService.GodKingEventFormat||ArenaService.IsRulerReceipt(record)||record.ReceiptFormat==WorldBossService.ReceiptFormat||record.ReceiptFormat is DressService.Version or DressService.TimedUseFormat or DressService.TimedEventFormat||record.DressBattleVersion is not null||record.ReceiptFormat==SoulWeaponService.Version||record.SoulWeaponBattleVersion is not null||record.ReceiptFormat==DivineWingService.Version||record.DivineWingBattleVersion is not null||record.ReceiptFormat==AncientRuinsService.ReceiptFormat||V2(record)||V3(record)||SeaTrialService.IsReceipt(record)||RecruitU06Service.IsReceipt(record)||TitleService.IsReceipt(record)||record.TitleReceipt is not null||record.ReceiptFormat==TitleService.BadgeReceiptFormat||record.TitleBadgeReceipt is not null||record.TitleEconomy is not null||record.TitleContext is not null||record.TitleAcquisitionWin is not null||record.TitleAcquisitionReceipt is not null||record.ReceiptFormat==TitleAcquisitionService.ReceiptFormat||record.ReceiptFormat==MineService.ReceiptFormat||record.MineReceipt is not null||record.ReceiptFormat==MineService.WeeklyFormat||record.MineWeeklyReceipt is not null||CrossFieldFightService.IsHomeReceipt(record)||record.P3cHomeCrossReceipt is not null||PeakArenaService.IsHomeReceipt(record)||CrossServerHegemonyService.IsHomeReceipt(record);
+    private static bool Current(OperationRecord record)=>ShrekAcademyService.IsReceipt(record)||LuckyCarnivalService.IsReceipt(record)||TianMaRacingService.IsReceipt(record)||HeroAwakeningService.IsResetReceipt(record)||SoulSpiritService.IsBatchReceipt(record)||SocialMailService.IsReceipt(record)||CrossFoundationService.IsMirrorReceipt(record)||DragonTreasureService.IsRankReceipt(record)||SoulBoneRobService.IsPvpReceipt(record)||DragonTreasureService.IsReceipt(record)||FestivalActivityService.IsCurrentReceipt(record)||FestivalSendSupplyCatalog.IsReceipt(record)||FestivalPlayerSendService.IsSendReceipt(record)||FestivalPlayerSendService.IsCandyUseReceipt(record)||LuckyDrawSupplyCatalog.IsReceipt(record)||LuckyDrawService.IsReceipt(record)||LuckyDrawService.IsBoxUseReceipt(record)||record.LuckyDrawStageDrop is not null||TimedDressSupplyCatalog.IsReceipt(record)||PermanentDressSupplyCatalog.IsReceipt(record)||TemporaryVipSupplyCatalog.IsReceipt(record)||LevelGiftService.IsDiamondReceipt(record)||PremiumRouletteService.IsWeekendDiamondReceipt(record)||UserBarrageService.IsReceipt(record)||TemporaryVipService.IsReceipt(record)||PremiumRouletteService.IsWeekendReceipt(record)||FieldFightService.IsReceipt(record)||WonderlandCheckpointService.IsReceipt(record)||SevenDayRebateService.IsReceipt(record)||SourceMineService.IsReceipt(record)||ClaimCenterService.IsReceipt(record)||ZeroPurchaseService.IsReceipt(record)||OpeningFundService.IsReceipt(record)||MonthCardService.IsReceipt(record)||VoucherRedemptionService.IsReceipt(record)||VoucherCampaignService.IsReceipt(record)||VoucherCommerceService.IsReceipt(record)||PrivilegeInvestmentService.IsReceipt(record)||NightMarketVoucherService.IsReceipt(record)||NightMarketBuffService.IsReceipt(record)||NightMarketService.IsReceipt(record)||FunAnswerService.IsReceipt(record)||HorseRacingService.IsReceipt(record)||HorseRacingService.IsPhase2Receipt(record)||ArenaService.IsPeakRoadReceipt(record)||DailyDungeonService.IsReceipt(record)||SausageFeastService.IsReceipt(record)||LevelGiftService.IsExchangeReceipt(record)||PremiumRouletteService.IsReceipt(record)||SignInAdvancedMigration.IsReceipt(record)||ForbiddenDailyMigration.IsClaimReceipt(record)||DragonLegendService.IsReceipt(record)||GroupDupService.IsReceipt(record)||CrossGroupDupService.IsLeaderReceipt(record)||GuildWarService.IsReceipt(record)||GuildBossRewardService.IsReceipt(record)||GuildBossService.IsReceipt(record)||GuildDungeonResetService.IsReceipt(record)||GuildDungeonTreasureService.IsReceipt(record)||GuildDungeonChapterRewardService.IsReceipt(record)||GuildTimedShopService.IsReceipt(record)||GuildDungeonService.IsReceipt(record)||GuildResearchService.IsReceipt(record)||record.GuildResearchContext is not null||record.GuildResearchIncome is not null||GuildService.IsEconomyReceipt(record)||GuildService.IsReceipt(record)||ChatService.IsReceipt(record)||record.GodKingReceipt is not null||record.ReceiptFormat is ArenaService.GodKingReceiptFormat or ArenaService.GodKingEventFormat||ArenaService.IsRulerReceipt(record)||record.ReceiptFormat==WorldBossService.ReceiptFormat||DressService.IsReceipt(record)||record.DressBattleVersion is not null||record.ReceiptFormat is SoulWeaponService.Version or SoulWeaponService.CastUpgradeVersion or SoulWeaponService.SyncMirrorVersion||record.SoulWeaponBattleVersion is not null||record.ReceiptFormat==DivineWingService.Version||record.DivineWingBattleVersion is not null||record.ReceiptFormat==AncientRuinsService.ReceiptFormat||V2(record)||V3(record)||SeaTrialService.IsReceipt(record)||SeaTrialTeamService.IsLeaderReceipt(record)||RecruitU06Service.IsReceipt(record)||TitleService.IsReceipt(record)||record.TitleReceipt is not null||record.ReceiptFormat==TitleService.BadgeReceiptFormat||record.TitleBadgeReceipt is not null||record.TitleEconomy is not null||record.TitleContext is not null||record.TitleAcquisitionWin is not null||record.TitleAcquisitionReceipt is not null||record.ReceiptFormat==TitleAcquisitionService.ReceiptFormat||record.ReceiptFormat==MineService.ReceiptFormat||record.MineReceipt is not null||record.ReceiptFormat==MineService.WeeklyFormat||record.MineWeeklyReceipt is not null||CrossFieldFightService.IsHomeReceipt(record)||record.P3cHomeCrossReceipt is not null||PeakArenaService.IsHomeReceipt(record)||CrossServerHegemonyService.IsHomeReceipt(record)||record.ReceiptFormat==MedalShopService.ReceiptFormat;
     // A synchronous startup-only proof for this exact detached root, never a cache on mutable live data.
     internal sealed class StartupAudit
     {
@@ -150,8 +158,31 @@ public static class FormationReceiptPolicy
         FieldFightService.ValidateState(data);
         TemporaryVipService.ValidateState(data);
         WonderlandCheckpointService.ValidateState(data);
+        VerifiedDigests? originDigests = null;
+        if (origin is not null &&
+            VerifiedCommitDigests.TryGetValue(origin, out var candidateDigests) &&
+            ReferenceEquals(data.FormationReceiptAuthority, candidateDigests.Authority) &&
+            (candidateDigests.Authority is null ||
+             (candidateDigests.AuthorityKey is not null && candidateDigests.Authority.SigningKey.AsSpan().SequenceEqual(candidateDigests.AuthorityKey))) &&
+            data.TicketSigningKey.AsSpan().SequenceEqual(candidateDigests.TicketKey))
+        {
+            originDigests = candidateDigests;
+        }
         // The same current receipt can also be a rebate expense; authenticate its unchanged bytes once per call.
-        var rebateDigests = data.SevenDayRebate is null ? null : new Dictionary<OperationRecord, string>();
+        var rebateDigests = data.SevenDayRebate is null ? null : new Dictionary<OperationRecord, string>(ReferenceEqualityComparer.Instance);
+        if (rebateDigests is not null && originDigests is not null && data.SevenDayRebate?.Spends is { } spends)
+        {
+            foreach (var fact in spends)
+            {
+                if (fact is not null && fact.OperationKey is not null &&
+                    data.Operations.TryGetValue(fact.OperationKey, out var op) &&
+                    originDigests.Entries.TryGetValue(fact.OperationKey, out var prior) &&
+                    SaveDataCloner.AreOperationRecordsEqual(prior.Record, op))
+                {
+                    rebateDigests.TryAdd(op, prior.Sha256);
+                }
+            }
+        }
         var packedRecordHash = RecordHashMemo.Begin(data);
         string ExactHash(OperationRecord record) => packedRecordHash is null ? RecordHash(record) : packedRecordHash(record);
         SevenDayRebateService.ValidateState(data, rebateDigests is null ? null : Digest);
@@ -161,6 +192,14 @@ public static class FormationReceiptPolicy
             if (!rebateDigests.TryGetValue(record, out var hash))
                 rebateDigests.Add(record, hash = ExactHash(record));
             return hash;
+        }
+        string DigestByKey(string key, OperationRecord record)
+        {
+            if (originDigests is not null &&
+                originDigests.Entries.TryGetValue(key, out var prior) &&
+                SaveDataCloner.AreOperationRecordsEqual(prior.Record, record))
+                return prior.Sha256;
+            return Digest(record);
         }
         if(data.FormationReceiptAuthority is{} titleAnchor&&titleAnchor.TitleActivationSha256!=(data.FormationReceiptAudit?.Titles is{} titleActivation?TitleMigration.ActivationHash(titleActivation):null))throw new InvalidDataException("Title activation differs from the independently loaded paired authority; restore or reopen the exact complete pair.");
         if(data.FormationReceiptAuthority is{} acquisitionAnchor&&acquisitionAnchor.TitleAcquisitionActivationSha256!=(data.FormationReceiptAudit?.TitleAcquisition is{} acquisition?TitleAcquisitionMigration.ActivationHash(acquisition):null))throw new InvalidDataException("Title source activation differs from its independently loaded paired authority.");
@@ -177,7 +216,7 @@ public static class FormationReceiptPolicy
         }
         if(data.FormationReceiptRulesVersion is null && data.FormationReceiptAudit is null)
         {
-            if(data.FormationReceiptAuthority is not null || data.Accounts.Any(account=>account.SoulCore is not null||account.RecruitU06 is not null||account.VoucherBalance!=0) || data.Operations.Values.Any(record=>V1(record)||Current(record)))
+            if(data.FormationReceiptAuthority is not null || data.TianMaRacing is not null || data.Accounts.Any(account=>account.SoulCore is not null||account.RecruitU06 is not null||account.VoucherBalance!=0) || data.Operations.Values.Any(record=>V1(record)||Current(record)))
                 throw new InvalidDataException("Formation receipt version is absent; existing domain history requires explicit backed-up migration.");
             RecruitU06Service.ValidateState(data, origin);
             TitleService.ValidateState(data);
@@ -217,7 +256,7 @@ public static class FormationReceiptPolicy
             audit.LegacyBackupSha256 is not null && (!Hex(audit.LegacyBackupSha256) || string.IsNullOrWhiteSpace(audit.LegacyBackupPath) || !Path.IsPathFullyQualified(audit.LegacyBackupPath)) ||
             audit.LegacyBackupSha256 is null && audit.LegacyBackupPath is not null ||
             audit.LegacyReceipts.Length>0 && audit.LegacyBackupSha256 is null ||
-            audit.LegacyReceipts.Concat(audit.CurrentReceipts).Select(row=>row.OperationKey).Distinct(StringComparer.Ordinal).Count()!=audit.LegacyReceipts.Length+audit.CurrentReceipts.Length)
+            HasDuplicateOperationKeys(audit.LegacyReceipts, audit.CurrentReceipts))
             throw new InvalidDataException("Formation receipt audit version, identity, backup or legacy registry is invalid.");
         if(data.FormationReceiptAuthority is { } authority)
         {
@@ -232,8 +271,8 @@ public static class FormationReceiptPolicy
         foreach(var row in audit.LegacyReceipts)
         {
             if(row.AccountId==0 || !Hex(row.RecordSha256) || !data.Operations.TryGetValue(row.OperationKey,out var record) ||
-                !V1(record) || row.OperationKey.Split('/') is not [var owner,var command,_] || owner!=row.AccountId.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
-                command!=row.Command.ToString(System.Globalization.CultureInfo.InvariantCulture) || Digest(record)!=row.RecordSha256)
+                !V1(record) || !TrySplitOperationKey(row.OperationKey, out var owner, out var command, out _) ||
+                !MatchesUlong(owner, row.AccountId) || !MatchesUshort(command, row.Command) || DigestByKey(row.OperationKey, record)!=row.RecordSha256)
                 throw new InvalidDataException("An authorized legacy formation operation was deleted, changed, moved or replaced by a newer receipt.");
             validatedLegacyKeys.Add(row.OperationKey);
         }
@@ -246,12 +285,13 @@ public static class FormationReceiptPolicy
         var lastSocialMailBySender = new Dictionary<ulong, long>();
         foreach(var row in audit.CurrentReceipts)
         {
-            if(!data.Operations.TryGetValue(row.OperationKey,out var record) || !Current(record) || Digest(record)!=row.RecordSha256 ||
-                row.OperationKey.Split('/') is not [var owner,var command,var operationId] || owner!=row.AccountId.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
-                operationId.Length!=32 || !operationId.All(char.IsAsciiHexDigit) ||
-                command!=(row.Command==0 && record.P3cHomeCrossReceipt is { } p3c ? $"cross.{p3c.Feature}" : row.Command==0 && CrossFoundationService.IsMirrorReceipt(record) ? CrossFoundationService.ExpectedMirrorSegment(record.CrossMirrorReceipt!.Feature) : row.Command==0 && record.ReceiptFormat==CrossFieldFightService.CrossEventFormat ? CrossFieldFightService.CrossEventNamespace : row.Command==0 && record.ReceiptFormat==TemporaryVipService.EventFormat ? TemporaryVipService.EventNamespace : row.Command==0 && record.ReceiptFormat==FieldFightService.EventFormat ? FieldFightService.EventNamespace : row.Command==0 && record.ReceiptFormat==SourceMineService.EventFormat ? SourceMineService.EventNamespace : row.Command==0 && record.ReceiptFormat==ZeroPurchaseService.EventFormat ? ZeroPurchaseService.EventNamespace : row.Command==0 && ArenaService.IsPeakRoadEvent(record) ? ArenaService.PeakRoadEventNamespace : row.Command==0 && record.ReceiptFormat==ArenaService.GodKingEventFormat ? ArenaService.GodKingEventNamespace : row.Command==0 && record.ReceiptFormat==ArenaService.RulerEventFormat ? ArenaService.RulerEventNamespace : row.Command==0 && record.ReceiptFormat==MineService.WeeklyFormat ? MineService.WeeklyNamespace : row.Command==0 && record.ReceiptFormat==ForbiddenService.PatrolEventFormat ? ForbiddenService.PatrolSystemNamespace : row.Command==0 && record.ReceiptFormat==ForbiddenService.SweepStepFormat ? ForbiddenService.SweepStepNamespace : row.Command.ToString(System.Globalization.CultureInfo.InvariantCulture)) ||
+            if(!data.Operations.TryGetValue(row.OperationKey,out var record) || !Current(record) || DigestByKey(row.OperationKey, record)!=row.RecordSha256 ||
+                !TrySplitOperationKey(row.OperationKey, out var owner, out var command, out var operationId) || !MatchesUlong(owner, row.AccountId) ||
+                !IsHex32(operationId) ||
+                !MatchesCurrentCommandSegment(command, row.Command, record) ||
                 record.P3cHomeCrossReceipt is not null && row.Command != 0 ||
-                CrossGroupDupService.IsLeaderReceipt(record) && row.Command != 221)
+                CrossGroupDupService.IsLeaderReceipt(record) && row.Command != 221 ||
+                SeaTrialTeamService.IsLeaderReceipt(record) && row.Command != 33)
                 throw new InvalidDataException("A real v2 formation receipt was deleted, rolled back, moved or relabeled.");
             validatedCurrentKeys.Add(row.OperationKey);
             verifiedRows?.Add(row.OperationKey, new(record, row.RecordSha256));
@@ -293,6 +333,7 @@ public static class FormationReceiptPolicy
         VoucherChainMigration.ValidateState(data);
         VoucherCommerceService.ValidateHistory(data);
         VoucherRedemptionService.ValidateState(data, audit);
+        TianMaRacingStatePolicy.Validate(data);
         TemporaryVipSupplyCatalog.ValidateHistory(data);
         PermanentDressSupplyCatalog.ValidateHistory(data);
         LuckyDrawSupplyCatalog.ValidateHistory(data);
@@ -318,6 +359,116 @@ public static class FormationReceiptPolicy
         ActivityReceiptReadIndex.RecordHiddenLifecycleKeys(data, lifecycleKeys);
         ActivityReceiptReadIndex.RecordForbiddenShopKeys(data, forbiddenShopKeys);
         publishAuditProjections?.Invoke();
+        RecordVerifiedCommitDigests(data, audit);
+    }
+
+    private static void RecordVerifiedCommitDigests(SaveData data, FormationReceiptAudit audit)
+    {
+        var spendCount = data.SevenDayRebate?.Spends?.Length ?? 0;
+        var entries = new Dictionary<string, (OperationRecord Record, string Sha256)>(
+            audit.LegacyReceipts.Length + audit.CurrentReceipts.Length + spendCount, StringComparer.Ordinal);
+        foreach (var row in audit.LegacyReceipts)
+            entries[row.OperationKey] = (data.Operations[row.OperationKey], row.RecordSha256);
+        foreach (var row in audit.CurrentReceipts)
+            entries[row.OperationKey] = (data.Operations[row.OperationKey], row.RecordSha256);
+        if (data.SevenDayRebate?.Spends is { } spends)
+        {
+            foreach (var fact in spends)
+            {
+                if (!entries.ContainsKey(fact.OperationKey) && data.Operations.TryGetValue(fact.OperationKey, out var op))
+                    entries[fact.OperationKey] = (op, fact.RecordSha256);
+            }
+        }
+        var authority = data.FormationReceiptAuthority;
+        VerifiedCommitDigests.AddOrUpdate(data, new VerifiedDigests(
+            authority,
+            authority?.SigningKey.ToArray(),
+            data.TicketSigningKey.ToArray(),
+            entries));
+    }
+
+    private static bool HasDuplicateOperationKeys(LegacyFormationReceipt[] legacy, LegacyFormationReceipt[] current)
+    {
+        var seen = new HashSet<string>(legacy.Length + current.Length, StringComparer.Ordinal);
+        foreach (var row in legacy)
+            if (row is null || row.OperationKey is null || !seen.Add(row.OperationKey)) return true;
+        foreach (var row in current)
+            if (row is null || row.OperationKey is null || !seen.Add(row.OperationKey)) return true;
+        return false;
+    }
+
+    private static bool TrySplitOperationKey(string key, out ReadOnlySpan<char> owner, out ReadOnlySpan<char> command, out ReadOnlySpan<char> operationId)
+    {
+        var span = key.AsSpan();
+        var first = span.IndexOf('/');
+        if (first < 0) { owner = command = operationId = default; return false; }
+        var rest = span[(first + 1)..];
+        var second = rest.IndexOf('/');
+        if (second < 0) { owner = command = operationId = default; return false; }
+        var tail = rest[(second + 1)..];
+        if (tail.IndexOf('/') >= 0) { owner = command = operationId = default; return false; }
+        owner = span[..first];
+        command = rest[..second];
+        operationId = tail;
+        return true;
+    }
+
+    private static bool MatchesUlong(ReadOnlySpan<char> span, ulong value)
+    {
+        Span<char> buffer = stackalloc char[24];
+        return value.TryFormat(buffer, out var written, provider: CultureInfo.InvariantCulture) &&
+               span.SequenceEqual(buffer[..written]);
+    }
+
+    private static bool MatchesUshort(ReadOnlySpan<char> span, ushort value)
+    {
+        Span<char> buffer = stackalloc char[8];
+        return value.TryFormat(buffer, out var written, provider: CultureInfo.InvariantCulture) &&
+               span.SequenceEqual(buffer[..written]);
+    }
+
+    private static bool IsHex32(ReadOnlySpan<char> span)
+    {
+        if (span.Length != 32) return false;
+        foreach (var c in span)
+            if (!char.IsAsciiHexDigit(c)) return false;
+        return true;
+    }
+
+    private static bool MatchesCurrentCommandSegment(ReadOnlySpan<char> command, ushort rowCommand, OperationRecord record)
+    {
+        if (rowCommand == 0)
+        {
+            if (record.P3cHomeCrossReceipt is { } p3c)
+                return command.StartsWith("cross.", StringComparison.Ordinal) && command[6..].SequenceEqual(p3c.Feature);
+            if (CrossFoundationService.IsMirrorReceipt(record))
+                return command.SequenceEqual(CrossFoundationService.ExpectedMirrorSegment(record.CrossMirrorReceipt!.Feature));
+            if (record.ReceiptFormat == CrossFieldFightService.CrossEventFormat)
+                return command.SequenceEqual(CrossFieldFightService.CrossEventNamespace);
+            if (record.ReceiptFormat == TemporaryVipService.EventFormat)
+                return command.SequenceEqual(TemporaryVipService.EventNamespace);
+            if (record.ReceiptFormat == TianMaRacingRules.SettleEventVersion)
+                return command.SequenceEqual(TianMaRacingRules.SettleEventNamespace);
+            if (record.ReceiptFormat == FieldFightService.EventFormat)
+                return command.SequenceEqual(FieldFightService.EventNamespace);
+            if (record.ReceiptFormat == SourceMineService.EventFormat)
+                return command.SequenceEqual(SourceMineService.EventNamespace);
+            if (record.ReceiptFormat == ZeroPurchaseService.EventFormat)
+                return command.SequenceEqual(ZeroPurchaseService.EventNamespace);
+            if (ArenaService.IsPeakRoadEvent(record))
+                return command.SequenceEqual(ArenaService.PeakRoadEventNamespace);
+            if (record.ReceiptFormat == ArenaService.GodKingEventFormat)
+                return command.SequenceEqual(ArenaService.GodKingEventNamespace);
+            if (record.ReceiptFormat == ArenaService.RulerEventFormat)
+                return command.SequenceEqual(ArenaService.RulerEventNamespace);
+            if (record.ReceiptFormat == MineService.WeeklyFormat)
+                return command.SequenceEqual(MineService.WeeklyNamespace);
+            if (record.ReceiptFormat == ForbiddenService.PatrolEventFormat)
+                return command.SequenceEqual(ForbiddenService.PatrolSystemNamespace);
+            if (record.ReceiptFormat == ForbiddenService.SweepStepFormat)
+                return command.SequenceEqual(ForbiddenService.SweepStepNamespace);
+        }
+        return MatchesUshort(command, rowCommand);
     }
     internal static void ActivateCrossGroupDup(SaveData data, CrossGroupDupActivation activation)
     {
@@ -744,7 +895,7 @@ public static class FormationReceiptPolicy
             throw new InvalidDataException("New formation receipt cannot replace or reconstruct an existing audited operation.");
         GuildWarIncome.Capture(data,record);
         var parts=key.Split('/');
-        var command=record.P3cHomeCrossReceipt is { } p3c && parts[1] == $"cross.{p3c.Feature}" || CrossFoundationService.IsMirrorNamespace(parts[1]) && CrossFoundationService.IsMirrorReceipt(record) || parts[1]==CrossFieldFightService.CrossEventNamespace && record.ReceiptFormat==CrossFieldFightService.CrossEventFormat || parts[1]==TemporaryVipService.EventNamespace && record.ReceiptFormat==TemporaryVipService.EventFormat || parts[1]==FieldFightService.EventNamespace && record.ReceiptFormat==FieldFightService.EventFormat || parts[1]==SourceMineService.EventNamespace && record.ReceiptFormat==SourceMineService.EventFormat || parts[1]==ZeroPurchaseService.EventNamespace && record.ReceiptFormat==ZeroPurchaseService.EventFormat || parts[1]==ArenaService.PeakRoadEventNamespace && ArenaService.IsPeakRoadEvent(record) || parts[1]==ArenaService.GodKingEventNamespace && record.ReceiptFormat==ArenaService.GodKingEventFormat || parts[1]==ArenaService.RulerEventNamespace && record.ReceiptFormat==ArenaService.RulerEventFormat || parts[1]==MineService.WeeklyNamespace && record.ReceiptFormat==MineService.WeeklyFormat || parts[1]==ForbiddenService.PatrolSystemNamespace && record.ReceiptFormat==ForbiddenService.PatrolEventFormat || parts[1]==ForbiddenService.SweepStepNamespace && record.ReceiptFormat==ForbiddenService.SweepStepFormat ? (ushort)0 : ushort.Parse(parts[1]);
+        var command=record.P3cHomeCrossReceipt is { } p3c && parts[1] == $"cross.{p3c.Feature}" || CrossFoundationService.IsMirrorNamespace(parts[1]) && CrossFoundationService.IsMirrorReceipt(record) || parts[1]==CrossFieldFightService.CrossEventNamespace && record.ReceiptFormat==CrossFieldFightService.CrossEventFormat || parts[1]==TemporaryVipService.EventNamespace && record.ReceiptFormat==TemporaryVipService.EventFormat || parts[1]==TianMaRacingRules.SettleEventNamespace && record.ReceiptFormat==TianMaRacingRules.SettleEventVersion || parts[1]==FieldFightService.EventNamespace && record.ReceiptFormat==FieldFightService.EventFormat || parts[1]==SourceMineService.EventNamespace && record.ReceiptFormat==SourceMineService.EventFormat || parts[1]==ZeroPurchaseService.EventNamespace && record.ReceiptFormat==ZeroPurchaseService.EventFormat || parts[1]==ArenaService.PeakRoadEventNamespace && ArenaService.IsPeakRoadEvent(record) || parts[1]==ArenaService.GodKingEventNamespace && record.ReceiptFormat==ArenaService.GodKingEventFormat || parts[1]==ArenaService.RulerEventNamespace && record.ReceiptFormat==ArenaService.RulerEventFormat || parts[1]==MineService.WeeklyNamespace && record.ReceiptFormat==MineService.WeeklyFormat || parts[1]==ForbiddenService.PatrolSystemNamespace && record.ReceiptFormat==ForbiddenService.PatrolEventFormat || parts[1]==ForbiddenService.SweepStepNamespace && record.ReceiptFormat==ForbiddenService.SweepStepFormat ? (ushort)0 : ushort.Parse(parts[1]);
         return new LegacyFormationReceipt(ulong.Parse(parts[0]), command, key, RecordHash(record));
     }
 

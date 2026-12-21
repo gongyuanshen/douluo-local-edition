@@ -11,6 +11,8 @@ namespace LocalEdition.Server;
 
 public sealed partial class EquipmentService
 {
+    public const int MaxDecomposeBatchCount = 5;
+    public const int MaxRebirthBatchCount = 20;
     private const ulong RecoveryPreviewLifetimeMs = 5 * 60_000;
     private const int RecoveryPreviewVersion = 2;
     public SellEquipmentResponse Sell(ulong accountId, SellEquipmentRequest request)
@@ -187,18 +189,22 @@ public sealed partial class EquipmentService
             .Select(row => RecoveryReward(row.Key.Kind, row.Key.Id, row.Value)).ToArray();
     }
 
-    private static void RequireSelection(IEnumerable<ulong> identities)
+    private static ulong[] RequireSelection(IEnumerable<ulong> identities)
     {
         var ids = identities.ToArray();
         if (ids.Length is 0 or > 500 || ids.Any(id => id == 0) || ids.Distinct().Count() != ids.Length)
             throw Reject(ResultCode.BadPayload, "Equipment selection requires distinct owned instance IDs within the existing bag capacity.");
+        return ids;
     }
-    private static void RequireRecoverySelection(EquipmentRecoveryMode mode, IEnumerable<ulong> identities)
+    private static void RequireRecoverySelection(EquipmentRecoveryMode mode, IEnumerable<ulong> identities, bool historical = false)
     {
-        RequireSelection(identities);
-        if (mode is not (EquipmentRecoveryMode.Decompose or EquipmentRecoveryMode.Rebirth) ||
-            mode == EquipmentRecoveryMode.Decompose && identities.Count() > 5)
-            throw Reject(ResultCode.BadPayload, "Recovery requires a supported mode and decomposition accepts at most five instances.");
+        var ids = RequireSelection(identities);
+        if (mode is not (EquipmentRecoveryMode.Decompose or EquipmentRecoveryMode.Rebirth))
+            throw Reject(ResultCode.BadPayload, "Recovery requires a supported mode.");
+        if (mode == EquipmentRecoveryMode.Decompose && ids.Length > MaxDecomposeBatchCount)
+            throw Reject(ResultCode.BadPayload, $"Equipment decomposition accepts at most {MaxDecomposeBatchCount} instances.");
+        if (!historical && mode == EquipmentRecoveryMode.Rebirth && ids.Length > MaxRebirthBatchCount)
+            throw Reject(ResultCode.BadPayload, $"Equipment rebirth accepts at most {MaxRebirthBatchCount} instances.");
     }
     private static EquipmentInstance[] SelectUnworn(EnterWorldResponse world, IEnumerable<ulong> ids)
     {

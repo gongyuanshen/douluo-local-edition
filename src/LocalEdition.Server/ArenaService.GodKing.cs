@@ -44,7 +44,7 @@ public sealed partial class ArenaService
             var (account, world) = ReadGodKing(data, id, now);
             ObserveGodKing(data, account, world, now);
             account.World = world.ToByteArray();
-            return new GetGodKingSnapshotResponse { State = GodKingProjection(data, data.GodKing!, account, world, now, true) };
+            return new GetGodKingSnapshotResponse { State = GodKingProjection(data, data.GodKing!, account, world, now, true, liveTitles: true) };
         });
     }
     public ListGodKingRankingsResponse GodKingRankings(ulong id, ListGodKingRankingsRequest request)
@@ -63,10 +63,10 @@ public sealed partial class ArenaService
                     ObserveGodKing(data, source, sourceWorld, now);
                 }
             account.World = world.ToByteArray();
-            var response = new ListGodKingRankingsResponse { State = GodKingProjection(data, data.GodKing!, account, world, now, false) };
-            if (current is not null) response.Rankings.Add(GodRanked(current, request.Sprint).Take(100).Select((p, index) => GodRankPlayer(p, checked((uint)index + 1))));
+            var response = new ListGodKingRankingsResponse { State = GodKingProjection(data, data.GodKing!, account, world, now, false, liveTitles: true) };
+            if (current is not null) response.Rankings.Add(GodRanked(current, request.Sprint).Take(100).Select((p, index) => GodRankPlayer(data, p, checked((uint)index + 1), now, liveTitles: true)));
             var previous = data.GodKing!.Seasons.Values.Where(x => x.Settled && (current is null || x.OpensAtMs < current.OpensAtMs)).MaxBy(x => x.OpensAtMs);
-            if (previous is not null) response.PreviousRankings.Add(GodRanked(previous, request.Sprint).Take(100).Select((p, index) => GodRankPlayer(p, checked((uint)index + 1))));
+            if (previous is not null) response.PreviousRankings.Add(GodRanked(previous, request.Sprint).Take(100).Select((p, index) => GodRankPlayer(data, p, checked((uint)index + 1), now, liveTitles: true)));
             return response;
         });
     }
@@ -105,16 +105,21 @@ public sealed partial class ArenaService
     private static IEnumerable<GodKingParticipant> GodRanked(GodKingSeason season, bool sprint) => sprint
         ? season.Participants.Values.Where(x => x.Matches > 0 && GodGain(x) > GodKingCatalog.SprintMinimumPowerGain).OrderByDescending(GodGain).ThenBy(x => x.SprintReachedSequence).ThenBy(x => x.AccountId)
         : season.Participants.Values.Where(x => x.Matches > 0).OrderByDescending(x => x.Points).ThenBy(x => x.ReachedSequence).ThenBy(x => x.AccountId);
-    private ArenaPlayer GodRankPlayer(GodKingParticipant participant, uint rank)
+    private ArenaPlayer GodRankPlayer(SaveData data, GodKingParticipant participant, uint rank, DateTimeOffset now, bool liveTitles = false)
     {
         var player = ArenaPlayer.Parser.ParseFrom(participant.Player); player.Rank = rank; player.GodKingPoints = participant.Points;
         player.GodKingGradeId = GodKingRules.Grade(participant.Points).GradeId; player.GodKingPowerGain = GodGain(participant); player.GodKingSprintParticipated = participant.Matches > 0;
+        if (liveTitles && !player.Robot)
+            player.ActiveTitleId = TitleService.RankingTitleId(data, Account(data, participant.AccountId), now);
         return player;
     }
-    private ProtocolGodKingState GodKingProjection(SaveData data, GodKingWorldState state, AccountRecord account, EnterWorldResponse world, DateTimeOffset now, bool opponents, SoulCoreBattleRoleInputs.HistorySelection? history = null)
+    private ProtocolGodKingState GodKingProjection(SaveData data, GodKingWorldState state, AccountRecord account, EnterWorldResponse world, DateTimeOffset now, bool opponents, SoulCoreBattleRoleInputs.HistorySelection? history = null, bool liveTitles = false)
     {
         var monday = GodMonday(now); var season = CurrentGodSeason(state, now); var participant = season?.Participants.GetValueOrDefault(account.AccountId);
         var quota = participant?.Quotas.GetValueOrDefault(GodDay(now)); var unclaimed = state.Seasons.Values.SelectMany(x => x.DailyAwards).Where(x => x.AccountId == account.AccountId && !x.Claimed).OrderBy(x => x.CutoffMs).FirstOrDefault();
+        var selfPlayer = participant is null ? PlayerForWorld(data, account, world, 0, false, now, history) : GodRankPlayer(data, participant, 0, now, liveTitles);
+        if (liveTitles && participant is null && !selfPlayer.Robot)
+            selfPlayer.ActiveTitleId = TitleService.RankingTitleId(data, account, now);
         var result = new ProtocolGodKingState
         {
             SeasonId = GodDay(monday), Points = participant?.Points ?? 0, GradeId = GodKingRules.Grade(participant?.Points ?? 0).GradeId,
@@ -127,13 +132,13 @@ public sealed partial class ArenaService
             DailySettlementHour = GodKingCatalog.SettlementHour, SeasonSettlementWeekday = GodKingCatalog.SeasonSettlementWeekday, SeasonSettlementHour = GodKingCatalog.SettlementHour,
             SprintMinimumPowerGain = GodKingCatalog.SprintMinimumPowerGain, SeasonOpenTime = checked((ulong)monday.ToUnixTimeSeconds()),
             SeasonCloseTime = checked((ulong)monday.AddDays(6).AddHours(22).ToUnixTimeSeconds()), SeasonSettleTime = checked((ulong)monday.AddDays(6).AddHours(22).ToUnixTimeSeconds()), MatchOpen = GodMatchesOpen(now),
-            SelfPlayer = participant is null ? PlayerForWorld(data, account, world, 0, false, now, history) : GodRankPlayer(participant, 0)
+            SelfPlayer = selfPlayer
         };
         result.Grades.Add(GodKingRules.Grades.Select(x => x.Clone())); result.SeasonRankRewards.Add(GodKingRules.SeasonRankRewards.Select(x => x.Clone())); result.SprintRankRewards.Add(GodKingRules.SprintRankRewards.Select(x => x.Clone()));
         if (season is not null)
         {
             var ranked = GodRanked(season, false).Take(100).ToArray(); var sprint = GodRanked(season, true).Take(100).ToArray();
-            result.Rankings.Add(ranked.Select((p, index) => GodRankPlayer(p, checked((uint)index + 1))));
+            result.Rankings.Add(ranked.Select((p, index) => GodRankPlayer(data, p, checked((uint)index + 1), now, liveTitles)));
             result.SeasonRank = ranked.Select((p, index) => (p.AccountId, Rank: checked((uint)index + 1))).SingleOrDefault(x => x.AccountId == account.AccountId).Rank;
             result.SprintRank = sprint.Select((p, index) => (p.AccountId, Rank: checked((uint)index + 1))).SingleOrDefault(x => x.AccountId == account.AccountId).Rank;
         }

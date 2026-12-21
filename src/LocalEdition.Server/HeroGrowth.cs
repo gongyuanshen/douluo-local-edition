@@ -59,8 +59,14 @@ public sealed class HeroGrowth
                         ["dodge"] = row.GetProperty("dodge").GetDecimal()
                     })))
             .ToDictionary(row => (row.DefinitionId, row.Breakthrough));
+        foreach (var rainbowId in new[] { DivinitySourceCatalog.MaleRainbowDefinitionId, DivinitySourceCatalog.FemaleRainbowDefinitionId })
+        {
+            var fallbackId = DivinitySourceCatalog.GrowthFallbackDefinition(rainbowId);
+            for (uint bt = 0; bt <= 18; bt++)
+                _growth.Add((rainbowId, bt), _growth[(fallbackId, bt)] with { DefinitionId = rainbowId });
+        }
         Cultivation = new CultivationCatalog(development.RootElement);
-        Awakening = new AwakeningCatalog(development.RootElement);
+        Awakening = new AwakeningCatalog(development.RootElement, CatalogRoot);
         SoulSpirit = new SoulSpiritCatalog(Path.GetDirectoryName(Path.GetFullPath(formationCatalogPath))!);
         Partners = new PartnerCatalog(formation.RootElement, development.RootElement,
             new NormalDropCatalog(Path.GetDirectoryName(Path.GetFullPath(formationCatalogPath))!).WhitePartners, SoulSpirit);
@@ -91,6 +97,7 @@ public sealed class HeroGrowth
         // Only current-account contexts advance time; source replay retains its exact BeforeWorld clock.
         if (heartMethods?.CurrentEvaluationAtMs is { } evaluatedAt) NightMarketBuffEffects.Evaluate(world, DateTimeOffset.FromUnixTimeMilliseconds(evaluatedAt));
         var nightMarketBuffs = NightMarketBuffEffects.Read(world);
+        var blessings = DivineBlessing.Attributes(world, states);
         // FormationRules validates identities, membership and slots at the command/save boundary.
         var heroes = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).ToDictionary(hero => hero.HeroInstanceId);
         var development = states.States.ToDictionary(state => state.HeroInstanceId);
@@ -105,52 +112,133 @@ public sealed class HeroGrowth
         foreach (var item in soulBones) SoulBones.Apply(item);
         foreach (var item in world.DivineWings.SelectMany(block => block.BaselineChunk.DivineWings)) DivineWingSourceCatalog.Shared.Apply(item);
         foreach (var item in world.SoulWeapons.SelectMany(block => block.BaselineChunk.SoulWeapons)) SoulWeaponSourceCatalog.Shared.Apply(item);
+        Dictionary<ulong, List<DLHH.Protocol.Equipment.V1.EquipmentInstance>>? equipmentByOwner = null;
+        foreach (var item in equipment)
+        {
+            if (item.OwnerHeroInstanceId == 0) continue;
+            equipmentByOwner ??= [];
+            if (!equipmentByOwner.TryGetValue(item.OwnerHeroInstanceId, out var list))
+                equipmentByOwner.Add(item.OwnerHeroInstanceId, list = []);
+            list.Add(item);
+        }
+        Dictionary<ulong, List<DLHH.Protocol.SoulBone.V1.SoulBoneInstance>>? bonesByOwner = null;
+        foreach (var item in soulBones)
+        {
+            if (item.OwnerHeroInstanceId == 0) continue;
+            bonesByOwner ??= [];
+            if (!bonesByOwner.TryGetValue(item.OwnerHeroInstanceId, out var list))
+                bonesByOwner.Add(item.OwnerHeroInstanceId, list = []);
+            list.Add(item);
+        }
+        HashSet<ulong>? soulToolOwners = null;
+        foreach (var block in world.SoulTools)
+            foreach (var placement in block.Placements)
+                if (placement.HeroInstanceId != 0)
+                    (soulToolOwners ??= []).Add(placement.HeroInstanceId);
+        HashSet<ulong>? divineWingOwners = null;
+        foreach (var block in world.DivineWings)
+            foreach (var item in block.BaselineChunk.DivineWings)
+                if (item.OwnerHeroInstanceId != 0)
+                    (divineWingOwners ??= []).Add(item.OwnerHeroInstanceId);
+        HashSet<ulong>? soulWeaponOwners = null;
+        foreach (var block in world.SoulWeapons)
+            foreach (var item in block.BaselineChunk.SoulWeapons)
+                if (item.OwnerHeroInstanceId != 0)
+                    (soulWeaponOwners ??= []).Add(item.OwnerHeroInstanceId);
+        HashSet<ulong>? heartMethodOwners = null;
+        if (heartMethods is not null && heartMethods.State.HeartMethods.Count > 0)
+        {
+            heartMethodOwners = [];
+            foreach (var method in heartMethods.State.HeartMethods)
+                heartMethodOwners.Add(method.HeroInstanceId);
+        }
+        var guildResearchNonMaterial = guildResearch is { GuildId: not 0 }
+            ? GuildResearchEffects.Attributes(guildResearch, heroes[1])
+            : null;
         IReadOnlyDictionary<string, decimal>? soulCoreAttributes = null;
+        static void AccumulateFiltered(ref Dictionary<string, decimal>? target, IEnumerable<KeyValuePair<string, decimal>> source)
+        {
+            foreach (var attribute in source)
+            {
+                if (attribute.Key is "initialrage" or "addanger") continue;
+                target ??= new Dictionary<string, decimal>(StringComparer.Ordinal);
+                target[attribute.Key] = target.GetValueOrDefault(attribute.Key) + attribute.Value;
+            }
+        }
+        static void AccumulateAll(ref Dictionary<string, decimal>? target, IEnumerable<KeyValuePair<string, decimal>> source)
+        {
+            foreach (var attribute in source)
+            {
+                target ??= new Dictionary<string, decimal>(StringComparer.Ordinal);
+                target[attribute.Key] = target.GetValueOrDefault(attribute.Key) + attribute.Value;
+            }
+        }
         foreach (var hero in heroes.Values)
         {
-            var equipped = equipment.Where(item => item.OwnerHeroInstanceId == hero.HeroInstanceId).ToArray();
-            var equippedBones = soulBones.Where(item => item.OwnerHeroInstanceId == hero.HeroInstanceId).ToArray();
-            var promotion = Promotion.GetAttributes(hero);
-            var additions = equipped.SelectMany(item => Equipment.Attributes(item))
-                .Concat(Equipment.SetAttributes(equipped))
-                .Concat(Equipment.MasterAttributes(equipped, promotion.StrengthenMasterBonus, promotion.RefineMasterBonus))
-                .Concat(equippedBones.SelectMany(item => SoulBones.Attributes(item)))
-                .Concat(SoulBones.MasterAttributes(equippedBones))
-                .Concat(SoulToolSourceCatalog.Shared.HeroAttributes(world,hero.HeroInstanceId))
-                .Concat(DivineWingSourceCatalog.Shared.HeroAttributes(world,hero.HeroInstanceId))
-                .Concat(SoulWeaponSourceCatalog.Shared.HeroAttributes(world,hero.HeroInstanceId))
-                .Concat(DressGrowth.Attributes(world, hero.HeroInstanceId, dressPvp))
-                .Concat(GuildResearchEffects.Attributes(guildResearch, hero))
-                .Concat(NightMarketBuffEffects.Attributes(nightMarketBuffs, hero, primaryIds))
-                .Concat(DomainAura.GetAttributes(world, hero, promotion.DomainAuraBonus))
-                .Concat(heartMethods?.SoulCore is { } core && !PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId)
-                    ? soulCoreAttributes ??= _soulCores.Value.CombatAttributes(core) : [])
-                .Where(attribute => attribute.Key is not ("initialrage" or "addanger"))
-                .GroupBy(attribute => attribute.Key).ToDictionary(group => group.Key, group => group.Sum(attribute => attribute.Value));
-            if (primaryIds.Contains(hero.HeroInstanceId))
+            var heroId = hero.HeroInstanceId;
+            var isPrimary = primaryIds.Contains(heroId);
+            var isMaterial = PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId);
+            List<DLHH.Protocol.Equipment.V1.EquipmentInstance>? equippedList = null;
+            equipmentByOwner?.TryGetValue(heroId, out equippedList);
+            List<DLHH.Protocol.SoulBone.V1.SoulBoneInstance>? boneList = null;
+            bonesByOwner?.TryGetValue(heroId, out boneList);
+            PromotionBonuses? promotion = hero.Promotions.Count > 0 ? Promotion.GetAttributes(hero) : null;
+            Dictionary<string, decimal>? additions = null;
+            DLHH.Protocol.Equipment.V1.EquipmentInstance[]? equipped = null;
+            if (equippedList is { Count: > 0 })
             {
-                foreach (var attribute in HiddenWeapons.DiscoveryAttributes(world.HiddenWeapons.SelectMany(block => block.DiscoveredDefinitionIds)))
-                    additions[attribute.Key] = additions.GetValueOrDefault(attribute.Key) + attribute.Value;
-                var rosterPosition = checked((uint)lineup.MainHeroInstanceIds.IndexOf(hero.HeroInstanceId) + 1);
+                equipped = equippedList.ToArray();
+                foreach (var item in equipped) AccumulateFiltered(ref additions, Equipment.Attributes(item));
+                AccumulateFiltered(ref additions, Equipment.SetAttributes(equipped));
+                AccumulateFiltered(ref additions, Equipment.MasterAttributes(equipped, promotion?.StrengthenMasterBonus ?? 0m, promotion?.RefineMasterBonus ?? 0m));
+            }
+            DLHH.Protocol.SoulBone.V1.SoulBoneInstance[]? equippedBones = null;
+            if (boneList is { Count: > 0 })
+            {
+                equippedBones = boneList.ToArray();
+                foreach (var item in equippedBones) AccumulateFiltered(ref additions, SoulBones.Attributes(item));
+                AccumulateFiltered(ref additions, SoulBones.MasterAttributes(equippedBones));
+            }
+            if (soulToolOwners?.Contains(heroId) == true)
+                AccumulateFiltered(ref additions, SoulToolSourceCatalog.Shared.HeroAttributes(world, heroId));
+            if (divineWingOwners?.Contains(heroId) == true)
+                AccumulateFiltered(ref additions, DivineWingSourceCatalog.Shared.HeroAttributes(world, heroId));
+            if (soulWeaponOwners?.Contains(heroId) == true)
+                AccumulateFiltered(ref additions, SoulWeaponSourceCatalog.Shared.HeroAttributes(world, heroId));
+            if (isPrimary)
+            {
+                AccumulateFiltered(ref additions, DressGrowth.Attributes(world, heroId, dressPvp));
+            }
+            if (guildResearchNonMaterial is { Count: > 0 } && !isMaterial)
+                AccumulateFiltered(ref additions, guildResearchNonMaterial);
+            if (isPrimary && nightMarketBuffs is not null)
+                AccumulateFiltered(ref additions, NightMarketBuffEffects.Attributes(nightMarketBuffs, hero, primaryIds));
+            if (isPrimary)
+                AccumulateFiltered(ref additions, DomainAura.GetAttributes(world, hero, promotion?.DomainAuraBonus ?? 0m));
+            if (heartMethods?.SoulCore is { } core && !isMaterial)
+                AccumulateFiltered(ref additions, soulCoreAttributes ??= _soulCores.Value.CombatAttributes(core));
+            if (isPrimary)
+            {
+                AccumulateAll(ref additions, HiddenWeapons.DiscoveryAttributes(world.HiddenWeapons.SelectMany(block => block.DiscoveredDefinitionIds)));
+                var rosterPosition = checked((uint)lineup.MainHeroInstanceIds.IndexOf(heroId) + 1);
                 var guard = HiddenWeaponService.Loadouts(world).SingleOrDefault(row => row.Mode == DLHH.Protocol.HiddenWeapon.V1.HiddenWeaponLoadoutMode.Guard && row.Position == rosterPosition);
                 if (guard is not null)
                 {
                     var weapon = HiddenWeaponService.Items(world).Single(row => row.HiddenWeaponInstanceId == guard.HiddenWeaponInstanceId);
-                    foreach (var attribute in HiddenWeapons.GuardAttributes(weapon, promotion.HiddenWeaponGuardBonus))
-                        additions[attribute.Key] = additions.GetValueOrDefault(attribute.Key) + attribute.Value;
+                    AccumulateAll(ref additions, HiddenWeapons.GuardAttributes(weapon, promotion?.HiddenWeaponGuardBonus ?? 0m));
                 }
-                foreach (var attribute in DivinitySourceCatalog.Attributes(world.Divinity.Baseline.LitNodeCount))
-                    additions[attribute.Key] = additions.GetValueOrDefault(attribute.Key) + attribute.Value;
-                foreach (var attribute in Formation.Attributes(hero, primary, affinityDefinitions,
-                    equipped.Select(item => item.EquipmentDefinitionId)
-                        .Concat(equippedBones.Select(item => item.SoulBoneDefinitionId)).ToHashSet(), Partners))
-                    additions[attribute.Key] = additions.GetValueOrDefault(attribute.Key) + attribute.Value;
+                AccumulateAll(ref additions, blessings);
+                AccumulateAll(ref additions, DivinitySourceCatalog.Attributes(world.Divinity.Baseline.LitNodeCount));
+                var equippedDefIds = new HashSet<uint>();
+                if (equipped is not null) foreach (var item in equipped) equippedDefIds.Add(item.EquipmentDefinitionId);
+                if (equippedBones is not null) foreach (var item in equippedBones) equippedDefIds.Add(item.SoulBoneDefinitionId);
+                AccumulateAll(ref additions, Formation.Attributes(hero, primary, affinityDefinitions, equippedDefIds, Partners));
             }
-            foreach (var attribute in HeartMethodAttributes(hero.HeroInstanceId, primaryIds, heartMethods))
-                additions[attribute.Key] = additions.GetValueOrDefault(attribute.Key) + attribute.Value;
-            foreach (var attribute in TitleEffects.Attributes(heartMethods?.Title,hero,primaryIds))
-                additions[attribute.Key] = additions.GetValueOrDefault(attribute.Key) + attribute.Value;
-            Apply(hero, development[hero.HeroInstanceId], additions);
+            if (heartMethodOwners is not null && (isPrimary || heartMethodOwners.Contains(heroId)))
+                AccumulateAll(ref additions, HeartMethodAttributes(heroId, primaryIds, heartMethods));
+            if (isPrimary && heartMethods?.Title is { TitleId: not 0 })
+                AccumulateAll(ref additions, TitleEffects.Attributes(heartMethods.Title, hero, primaryIds));
+            Apply(hero, development[heroId], additions ?? PartnerCatalog.EmptyAdditions);
         }
         var sixHeroPower = primary.Aggregate(0uL, (total, hero) => checked(total + hero.CombatPower));
         var battleLoadout = HiddenWeaponService.Loadouts(world).SingleOrDefault(row => row.Mode == DLHH.Protocol.HiddenWeapon.V1.HiddenWeaponLoadoutMode.Battle);
@@ -170,7 +258,7 @@ public sealed class HeroGrowth
             }
     }
 
-    public void Apply(HeroSummary hero, PartnerDevelopmentState partner) => Apply(hero, partner, new Dictionary<string, decimal>());
+    public void Apply(HeroSummary hero, PartnerDevelopmentState partner) => Apply(hero, partner, PartnerCatalog.EmptyAdditions);
 
     internal void ValidateMaterialProjection(HeroSummary hero, PartnerDevelopmentState partner)
     {
@@ -184,6 +272,26 @@ public sealed class HeroGrowth
 
     private void Apply(HeroSummary hero, PartnerDevelopmentState partner, IReadOnlyDictionary<string, decimal> formationAdditions)
     {
+        if (hero.HeroInstanceId != 1 &&
+            partner.SoulStars.Count == 0 && partner.SoulGrids.Count == 0 &&
+            partner.TrainingAttack == 0 && partner.TrainingMaxHp == 0 &&
+            partner.TrainingDefense == 0 && partner.TrainingMagicDefense == 0 &&
+            hero.Promotions.Count == 0 && hero.AwakeningLevel == 0 &&
+            hero.AwakeningItemIds.Count == 4 &&
+            hero.AwakeningItemIds[0] == 0 && hero.AwakeningItemIds[1] == 0 &&
+            hero.AwakeningItemIds[2] == 0 && hero.AwakeningItemIds[3] == 0)
+        {
+            hero.AwakeningAttack = 0;
+            hero.AwakeningHealth = 0;
+            hero.AwakeningPhysicalDefense = 0;
+            hero.AwakeningMagicDefense = 0;
+            hero.AwakeningAttackBasisPoints = 0;
+            hero.AwakeningHealthBasisPoints = 0;
+            hero.AwakeningPhysicalDefenseBasisPoints = 0;
+            hero.AwakeningMagicDefenseBasisPoints = 0;
+            Partners.Apply(hero, formationAdditions);
+            return;
+        }
         // State validation belongs to the service entrance; composition trusts the validated saved cursors.
         var additions = SoulAttributes(partner);
         additions["atk"] += partner.TrainingAttack;
@@ -271,12 +379,7 @@ public sealed class HeroGrowth
 
     private Dictionary<string, decimal> SoulAttributes(PartnerDevelopmentState partner)
     {
-        var attributes = new[]
-        {
-            "atk", "maxhp", "def", "mdef", "atkpercent", "maxhppercent", "defpercent", "mdefpercent",
-            "crichance", "damadd", "anticrichance", "hurtsub", "hit", "dodge", "pvpdamadd", "pvpdamsub",
-            "damaddshan", "hurtsubshan", "damaddshou", "hurtsubshou", "damadde", "hurtsube", "damaddzhongli", "hurtsubzhongli"
-        }.ToDictionary(key => key, _ => 0m);
+        var attributes = PartnerTalentCatalog.CreateZeroAttributes();
         void Add(uint level, uint experience, Func<uint, SoulCultivationRow> lookup)
         {
             // Source ProgressValue uses the completed row's cumulative total and the next row's per-EXP value.

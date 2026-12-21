@@ -52,8 +52,6 @@ public sealed partial class MonthCardService
 
     private static void ApplyPurchase(AccountRecord account, DateTimeOffset now)
     {
-        if (account.MonthCard is { } card && now.ToUnixTimeMilliseconds() < card.ExpiresAtMs)
-            throw Reject(ResultCode.RechargeCardActive, "普通月卡有效期内不能重新购买。");
         if (account.VoucherBalance < VoucherPrice)
             throw Reject(ResultCode.VoucherBalanceNotEnough, $"代金券还差 {VoucherPrice - account.VoucherBalance}。");
         account.MonthCard = ActivateState(account.MonthCard, now);

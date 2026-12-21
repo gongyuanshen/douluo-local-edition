@@ -54,23 +54,33 @@ public sealed partial class ForbiddenService
                     affected.Sequence == 0 || affected.Before.Forbidden?.NextOperationSequence != affected.Sequence ||
                     affected.After.Forbidden?.NextOperationSequence != checked(affected.Sequence + 1))
                     throw new InvalidDataException("Actual patrol assist lost its single atomic foreign account before/after sequence.");
+                var expectedConfig = r.AssistRule is { } savedRule
+                    ? ForbiddenAssistConfig.FromReceiptRule(savedRule)
+                    : ForbiddenAssistConfig.LegacyDefault;
                 var expectedWorld = DLHH.Protocol.World.V1.EnterWorldResponse.Parser.ParseFrom(affected.Before.World);
                 var afterWorld = DLHH.Protocol.World.V1.EnterWorldResponse.Parser.ParseFrom(affected.After.World);
                 ResourceRecovery.Settle(expectedWorld, DateTimeOffset.FromUnixTimeMilliseconds(r.AtMs));
-                expectedWorld.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 8).Balance =
-                    checked(expectedWorld.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 8).Balance + 2);
+                ApplyExpectedAssistOwnerReward(expectedWorld, expectedConfig.OwnerReward);
                 ResourceRecovery.AfterMutation(expectedWorld);
                 expectedWorld.ForbiddenLand = afterWorld.ForbiddenLand.Clone();
                 if (!expectedWorld.Equals(afterWorld) || !affected.Before.PartnerState!.AsSpan().SequenceEqual(affected.After.PartnerState))
-                    throw new InvalidDataException("Patrol assistance changed foreign domains or did not grant the actual owner exactly2energy with full authoritative anchors.");
+                    throw new InvalidDataException("Patrol assistance changed foreign domains or did not grant the configured owner reward with full authoritative anchors.");
                 var beforeJob = PatrolLand(affected.Before.Forbidden!, request.OperatePatrol.LandId).Job;
                 var afterJob = PatrolLand(affected.After.Forbidden!, request.OperatePatrol.LandId).Job;
                 if (beforeJob is not { Phase: ForbiddenPatrolPhase.Running, Treasure.Consumed: false } || afterJob is null || beforeJob.JobId != afterJob.JobId ||
                     afterJob.Treasure != beforeJob.Treasure with { Consumed = true } || !beforeJob.PendingRewards.SequenceEqual(afterJob.PendingRewards) ||
-                    afterJob.Events.Count != beforeJob.Events.Count + 1 || afterJob.Events[^1].EventId != 2 || afterJob.Events[^1].Quantity != 2)
+                    afterJob.Events.Count != beforeJob.Events.Count + 1 ||
+                    afterJob.Events[^1].EventId != expectedConfig.AssistEventId ||
+                    afterJob.Events[^1].RewardType != expectedConfig.OwnerReward.RewardType ||
+                    afterJob.Events[^1].Quantity != expectedConfig.OwnerReward.Quantity)
                     throw new InvalidDataException("Patrol assist token/event/pending-reward transition is not the exact single first helper result.");
+                if (response.Grant.Rewards.Count != 1 ||
+                    response.Grant.Rewards[0].RewardType != expectedConfig.HelperReward.RewardType ||
+                    response.Grant.Rewards[0].DefinitionId != expectedConfig.HelperReward.DefinitionId ||
+                    response.Grant.Rewards[0].Quantity != expectedConfig.HelperReward.Quantity)
+                    throw new InvalidDataException("Patrol assist helper reward does not match the configured assist rule.");
             }
-            else if (r.AffectedAccounts is { Length: > 0 }) throw new InvalidDataException("A non-assist forbidden request contains foreign-account changes.");
+            else if (r.AffectedAccounts is { Length: > 0 } || r.AssistRule is not null) throw new InvalidDataException("A non-assist forbidden request contains foreign-account or assist-rule changes.");
         }
         else
         {
@@ -247,5 +257,35 @@ public sealed partial class ForbiddenService
                 FirstWinBits = state.Extreme.FirstWinBits.ToByteArray() });
         }
         return State(first, firstState).AsSpan().SequenceEqual(State(second, secondState));
+    }
+
+    private static void ApplyExpectedAssistOwnerReward(EnterWorldResponse expectedWorld, ForbiddenAssistRewardRule ownerReward)
+    {
+        if (ownerReward.RewardType == 4)
+        {
+            var stack = expectedWorld.Inventory.Baseline.Items.SingleOrDefault(row => row.ItemId == ownerReward.DefinitionId);
+            if (stack is null)
+            {
+                stack = new DLHH.Protocol.Inventory.V1.ItemStack { ItemId = ownerReward.DefinitionId };
+                expectedWorld.Inventory.Baseline.Items.Add(stack);
+            }
+            stack.Quantity = checked(stack.Quantity + ownerReward.Quantity);
+            return;
+        }
+        var currencyId = ownerReward.RewardType switch
+        {
+            5 => 5u,
+            8 => 8u,
+            52 => 2u,
+            95 => 3u,
+            _ => throw new InvalidDataException($"Unsupported assist owner reward type {ownerReward.RewardType}.")
+        };
+        var currency = expectedWorld.Wallet.Baseline.Currencies.SingleOrDefault(row => row.CurrencyId == currencyId);
+        if (currency is null)
+        {
+            currency = new DLHH.Protocol.Wallet.V1.CurrencyBalance { CurrencyId = currencyId };
+            expectedWorld.Wallet.Baseline.Currencies.Add(currency);
+        }
+        currency.Balance = checked(currency.Balance + ownerReward.Quantity);
     }
 }

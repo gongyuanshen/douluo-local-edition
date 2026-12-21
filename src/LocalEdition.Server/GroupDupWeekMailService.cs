@@ -29,6 +29,23 @@ public sealed class GroupDupWeekMailService(LocalStore store, TimeProvider clock
         return (row.DefinitionId, row.Quantity);
     }
 
+    public static IEnumerable<GroupDupRankReward> ProjectRankRewards()
+    {
+        uint start = 1;
+        foreach (var (lastRank, definitionId, quantity) in Tiers)
+        {
+            var band = new GroupDupRankReward { StartRank = start, EndRank = lastRank };
+            band.Rewards.Add(new GroupDupReward
+            {
+                RewardType = 4,
+                DefinitionId = definitionId,
+                Quantity = quantity
+            });
+            yield return band;
+            start = lastRank + 1;
+        }
+    }
+
     internal static void Activate(SaveData data, string beforeSaveSha256, DateTimeOffset now)
     {
         var week = GroupDupService.BusinessWeek(now);

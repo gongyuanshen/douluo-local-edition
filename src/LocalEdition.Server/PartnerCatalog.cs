@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using DLHH.Protocol.Formation.V1;
 using DLHH.Protocol.PartnerDevelopment.V1;
@@ -29,6 +30,8 @@ public sealed class PartnerCatalog
     private readonly Dictionary<uint, HeroSummary> _experienceMaterialInitial = [];
     private readonly IReadOnlyDictionary<uint, WhitePartnerRule> _whitePartners;
     private readonly SoulSpiritCatalog _soulSpirit;
+    private readonly ConcurrentDictionary<(uint Definition, uint Breakthrough, bool Upgraded, bool Gold), IReadOnlyDictionary<string, decimal>> _talentSums = new();
+    internal static readonly IReadOnlyDictionary<string, decimal> EmptyAdditions = new Dictionary<string, decimal>(0, StringComparer.Ordinal);
 
     public IReadOnlyCollection<PartnerDefinition> Definitions => _definitions.Values;
     public PartnerTalentCatalog Talents { get; }
@@ -75,6 +78,17 @@ public sealed class PartnerCatalog
         foreach (var row in metadata)
             if (row.GetProperty("talentCount").GetUInt32() != MaximumBreakthrough(row.GetProperty("definitionId").GetUInt32()))
                 throw new InvalidDataException("Partner talentCount disagrees with its complete breakthrough talent sequence.");
+        foreach (var rainbowId in new[] { DivinitySourceCatalog.MaleRainbowDefinitionId, DivinitySourceCatalog.FemaleRainbowDefinitionId })
+        {
+            var gold = _sources[DivinitySourceCatalog.GrowthFallbackDefinition(rainbowId)];
+            _sources.Add(rainbowId, new PartnerSource(
+                gold.AttributeType,
+                gold.Faction,
+                DivinitySourceCatalog.RainbowProtagonistQuality,
+                true,
+                gold.Talents.Select(id => DivinitySourceCatalog.RainbowTalentId(id, offensive: false)).ToArray(),
+                gold.Talents.Select(id => DivinitySourceCatalog.RainbowTalentId(id, offensive: true)).ToArray()));
+        }
         _growth = formationRows.SelectMany(partner => partner.Value.GetProperty("growthVariants").EnumerateArray()
                 .Where(row => row.GetProperty("breakthroughLevel").GetUInt32() <= MaximumBreakthrough(partner.Key))
                 .Select(row => (partner.Key, Breakthrough: row.GetProperty("breakthroughLevel").GetUInt32(),
@@ -204,11 +218,20 @@ public sealed class PartnerCatalog
         return hero;
     }
 
-    public IReadOnlyList<uint> ActiveTalentIds(HeroSummary hero) => IsMaterialDefinition(hero.HeroDefinitionId) ? [] :
-        TalentIds(hero.HeroDefinitionId, hero.BreakthroughLevel, hero.AscensionLevel, hero.GoldAdvanced);
+    public IReadOnlyList<uint> ActiveTalentIds(HeroSummary hero)
+    {
+        if (IsMaterialDefinition(hero.HeroDefinitionId)) return [];
+        if (DivinitySourceCatalog.IsRainbowProtagonistDefinition(hero.HeroDefinitionId))
+        {
+            var source = _sources[hero.HeroDefinitionId];
+            var talents = DivinityWireProtocol.IsOffensiveAura(hero) ? source.UpgradedTalents : source.Talents;
+            return talents.Take(checked((int)hero.BreakthroughLevel)).ToArray();
+        }
+        return TalentIds(hero.HeroDefinitionId, hero.BreakthroughLevel, hero.AscensionLevel, hero.GoldAdvanced);
+    }
 
     // Initial creation and independent base-growth checks have no PartnerState cultivation additions.
-    public void Apply(HeroSummary hero) => Apply(hero, new Dictionary<string, decimal>());
+    public void Apply(HeroSummary hero) => Apply(hero, EmptyAdditions);
 
     public void Apply(HeroSummary hero, IReadOnlyDictionary<string, decimal> additions)
     {
@@ -291,15 +314,35 @@ public sealed class PartnerCatalog
             .Take(checked((int)breakthrough)).ToArray();
     }
 
+    private IReadOnlyDictionary<string, decimal> BaseTalents(uint definitionId, uint breakthrough, uint fengshen, bool gold)
+    {
+        var source = _sources[definitionId];
+        if (source.Faction > 4)
+            throw new ArgumentOutOfRangeException(nameof(source.Faction), "Source faction must be zero through four.");
+        if (breakthrough == 0) return PartnerTalentCatalog.ZeroAttributes;
+        var upgraded = !gold && source.Color == 5 && fengshen >= 12;
+        return _talentSums.GetOrAdd((definitionId, breakthrough, upgraded, gold), key =>
+            Talents.Sum(TalentIds(key.Definition, key.Breakthrough, key.Upgraded ? 12u : 0u, key.Gold), _sources[key.Definition].Faction));
+    }
+
     private Attributes Calculate(HeroSummary hero, uint breakthrough, IReadOnlyDictionary<string, decimal> additions)
     {
         var definitionId=hero.HeroDefinitionId;var level=hero.Level;var fengshen=hero.AscensionLevel;var destinyLevel=hero.DestinyLevel;
         var row = _growth[(definitionId, breakthrough)];
-        var source = _sources[definitionId];
-        var talents = Talents.Sum(TalentIds(definitionId, breakthrough, fengshen, hero.GoldAdvanced), source.Faction)
-            .ToDictionary(value => value.Key, value => value.Value);
-        foreach (var addition in additions) talents[addition.Key] += addition.Value;
-        foreach (var addition in _soulSpirit.Attributes(hero, breakthrough)) talents[addition.Key] += addition.Value;
+        var baseTalents = BaseTalents(definitionId, breakthrough, fengshen, hero.GoldAdvanced);
+        IReadOnlyDictionary<string, decimal> talents;
+        if (additions.Count == 0 && !hero.GoldAdvanced && hero.SoulSpirits.Count == 0)
+        {
+            talents = baseTalents;
+        }
+        else
+        {
+            var merged = new Dictionary<string, decimal>(baseTalents, StringComparer.Ordinal);
+            foreach (var addition in additions) merged[addition.Key] += addition.Value;
+            if (hero.GoldAdvanced || hero.SoulSpirits.Count > 0)
+                foreach (var addition in _soulSpirit.Attributes(hero, breakthrough)) merged[addition.Key] += addition.Value;
+            talents = merged;
+        }
         var extra = FengshenAttributes(definitionId, level, breakthrough, fengshen);
         var levels = checked(level - 1);
         var destiny = 0.06m * checked(destinyLevel - 1);

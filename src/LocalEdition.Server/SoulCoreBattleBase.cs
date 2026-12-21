@@ -10,12 +10,12 @@ public sealed record SoulCoreBattleBase(string Version,string SourceSha256,ulong
     {
         if(account.SoulCore is not {} core)return null;
         catalog.CombatAttributes(SoulCoreService.CombatContext(core)!);
-        return new(CurrentVersion,SoulCoreCatalog.SourceSha256,account.AccountId,core.Sequence,core.BattleBaseId,catalog.Bases[core.BattleBaseId].Resource);
+        return new(CurrentVersion,core.SourceSha256,account.AccountId,core.Sequence,core.BattleBaseId,catalog.Bases[core.BattleBaseId].Resource);
     }
     public void Validate()
     {
         var expected=SoulCoreCatalog.FrozenBattleBaseResource(BaseId)??throw new InvalidDataException("Unknown exact source Core battle base.");
-        if(Version!=CurrentVersion||SourceSha256!=SoulCoreCatalog.SourceSha256||AccountId==0||ResourceId!=expected)
+        if(Version!=CurrentVersion||!SoulCoreCatalog.IsAcceptedSourceSha256(SourceSha256)||AccountId==0||ResourceId!=expected)
             throw new InvalidDataException("Core actor base source, account, version or resource differs.");
     }
     public string Path(bool enemy,bool highlighted)

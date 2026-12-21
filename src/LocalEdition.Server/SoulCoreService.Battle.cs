@@ -35,6 +35,7 @@ public sealed partial class SoulCoreService
             var battleInputs=SoulCoreBattleRoleInputs.Capture(data,account);
             var before=Copy(account.SoulCore!);var worldBefore=world.ToByteArray();var partnersBefore=account.PartnerState!.ToArray();var draws=new List<SoulCoreDraw>();
             int Sample(int upper)=>SampleAndRecord(upper,draws);
+            _rules.UpgradeToCurrent(account.SoulCore!);
             _rules.Settle(account.SoulCore!,world,now,Sample);
             var battle=_store.ReadUnsettledProjection(history =>
                 ExecuteBattle(account,world,account.SoulCore!,request,expectedGeneration,now,Sample,null,history,usePublishedEquipmentIndex:true));
@@ -48,7 +49,7 @@ public sealed partial class SoulCoreService
     {
         if(request.OpId.Length!=16||generation==0||!_catalog.Challenges.ContainsKey(request.DefinitionId)||!request.Equals(new StartSoulCoreChallengeRequest{OpId=request.OpId,DefinitionId=request.DefinitionId}))throw Reject(ResultCode.BadPayload,"SoulCore challenge needs the current exact source identity,16-byte operation and explicit generation.");
     }
-    private SoulCoreBattleEvidence ExecuteBattle(AccountRecord account,EnterWorldResponse world,SoulCoreProgress state,StartSoulCoreChallengeRequest request,ulong generation,DateTimeOffset now,Func<int,int> sample,SoulCoreBattleEvidence? frozen,SaveData sourceHistory,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null,bool usePublishedEquipmentIndex=false)
+    private SoulCoreBattleEvidence ExecuteBattle(AccountRecord account,EnterWorldResponse world,SoulCoreProgress state,StartSoulCoreChallengeRequest request,ulong generation,DateTimeOffset now,Func<int,int> sample,SoulCoreBattleEvidence? frozen,SaveData sourceHistory,SoulCoreBattleRoleInputs.HistorySelection? historyKeys=null,bool usePublishedEquipmentIndex=false,string? scenarioVersion=null)
     {
         ValidateBattleRequest(request,generation);
         if(request.DefinitionId!=state.ChallengeSourceId||generation!=state.ChallengeGeneration)throw Reject(ResultCode.RequestConflict,"SoulCore target generation has changed; read the actual target before battle.");
@@ -65,7 +66,7 @@ public sealed partial class SoulCoreService
             if(cursor>=frozen.RandomDraws.Count||frozen.RandomDraws[cursor].UpperBound!=upper)throw new InvalidDataException("SoulCore frozen RNG tape order, bound or count differs from actual source simulation.");
             return frozen.RandomDraws[cursor++].Value;
         }
-        var run=DungeonBattleSimulation.Simulate(BattleIdentity(account.AccountId,request.OpId),new BattleScenario(state.ChallengeSourceId,SoulCoreCatalog.Version){BattleType=21},actors,Draw);
+        var run=DungeonBattleSimulation.Simulate(BattleIdentity(account.AccountId,request.OpId),new BattleScenario(state.ChallengeSourceId,scenarioVersion??SoulCoreCatalog.Version){BattleType=21},actors,Draw);
         var actual=new SoulCoreBattleEvidence(run.Script.BattleId,state.ChallengeSourceId,state.ChallengeGeneration,state.FormationId,run.Script.ToByteArray(),run.Actors,run.Draws,run.Impacts,run.AttributeDraws,run.RandomDraws,run.Targets,run.Effects,run.FinalHealthByPosition.OrderBy(x=>x.Key).ToDictionary(x=>x.Key,x=>x.Value));
         if(frozen is not null&&(cursor!=frozen.RandomDraws.Count||!Bytes(actual).SequenceEqual(Bytes(frozen))))throw new InvalidDataException("SoulCore complete source actors, script, ordered effects/targets/draws or final health were modified.");
         state.ChallengeAttempts=checked(state.ChallengeAttempts+1);
@@ -76,10 +77,10 @@ public sealed partial class SoulCoreService
         }
         return actual;
     }
-    private SoulCoreBattleCommit BattleCommit(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,SoulCoreBattleEvidence evidence,bool replayed)
+    private SoulCoreBattleCommit BattleCommit(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,SoulCoreBattleEvidence evidence,bool replayed,bool legacy=false)
     {
         var won=BattleFrozenScript.Parser.ParseFrom(evidence.FrozenScript).Completion==BattleCompletionReason.Victory;
-        var result=new SoulCoreBattleCommit{Growth=Response(account,world,now,replayed),Victory=won};if(won)result.Rewards.Add(_catalog.Challenges[evidence.SourceId].Rewards.Select(x=>new SoulCoreBattleReward{RewardType=x.RewardType,DefinitionId=x.DefinitionId,Quantity=x.Quantity}));return result;
+        var result=new SoulCoreBattleCommit{Growth=legacy?LegacyResponse(account,world,now,replayed):Response(account,world,now,replayed),Victory=won};if(won)result.Rewards.Add(_catalog.Challenges[evidence.SourceId].Rewards.Select(x=>new SoulCoreBattleReward{RewardType=x.RewardType,DefinitionId=x.DefinitionId,Quantity=x.Quantity}));return result;
     }
     private static BattleResult BattleEnvelope(SoulCoreBattleEvidence evidence,SoulCoreBattleCommit commit)
     {

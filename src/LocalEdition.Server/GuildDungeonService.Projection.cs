@@ -45,7 +45,7 @@ public sealed partial class GuildDungeonService
         {
             guild_id=expected.GuildId.ToString(CultureInfo.InvariantCulture),
             progress,
-            checkpoints=rows.Select(row=>row.Value).ToArray(),membership=ViewMembership(data,id,expected,world,guildProgress,player),member_statistics=MemberStatistics(data,expected.GuildId,dayKey),
+            checkpoints=rows.Select(row=>row.Value).ToArray(),membership=ViewMembership(data,id,expected,world,guildProgress,player),member_statistics=MemberStatistics(data,expected.GuildId,dayKey,now),
             attempts_used=attempts,remaining_attempts=checked(BaseAttempts(now)+purchased-attempts),purchased_attempts=purchased,
             purchase_limit=limit,remaining_purchases=remainingPurchases,
             purchase_costs=Enumerable.Range(checked((int)purchased),checked((int)remainingPurchases)).Select(index=>catalog.Value.PurchasePrice((uint)index)).ToArray(),
@@ -55,7 +55,7 @@ public sealed partial class GuildDungeonService
         return GuildProtocol.Bind(new GuildFeatureJsonResponse { JsonPayload=ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(body)) },expected);
     }
 
-    private static object[] MemberStatistics(SaveData data,ulong guildId,string dayKey)
+    private static object[] MemberStatistics(SaveData data,ulong guildId,string dayKey,DateTimeOffset now)
     {
         var attacks=data.Operations.Values.Where(IsReceipt).Select(operation=>operation.GuildDungeonReceipt!)
             .Where(receipt=>receipt.Command==235 && receipt.Expected.GuildId==guildId && receipt.BusinessDay==dayKey).ToLookup(receipt=>receipt.AccountId);
@@ -63,12 +63,14 @@ public sealed partial class GuildDungeonService
         {
             var identity=GuildService.CurrentMembership(data,member.Key);
             var receipts=attacks[member.Key].Where(receipt=>receipt.Expected.MembershipGeneration==identity.Generation).ToArray();
-            var profile=WorldService.ReadSavedWorld(WorldService.RequireAccount(data,member.Key)).Profile.Baseline;var role=profile.Role;
+            var account=WorldService.RequireAccount(data,member.Key);
+            var profile=WorldService.ReadSavedWorld(account).Profile.Baseline;var role=profile.Role;
             var damage=receipts.Aggregate(0UL,(sum,receipt)=>checked(sum+(
                 receipt.BeforeHp.Aggregate(0UL,(total,hp)=>checked(total+hp))-receipt.AfterHp.Aggregate(0UL,(total,hp)=>checked(total+hp)))));
             return new { player_id=member.Key.ToString(CultureInfo.InvariantCulture),player_name=role.Name,player_level=checked((int)role.Level),
                 avatar_id=checked((int)role.AvatarId),avatar_frame_id=0,vip_level=checked((int)profile.VipLevel),joined_at=member.Value.JoinedAtMs/1000,
-                dungeon_attempts=receipts.Length,dungeon_damage=checked((long)damage) };
+                dungeon_attempts=receipts.Length,dungeon_damage=checked((long)damage),
+                title_id=checked((int)TitleService.RankingTitleId(data,account,now)) };
         }).OrderByDescending(member=>member.dungeon_damage).Cast<object>().ToArray();
     }
 

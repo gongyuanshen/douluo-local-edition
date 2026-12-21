@@ -8,7 +8,7 @@ public static class GuildDungeonMigration
     {
         path=Path.GetFullPath(path);using var lease=LocalStore.AcquireWriterLease(path);var bytes=File.ReadAllBytes(path);
         if(FormationReceiptPolicy.Hash(bytes)!=expectedSha256 || now.ToUnixTimeMilliseconds()<=0) throw new InvalidDataException("Guild dungeon activation requires the exact current save SHA256 and positive clock.");
-        var store=LocalStore.Open(path);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
+        var store=MigrationStoreLoader.OpenForMigration(path,now);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
         if(before.GuildDungeon is not null) { GuildDungeonService.ValidateState(before);return new(false,null); }
         if(before.Guilds is null || before.GuildEconomy is null || before.GuildResearch is null) throw new InvalidDataException("Activate original guild organization, economy and research before its dungeon.");
         if(before.Operations.Values.Any(GuildDungeonService.IsReceipt) || before.Accounts.Any(row=>row.GuildDungeonRuleVersion is not null)) throw new InvalidDataException("Dungeon activation cannot infer or relabel previous dungeon history.");

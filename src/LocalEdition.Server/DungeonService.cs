@@ -57,6 +57,7 @@ public sealed partial class DungeonService
     internal ZoneRegistry? BoundZoneRegistry => _zoneRegistry;
     internal Func<int, int> BattleDraw => _draw;
     internal DungeonEnemyCatalog EnemyCatalog => _enemies;
+    internal DungeonCatalog Catalog => _catalog;
     internal void BindZoneRegistry(ZoneRegistry registry, uint zoneId)
     {
         _zoneRegistry = registry;
@@ -106,7 +107,7 @@ public sealed partial class DungeonService
         Beasts.WorldBosses = () => WorldBosses;
         _enemies = catalog.Enemies;
         var items = File.ReadAllBytes(itemCatalogPath);
-        if (Convert.ToHexString(SHA256.HashData(items)) != "B3781DFC29DACDE1F9D2429D7D8DE9301633D2CBE1E76221F3635B6FA22B1D88")
+        if (!Hh6SelectedItemCatalog.IsAcceptedServerItemCatalogSha256(Convert.ToHexString(SHA256.HashData(items))))
             throw new InvalidDataException("Dungeon inventory catalog does not match the verified APK.");
         _sweepStaminaItem = ClientItemCatalog.Parser.ParseFrom(items).Definitions.Single(row => row.DefinitionId == 40003).Clone();
         _itemIds = ClientItemCatalog.Parser.ParseFrom(items).Definitions.Select(item => item.DefinitionId)
@@ -360,7 +361,7 @@ public sealed partial class DungeonService
                     mutation.FirstWinRewards.Add(firstRewards);
                     mutation.HeroUpserts.Add(grant.HeroUpserts); mutation.EquipmentUpserts.Add(grant.EquipmentUpserts);
                 }
-                PlayerProgression.AddExperience(world, partners, _catalog, _growth, experience, HeartMethodService.Context(account.HeartMethods,titleCapturedAt,SoulCoreService.CombatContext(account.SoulCore),titleContext));
+                PlayerProgression.AddExperience(world, partners, _catalog, _growth, experience, HeartMethodService.Context(account.HeartMethods,titleCapturedAt,SoulCoreService.CombatContext(account.SoulCore),titleContext), account);
                 ApplyNormalDrops(account, world, partners, mutation, dropAudit);
                 ApplyLuckyDrawStageDrop(world, mutation, luckyDrawStageDrop);
                 if (festivalDrop is { Rewards.Length: > 0 })
@@ -413,7 +414,7 @@ public sealed partial class DungeonService
                 TaskRuleVersion = TaskCatalog.Version, TaskSourceSha256 = TaskCatalog.ManifestSha256,
                 DropRuleVersion = DropVersion(stage.StageId), DropSourceSha256 = DropSource(stage.StageId),
                 EliteRuleVersion = stage.StageType == 2 ? EliteDungeonCatalog.Version : null,
-                EliteSourceSha256 = stage.StageType == 2 ? EliteDungeonCatalog.ManifestSha256 : null,
+                EliteSourceSha256 = stage.StageType == 2 ? EliteChapterExtension.SourceSha(stage.StageId) : null,
                 MemoryRuleVersion = stage.StageType == 4 ? MemoryDungeonCatalog.Version : null,
                 MemorySourceSha256 = stage.StageType == 4 ? MemoryDungeonCatalog.ManifestSha256 : null,
                 DropAudit = JsonSerializer.SerializeToUtf8Bytes(dropAudit),
@@ -429,7 +430,8 @@ public sealed partial class DungeonService
                     DropRuleVersion = DropVersion(stage.StageId),
                     BeastDiscoveryRuleVersion = stage.StageType == 4 ? null : BeastCatalog.Version,
                     AuditVersion = is101 ? null : stage.StageType == 4 ? 5u : 4u, StageId = is101 ? null : stage.StageId,
-                    ChapterId = is101 ? null : stage.ChapterId, SourceHash = is101 ? null : stage.StageType == 4 ? MemoryDungeonCatalog.ManifestSha256 : stage.StageType == 2 ? EliteDungeonCatalog.ManifestSha256 : _enemies.SourceHash,
+                    ChapterId = is101 ? null : stage.ChapterId, SourceHash = is101 ? null : stage.StageType == 4 ? MemoryDungeonCatalog.ManifestSha256 : stage.StageType == 2 ? EliteChapterExtension.SourceSha(stage.StageId) :
+                        NormalChapterExtension.IsStage(stage.StageId) ? NormalChapterExtension.Sha256 : _enemies.SourceHash,
                     Response = response.ToByteArray(),
                     Protagonist = beforeHero, Position = position, Draws = run.Draws, Impacts = run.Impacts,
                     AttributeDraws = run.AttributeDraws,
@@ -494,6 +496,7 @@ public sealed partial class DungeonService
         BattleResult response, DungeonBattleCommit mutation)
     {
         if (saved.AuditVersion != (saved.RuleVersion == MemoryDungeonCatalog.Version ? 5u : 4u) || saved.StageId != requestedStage || saved.ChapterId is null or 0 ||
+            NormalChapterExtension.IsStage(requestedStage) && saved.SourceHash != NormalChapterExtension.Sha256 ||
             saved.SourceHash is null || saved.SourceHash.Length != 64 || !saved.SourceHash.All(Uri.IsHexDigit) ||
             saved.Actors!.Any(actor => actor.RageProfile is null || actor.HitBonusPartsPerMillion is null || actor.FusionIdentityId is null) ||
             mutation.ChapterId != saved.ChapterId || mutation.ChapterProgress is null ||
@@ -622,7 +625,7 @@ public sealed partial class DungeonService
     private ulong RequiredExperience(uint level) => level == 180 ? 0 : _catalog.Experience.Levels[checked((int)level)].EffectiveExperience;
 
     private string DropVersion(uint stageId) => _catalog.GetStage(stageId).StageType switch {2=>EliteDungeonCatalog.Version,4=>MemoryDungeonCatalog.Version,_=>NormalDropCatalog.Version};
-    private string DropSource(uint stageId) => _catalog.GetStage(stageId).StageType switch {2=>EliteDungeonCatalog.ManifestSha256,4=>MemoryDungeonCatalog.ManifestSha256,_=>NormalDropCatalog.ManifestSha256};
+    private string DropSource(uint stageId) => _catalog.GetStage(stageId).StageType switch {2=>EliteChapterExtension.SourceSha(stageId),4=>MemoryDungeonCatalog.ManifestSha256,_=>NormalChapterExtension.DropSource(stageId)};
     private NormalDropAudit RollDrops(ClientStageDefinition stage, bool won, bool autoSell) => stage.StageType switch
         {2=>_catalog.Elite.Roll(stage.StageId,won,autoSell,_dropDraw),4=>_catalog.Memory.Roll(stage.StageId,won,autoSell,_dropDraw),_=>_catalog.NormalDrops.Roll(stage.StageId,won,autoSell,_dropDraw)};
     private NormalDropAudit ReadDropAudit(OperationRecord operation, uint stageId, bool won, bool autoSell) => _catalog.GetStage(stageId).StageType switch

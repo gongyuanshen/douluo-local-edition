@@ -13,7 +13,7 @@ public sealed partial class SeaTrialService
 {
     public GetSeaTrialShopResponse GetShop(ulong accountId,GetSeaTrialShopRequest request)
     {
-        if(!IsChapter(request.ChapterId)||!request.Equals(new GetSeaTrialShopRequest{ChapterId=request.ChapterId}))
+        if(!IsShopChapter(request.ChapterId)||!request.Equals(new GetSeaTrialShopRequest{ChapterId=request.ChapterId}))
             throw Reject(ResultCode.BadPayload,"Trial shop requires an exact source chapter.");
         var captured=_store.ReadPublished(accountId,(data,stamp)=>
         {

@@ -38,8 +38,10 @@ public static class DressGrowth
         }
         foreach (var set in Source.Sets)
         {
+            var required = Source.Definitions.Count(row => row.SetId == set.DefinitionId);
+            if (required == 0) continue;
             var pieces = world.Dress.Baseline.Dresses.Where(item => Source.Definitions.Single(row => row.DefinitionId == item.DressId).SetId == set.DefinitionId).ToArray();
-            if (pieces.Length != 2) continue;
+            if (pieces.Length != required) continue;
             foreach (var attribute in pvp ? set.PvpAttributes : set.PveAttributes) Add(attribute.Name, (decimal)attribute.Value);
             var level = pieces.Min(row => row.BreakthroughLevel);
             foreach (var stage in set.BreakthroughStages.Where(row => row.Level <= level))

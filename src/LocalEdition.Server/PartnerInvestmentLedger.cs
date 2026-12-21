@@ -34,8 +34,10 @@ public static class PartnerInvestmentLedger
     public const string DevelopmentSource="07AA8F8EFD7B94337315EDA93D4C2EC16356ADBADC35BA88913C19D199EAB430";
     public static PartnerInvestmentCapture Capture(AccountRecord account,ulong heroId,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners)
     {
-        var history = ObserveHistory(account, partners, All(world).Single(x => x.HeroInstanceId == heroId));
-        return new(account.AccountId,heroId,world.ToByteArray(),partners.ToByteArray(),history.Hash,Domains(account,world,partners,heroId))
+        var hero = PartnerDevelopmentService.GetSingleHero(PartnerDevelopmentService.IndexHeroesById(world), heroId);
+        var state = PartnerDevelopmentService.GetSingleState(PartnerDevelopmentService.IndexStatesById(partners.States), heroId);
+        var history = ObserveHistory(account, hero, state);
+        return new(account.AccountId,heroId,world.ToByteArray(),partners.ToByteArray(),history.Hash,Domains(account,hero,state))
         { ClearedDestinyDay = history.ClearedDay, ClearedDestinyProjection = history.ClearedProjection };
     }
 
@@ -49,11 +51,15 @@ public static class PartnerInvestmentLedger
         var beforePartners=GetPartnerDevelopmentStateResponse.Parser.ParseFrom(capture.Partners);
         var afterPartners=GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState);
         var costs=exactCosts??Debits(before,after,capture.HeroInstanceId,beforePartners,kind is not ("Upgrade" or "Sell" or HeroMirrorService.Kind));
+        var afterHeroesById = PartnerDevelopmentService.IndexHeroesById(after);
+        var historyAfter = afterHeroesById.TryGetValue(capture.HeroInstanceId, out var afterHero)
+            ? History(account, afterHero, PartnerDevelopmentService.GetSingleState(PartnerDevelopmentService.IndexStatesById(afterPartners.States), capture.HeroInstanceId))
+            : null;
         operation.PartnerInvestment=new(Version,capture.AccountId,capture.HeroInstanceId,kind,sourceRule,capture.World,account.World!,
             capture.Partners,account.PartnerState!,costs,claims??[],consumed??[],
             UnknownHistory(CurrentHistory(data), capture.AccountId, capture.HeroInstanceId, capture.ExistingCultivationBefore,
                 (capture.HistoryBefore, capture.ClearedDestinyDay, capture.ClearedDestinyProjection)),
-            capture.HistoryBefore,All(after).Any(x=>x.HeroInstanceId==capture.HeroInstanceId)?History(account,after,afterPartners,capture.HeroInstanceId):null,capture.ExistingCultivationBefore);
+            capture.HistoryBefore,historyAfter,capture.ExistingCultivationBefore);
         ValidateProof(data,key,operation);
         FormationReceiptPolicy.AddCurrent(data,key,operation);
     }
@@ -100,18 +106,20 @@ public static class PartnerInvestmentLedger
                 claims.Add(new(key,index,remaining,"Refunded"));refunds.Add(cost with{Quantity=remaining});
             }
         }
+        var heroesById=PartnerDevelopmentService.IndexHeroesById(world);
+        var statesById=PartnerDevelopmentService.IndexStatesById(partners.States);
         var snapshots=ids.Select(id=>
         {
-            var hero=All(world).Single(x=>x.HeroInstanceId==id);var partner=partners.States.Single(x=>x.HeroInstanceId==id);
+            var hero=PartnerDevelopmentService.GetSingleHero(heroesById,id);var partner=PartnerDevelopmentService.GetSingleState(statesById,id);
             return new PartnerConsumedSnapshot(id,hero.ToByteArray(),partner.ToByteArray(),
                 account.TrainingInvestments?.GetValueOrDefault(id),account.PromotionInvestments?.GetValueOrDefault(id),
-                UnknownHistory(history.Rows, account.AccountId, id, Domains(account,world,partners,id), ObserveHistory(account, partners, hero)),
+                UnknownHistory(history.Rows, account.AccountId, id, Domains(account,hero,partner), ObserveHistory(account, hero, partner)),
                 account.HeartMethods);
         }).ToArray();
         var restored=refunds.Where(x=>x.RewardType==1).Select(x=>HeroSummary.Parser.ParseFrom(x.Hero)).ToArray();
-        if(restored.Select(x=>x.HeroInstanceId).Distinct().Count()!=restored.Length || restored.Any(x=>All(world).Any(y=>y.HeroInstanceId==x.HeroInstanceId)))
+        if(restored.Select(x=>x.HeroInstanceId).Distinct().Count()!=restored.Length || restored.Any(x=>heroesById.ContainsKey(x.HeroInstanceId)))
             throw new InvalidDataException("An exact originally consumed partner instance is already owned or claimed twice.");
-        if(All(world).Length-ids.Length+restored.Length>PartnerCatalog.MaximumOwnedCount)
+        if(heroesById.Count-ids.Length+restored.Length>PartnerCatalog.MaximumOwnedCount)
             throw new CommandRejectedException(ResultCode.ItemResourceAtLimit,$"The exact original-instance refund would exceed the{PartnerCatalog.MaximumOwnedCount} partner capacity; nothing was consumed.");
         return new(claims.ToArray(),refunds.ToArray(),snapshots);
     }
@@ -241,15 +249,18 @@ public static class PartnerInvestmentLedger
         var expectedSource=proof.Kind switch
         {
             PartnerStarService.Kind=>PartnerStarService.Version,PartnerStarRetirement.Kind=>PartnerStarRetirement.Version,HeroMirrorService.Kind=>HeroMirrorService.Version,
+            HeroAwakeningService.ResetKind=>HeroAwakeningService.ResetVersion,
             "FengshenResetConfirm"=>PartnerDevelopmentService.FengshenResetFormat,
-            "Destiny" or "Breakthrough" or "FengshenUpgrade" or "SoulStarUpgrade" or "SoulStarUpgradeLevel" or "SoulGridUpgrade" or "SoulGridWash" or "AwakeningEquip" or "AwakeningAdvance" or "Upgrade" or "Sell"=>DevelopmentSource,
+            "SoulStarUpgrade" or "SoulStarUpgradeLevel" or "SoulGridUpgrade" or "SoulGridWash"=>SoulDevelopmentService.InvestmentSource(record.Response),
+            "Destiny" or "Breakthrough" or "FengshenUpgrade" or "AwakeningEquip" or "AwakeningAdvance" or "Upgrade" or "Sell"=>DevelopmentSource,
             "TrainingPropose" or "TrainingConfirm"=>TrainingCatalog.SourceSha256,
             "PromotionTalentUpgrade" or "PromotionResetConfirm"=>PromotionCatalog.SourceSha256,
-            "HeartMethodOpen" or "HeartMethodUpgrade" or "HeartMethodBreakthrough" or "HeartMethodWash" or "HeartMethodWashPreview" or "HeartMethodWashReplace" or "HeartMethodWashDiscard" or "HeartMethodSwitchAttributes"=>HeartMethodCatalog.SourceSha256,
+            "HeartMethodOpen" or "HeartMethodUpgrade" or "HeartMethodBreakthrough" or "HeartMethodWash" or "HeartMethodWashPreview" or "HeartMethodWashReplace" or "HeartMethodWashDiscard" or "HeartMethodAutoWash" or "HeartMethodSwitchAttributes"=>HeartMethodCatalog.SourceSha256,
             "SoulSpiritUpgrade" or "SoulSpiritReset"=>"banxia-soul-spirit-gold-v1",
+            SoulSpiritService.BatchKind=>SoulSpiritService.BatchFormat,
             _=>throw new InvalidDataException("Partner proof declares an unsupported cultivation kind.")
         };
-        var expectedCommand=proof.Kind switch {PartnerStarService.Kind or PartnerStarRetirement.Kind=>"259",HeroMirrorService.Kind=>"190","Destiny"=>"35","Breakthrough"=>"73","AwakeningEquip"=>"111","AwakeningAdvance"=>"115","HeartMethodOpen"=>"223",_ when proof.Kind.StartsWith("HeartMethod",StringComparison.Ordinal)=>"224",_=>"228"};
+        var expectedCommand=proof.Kind switch {PartnerStarService.Kind or PartnerStarRetirement.Kind or HeroAwakeningService.ResetKind or SoulSpiritService.BatchKind=>"259",HeroMirrorService.Kind=>"190","Destiny"=>"35","Breakthrough"=>"73","AwakeningEquip"=>"111","AwakeningAdvance"=>"115","HeartMethodOpen"=>"223",_ when proof.Kind.StartsWith("HeartMethod",StringComparison.Ordinal)=>"224",_=>"228"};
         if(proof.SourceRule!=expectedSource||parts[1]!=expectedCommand)throw new InvalidDataException("Partner proof source rule or command differs from its actual domain.");
         if(before.Profile.Baseline.Role.PlayerId!=proof.AccountId||after.Profile.Baseline.Role.PlayerId!=proof.AccountId)
             throw new InvalidDataException("Partner proof world belongs to a different account.");
@@ -257,7 +268,7 @@ public static class PartnerInvestmentLedger
         else ValidateActor(record,proof,expectedCommand);
         if(proof.Kind is not ("Upgrade" or "Sell"))
         {
-            var actual=Debits(before,after,proof.HeroInstanceId,partners,proof.Kind is not ("SoulSpiritReset" or "FengshenResetConfirm" or HeroMirrorService.Kind));
+            var actual=Debits(before,after,proof.HeroInstanceId,partners,proof.Kind is not ("SoulSpiritReset" or "FengshenResetConfirm" or HeroMirrorService.Kind or HeroAwakeningService.ResetKind));
             if(!JsonSerializer.SerializeToUtf8Bytes(actual).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(proof.Costs)))
                 throw new InvalidDataException("Partner proof costs differ from the actual original debit and consumed-instance snapshots.");
             if(proof.Kind is ("SoulSpiritReset" or "FengshenResetConfirm") && (proof.Costs.Length!=1||proof.Costs[0]!=new PartnerPaidCost(95,0,1000,false)))
@@ -295,8 +306,13 @@ public static class PartnerInvestmentLedger
         ulong actor;
         if(command=="259")
         {
-            var receipt=JsonSerializer.Deserialize<PartnerStarReceipt>(record.Response)??throw new InvalidDataException("Partner star receipt is null.");
-            actor=PartnerStarService.Parse(Dlhh.FeatureView.V1.ExecuteFeatureActionRequest.Parser.ParseFrom(receipt.Request)).Id;
+            if (proof.Kind == HeroAwakeningService.ResetKind) actor = HeroAwakeningService.ValidateResetActor(record);
+            else if (proof.Kind == SoulSpiritService.BatchKind) actor = SoulSpiritService.ValidateBatchActor(record);
+            else
+            {
+                var receipt=JsonSerializer.Deserialize<PartnerStarReceipt>(record.Response)??throw new InvalidDataException("Partner star receipt is null.");
+                actor=PartnerStarService.Parse(Dlhh.FeatureView.V1.ExecuteFeatureActionRequest.Parser.ParseFrom(receipt.Request)).Id;
+            }
         }
         else if(command is "35" or "73" or "228" or "223" or "224")
         {
@@ -331,11 +347,14 @@ public static class PartnerInvestmentLedger
         var response=ExecutePartnerDevelopmentResponse.Parser.ParseFrom(document.RootElement.GetProperty("Response").GetBytesFromBase64());
         if(!response.RemovedHeroInstanceIds.SequenceEqual(proof.Consumed.Select(x=>x.HeroInstanceId))||proof.Consumed.Select(x=>x.HeroInstanceId).Distinct().Count()!=proof.Consumed.Length)
             throw new InvalidDataException("Disposal proof does not freeze every actually removed instance exactly once.");
+        var beforeById=PartnerDevelopmentService.IndexHeroesById(before);
+        var partnersById=PartnerDevelopmentService.IndexStatesById(partners.States);
+        var afterById=PartnerDevelopmentService.IndexHeroesById(after);
         foreach(var snapshot in proof.Consumed)
         {
-            if(!All(before).Single(x=>x.HeroInstanceId==snapshot.HeroInstanceId).ToByteArray().SequenceEqual(snapshot.Hero)||
-                !partners.States.Single(x=>x.HeroInstanceId==snapshot.HeroInstanceId).ToByteArray().SequenceEqual(snapshot.Partner)||
-                All(after).Any(x=>x.HeroInstanceId==snapshot.HeroInstanceId))throw new InvalidDataException("Disposal frozen identity/state differs from its exact owned original or remains owned.");
+            if(!PartnerDevelopmentService.GetSingleHero(beforeById,snapshot.HeroInstanceId).ToByteArray().SequenceEqual(snapshot.Hero)||
+                !PartnerDevelopmentService.GetSingleState(partnersById,snapshot.HeroInstanceId).ToByteArray().SequenceEqual(snapshot.Partner)||
+                afterById.ContainsKey(snapshot.HeroInstanceId))throw new InvalidDataException("Disposal frozen identity/state differs from its exact owned original or remains owned.");
         }
         if(proof.Kind=="Sell"&&proof.Costs.Length!=0||proof.Kind=="Upgrade"&&
             (proof.Costs.Length!=1||proof.Costs[0]!=new PartnerPaidCost(52,0,response.ExperienceGained,false)))
@@ -377,8 +396,13 @@ public static class PartnerInvestmentLedger
             if(current<old.Balance)result.Add(new(old.CurrencyId==2?52u:old.CurrencyId==3?95u:old.CurrencyId,0,old.Balance-current,refundable));
         }
         var afterHeroIds=All(after).Select(x=>x.HeroInstanceId).ToHashSet();
-        foreach(var hero in All(before).Where(x=>x.HeroInstanceId!=heroId&&!afterHeroIds.Contains(x.HeroInstanceId)).OrderBy(x=>x.HeroInstanceId))
-            result.Add(new(1,hero.HeroDefinitionId,1,refundable,hero.ToByteArray(),partners.States.Single(x=>x.HeroInstanceId==hero.HeroInstanceId).ToByteArray()));
+        var removedHeroes=All(before).Where(x=>x.HeroInstanceId!=heroId&&!afterHeroIds.Contains(x.HeroInstanceId)).OrderBy(x=>x.HeroInstanceId).ToArray();
+        if(removedHeroes.Length>0)
+        {
+            var partnersById=PartnerDevelopmentService.IndexStatesById(partners.States);
+            foreach(var hero in removedHeroes)
+                result.Add(new(1,hero.HeroDefinitionId,1,refundable,hero.ToByteArray(),PartnerDevelopmentService.GetSingleState(partnersById,hero.HeroInstanceId).ToByteArray()));
+        }
         return result.ToArray();
     }
     public static ulong ClaimedAmount(SaveData data,string key,int index)=>Claimed(data,key,index);
@@ -428,9 +452,9 @@ public static class PartnerInvestmentLedger
     }
 
     private static (string Hash, uint ClearedDay, byte[]? ClearedProjection) ObserveHistory(AccountRecord account,
-        GetPartnerDevelopmentStateResponse partners, HeroSummary hero)
+        HeroSummary hero, PartnerDevelopmentState state)
     {
-        var projection = SerializeHistory(account, partners, hero);
+        var projection = SerializeHistory(account, hero, state);
         var hash = FormationReceiptPolicy.Hash(projection);
         var day = hero.DestinyDay;
         if (hero.DestinyProgress != 0 || !HeroDestinyService.IsBusinessDay(day) ||
@@ -440,9 +464,12 @@ public static class PartnerInvestmentLedger
         return (hash, day, projection);
     }
 
-    private static string[] Domains(AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,ulong id)
+    internal static string[] Domains(AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,ulong id) =>
+        Domains(account, All(world).Single(x=>x.HeroInstanceId==id), partners.States.Single(x=>x.HeroInstanceId==id));
+
+    internal static string[] Domains(AccountRecord account, HeroSummary hero, PartnerDevelopmentState state)
     {
-        var hero=All(world).Single(x=>x.HeroInstanceId==id);var state=partners.States.Single(x=>x.HeroInstanceId==id);var domains=new List<string>();
+        var id=hero.HeroInstanceId;var domains=new List<string>();
         if(hero.BreakthroughLevel>0)domains.Add("breakthrough");
         if(hero.StarLevel>0)domains.Add("partner-star");
         if(hero.DestinyLevel>1||hero.DestinyProgress>0)domains.Add("destiny");
@@ -457,9 +484,11 @@ public static class PartnerInvestmentLedger
         return domains.Order(StringComparer.Ordinal).ToArray();
     }
     internal static string History(AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,ulong id) =>
-        FormationReceiptPolicy.Hash(SerializeHistory(account, partners, All(world).Single(x => x.HeroInstanceId == id)));
+        History(account, All(world).Single(x => x.HeroInstanceId == id), partners.States.Single(x => x.HeroInstanceId == id));
+    internal static string History(AccountRecord account, HeroSummary hero, PartnerDevelopmentState state) =>
+        FormationReceiptPolicy.Hash(SerializeHistory(account, hero, state));
 
-    private static byte[] SerializeHistory(AccountRecord account, GetPartnerDevelopmentStateResponse partners, HeroSummary hero)
+    private static byte[] SerializeHistory(AccountRecord account, HeroSummary hero, PartnerDevelopmentState state)
     {
         var id = hero.HeroInstanceId;
         var method=account.HeartMethods is null?null:DLHH.Protocol.Growth.V1.GrowthState.Parser.ParseFrom(account.HeartMethods.State).HeartMethods.SingleOrDefault(x=>x.HeroInstanceId==id);
@@ -469,7 +498,7 @@ public static class PartnerInvestmentLedger
             hero.HeroInstanceId,hero.HeroDefinitionId,hero.BreakthroughLevel,hero.StarLevel,hero.DestinyLevel,hero.DestinyProgress,
             hero.AwakeningLevel,AwakeningItems=hero.AwakeningItemIds.ToArray(),hero.AscensionLevel,hero.GoldAdvanced,
             Promotions=hero.Promotions.Select(x=>x.ToByteArray()).ToArray(),SoulSpirits=hero.SoulSpirits.Select(x=>x.ToByteArray()).ToArray(),
-            Partner=partners.States.Single(x=>x.HeroInstanceId==id).ToByteArray(),
+            Partner=state.ToByteArray(),
             Training=account.TrainingInvestments?.GetValueOrDefault(id),Promotion=account.PromotionInvestments?.GetValueOrDefault(id),
             Heart=method is null?null:new{method.Level,method.BreakthroughLevel,Attributes=method.Attributes.Select(x=>new{x.Row,x.AttributeId}).ToArray(),
                 Preview=method.WashPreview.Select(x=>new{x.Row,x.AttributeId}).ToArray(),Retained=account.HeartMethods!.PreviewRetainedRows.GetValueOrDefault(id)}

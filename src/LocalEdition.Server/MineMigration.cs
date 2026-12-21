@@ -13,7 +13,7 @@ public static class MineMigration
  {
   var path=Path.GetFullPath(targetPath);using var lease=LocalStore.AcquireWriterLease(path);var original=File.ReadAllBytes(path);
   if(FormationReceiptPolicy.Hash(original)!=expectedSha256||now.ToUnixTimeMilliseconds()<=0)throw new InvalidDataException("Mine activation requires the exact current save SHA and actual positive time.");
-  var store=LocalStore.Open(path);var data=store.Read();FormationReceiptPolicy.RequireCurrent(data);_=WorldPublicationPolicy.RequireActive(data);
+  var store=MigrationStoreLoader.OpenForMigration(path,now);var data=store.Read();FormationReceiptPolicy.RequireCurrent(data);_=WorldPublicationPolicy.RequireActive(data);
   if(data.FormationReceiptAudit!.Mine is not null){MineStorage.ValidateState(data);return new(false,null);}
   if(data.FormationReceiptAudit.Titles is null)throw new InvalidDataException("Mine activation requires reviewed actual title history before timing can be captured.");
   var imports=new List<MineImportedAccount>();

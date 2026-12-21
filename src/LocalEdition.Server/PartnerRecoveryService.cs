@@ -43,9 +43,14 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
         PartnerRecoveryMigration.RequireActive(data);
         var(account,world,_,partners,_)=heroes.ReadRole(data,accountId);
         var plan=Plan(new(PartnerInvestmentLedger.CurrentHistory(data)),account,world,partners,request.Mode,request.HeroInstanceIds.ToArray());
+        return SignPlan(data,account,world,partners,request.Mode,plan,PreviewVersion);
+    }
+    private (PreviewHeroRecoveryResponse Response,PartnerRecoveryPlan Plan) SignPlan(SaveData data,AccountRecord account,EnterWorldResponse world,
+        GetPartnerDevelopmentStateResponse partners,HeroRecoveryMode mode,PartnerRecoveryPlan plan,string version)
+    {
         var expiry=checked((ulong)clock.GetUtcNow().AddMinutes(5).ToUnixTimeMilliseconds());
-        var quote=new PartnerRecoveryPreview(PreviewVersion,accountId,request.Mode,request.HeroInstanceIds.ToArray(),expiry,
-            Fingerprint(PreviewVersion,account,world,partners,plan,OperationKeys(data,accountId,plan,PreviewVersion)));
+        var quote=new PartnerRecoveryPreview(version,account.AccountId,mode,plan.RemovedIds,expiry,
+            Fingerprint(version,account,world,partners,plan,OperationKeys(data,account.AccountId,plan,version)));
         var payload=JsonSerializer.SerializeToUtf8Bytes(quote);
         return (new(){PreviewToken=ByteString.CopyFrom([..payload,..HMACSHA256.HashData(data.TicketSigningKey,payload)]),ExpiresAtMs=expiry,
             Costs={Reward(95,0,plan.Cost)},Refunds={plan.Refunds.GroupBy(x=>(x.RewardType,x.DefinitionId)).Select(x=>Reward(x.Key.RewardType,x.Key.DefinitionId,x.Aggregate(0uL,(sum,y)=>checked(sum+y.Quantity))))}},plan);
@@ -71,7 +76,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
                 return Replay(data,data.Operations[priorKey].PartnerRecovery!);
             var now=clock.GetUtcNow();var quote=ReadQuote(data,accountId,request.PreviewToken,now);
             var(account,world,_,partners,_)=heroes.ReadRole(data,accountId,projectionTime:now);
-            var plan=Plan(new(PartnerInvestmentLedger.CurrentHistory(data)),account,world,partners,quote.Mode,quote.HeroIds);
+            var plan=Plan(new(PartnerInvestmentLedger.CurrentHistory(data)),account,world,partners,quote.Mode,quote.HeroIds,quote.Version);
             var operationKeys=OperationKeys(data,accountId,plan,quote.Version);
             if(quote.Fingerprint!=Fingerprint(quote.Version,account,world,partners,plan,operationKeys))throw Reject(ResultCode.RequestConflict,"Partner recovery state, placement, investment or capacity changed; preview again.");
             var worldBefore=world.ToByteArray();var partnersBefore=partners.ToByteArray();var cultivationBefore=CaptureCultivation(account);
@@ -111,17 +116,25 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
                     Quantity=RequireRow(world.Inventory.Baseline.Items.Where(item=>item.ItemId==id),key,$"after recovery refunded item {id}").Quantity})}};
             return response;
     }
-    private PartnerRecoveryPlan Plan(PartnerInvestmentLedger.HistoryPrefix prefix,AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,HeroRecoveryMode mode,ulong[] ids)
+    private PartnerRecoveryPlan Plan(PartnerInvestmentLedger.HistoryPrefix prefix,AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,HeroRecoveryMode mode,ulong[] ids,string version=PreviewVersion)
     {
         RequireSelection(mode,ids);
+        var heroesById=PartnerDevelopmentService.IndexHeroesById(world);
+        var statesById=PartnerDevelopmentService.IndexStatesById(partners.States);
+        var disposable=new PartnerDevelopmentService.DisposableIndex(world);
         foreach(var id in ids)
         {
-            PartnerDevelopmentService.RequireDisposable(account,world,id);
-            var hero=All(world).SingleOrDefault(x=>x.HeroInstanceId==id)??throw Reject(ResultCode.BadPayload,"Recovery target is absent.");
+            disposable.RequireDisposable(account,id);
+            if(!heroesById.TryGetValue(id,out var hero))throw Reject(ResultCode.BadPayload,"Recovery target is absent.");
+            var state=PartnerDevelopmentService.GetSingleState(statesById,id);
             var definition=growth.Partners.ByDefinition(hero.HeroDefinitionId);
+            if(version==BatchFeature && (mode!=HeroRecoveryMode.Rebirth || definition.Color is not (5 or 6) ||
+                !PartnerDevelopmentService.Pristine(hero,state,account) ||
+                PartnerInvestmentLedger.Domains(account,hero,state).Length!=0))
+                throw Reject(ResultCode.RequestConflict,"批量重生仅限未培养的橙色、红色伙伴。");
             if(definition.Color<2||mode==HeroRecoveryMode.Decompose&&definition.ExperienceType==1)throw Reject(ResultCode.UnsupportedCommand,"Recovery source quality or experience-material qualification is not met.");
             if(hero.RecoveryBlocked||hero.SpecialTrainingLocked)throw Reject(ResultCode.RequestConflict,"The partner has an actual recovery lock.");
-            if(mode==HeroRecoveryMode.Rebirth&&definition.Color is not(5 or 6)&&PartnerDevelopmentService.Pristine(hero,partners.States.Single(x=>x.HeroInstanceId==id),account))
+            if(mode==HeroRecoveryMode.Rebirth&&definition.Color is not(5 or 6)&&PartnerDevelopmentService.Pristine(hero,state,account))
                 throw Reject(ResultCode.UnsupportedCommand,"This source partner has no cultivation to reset.");
         }
 
@@ -131,7 +144,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
         var created=refunds.Where(x=>x.RewardType==1).Select(x=>x.Hero!).ToList();var states=refunds.Where(x=>x.RewardType==1).Select(x=>x.Partner!).ToList();
         foreach(var id in ids)
         {
-            var hero=All(world).Single(x=>x.HeroInstanceId==id);var definition=growth.Partners.ByDefinition(hero.HeroDefinitionId);
+            var hero=PartnerDevelopmentService.GetSingleHero(heroesById,id);var definition=growth.Partners.ByDefinition(hero.HeroDefinitionId);
             AddLevelRefunds(prefix,account,hero,refunds,claims,created,states,materialReturns);
             if(mode==HeroRecoveryMode.Decompose)
             {
@@ -145,10 +158,12 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
                 refunds.Add(new(1,hero.HeroDefinitionId,1,false,body.ToByteArray(),states[^1]));
             }
         }
+        if(version==BatchFeature && claims.Count!=0)throw Reject(ResultCode.RequestConflict,"有培养投入的伙伴请单人重生。");
         var restored=created.Select(HeroSummary.Parser.ParseFrom).ToArray();
-        if(restored.Select(x=>x.HeroInstanceId).Distinct().Count()!=restored.Length||restored.Any(x=>All(world).Any(y=>y.HeroInstanceId==x.HeroInstanceId&&!ids.Contains(y.HeroInstanceId))))
+        var selectedSet=ids.ToHashSet();
+        if(restored.Select(x=>x.HeroInstanceId).Distinct().Count()!=restored.Length||restored.Any(x=>heroesById.ContainsKey(x.HeroInstanceId)&&!selectedSet.Contains(x.HeroInstanceId)))
             throw Reject(ResultCode.RequestConflict,"An original material instance is already owned or selected twice.");
-        if(All(world).Length-ids.Length+restored.Length>PartnerCatalog.MaximumOwnedCount)throw Reject(ResultCode.ItemResourceAtLimit,$"All exact recovery returns exceed{PartnerCatalog.MaximumOwnedCount} partner slots; nothing was consumed.");
+        if(heroesById.Count-ids.Length+restored.Length>PartnerCatalog.MaximumOwnedCount)throw Reject(ResultCode.ItemResourceAtLimit,$"All exact recovery returns exceed{PartnerCatalog.MaximumOwnedCount} partner slots; nothing was consumed.");
         return new(ids,claims.ToArray(),refunds.ToArray(),created.ToArray(),states.ToArray(),mode==HeroRecoveryMode.Rebirth?PartnerRecoveryCatalog.Source.Value.RebirthCost:PartnerRecoveryCatalog.Source.Value.DecomposeCost,materialReturns.ToArray());
     }
     private void AddLevelRefunds(PartnerInvestmentLedger.HistoryPrefix history,AccountRecord account,HeroSummary target,List<PartnerPaidCost> refunds,List<PartnerInvestmentClaim> claims,List<byte[]> created,List<byte[]> states,List<PartnerLevelMaterialReturn> materialReturns)
@@ -226,8 +241,11 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
     private static string Fingerprint(string version,AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,PartnerRecoveryPlan plan,string[] operationKeys)=>
         version==Version?LegacyFingerprint(account,world,partners,plan,operationKeys):FormationReceiptPolicy.Hash(JsonSerializer.SerializeToUtf8Bytes(new{
             plan,Targets=PartnerDisposalPreviewScope.Targets(account,world,partners,plan.RemovedIds),Capacity=PartnerDisposalPreviewScope.OwnedCount(world),RelevantOperations=operationKeys}));
-    private static string LegacyFingerprint(AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,PartnerRecoveryPlan plan,string[] operationKeys)=>
-        FormationReceiptPolicy.Hash(JsonSerializer.SerializeToUtf8Bytes(new{plan,Targets=All(world).Where(x=>plan.RemovedIds.Contains(x.HeroInstanceId)).Select(x=>x.ToByteArray()).ToArray(),Partners=partners.States.Where(x=>plan.RemovedIds.Contains(x.HeroInstanceId)).Select(x=>x.ToByteArray()).ToArray(),Formation=world.Formation.ToByteArray(),Equipment=world.Equipment.Select(x=>x.ToByteArray()).ToArray(),Bones=world.SoulBones.Select(x=>x.ToByteArray()).ToArray(),Tools=world.SoulTools.Select(x=>x.ToByteArray()).ToArray(),Ids=All(world).Select(x=>x.HeroInstanceId).Order().ToArray(),Cultivation=CaptureCultivation(account),ExistingOperationKeys=operationKeys}));
+    private static string LegacyFingerprint(AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,PartnerRecoveryPlan plan,string[] operationKeys)
+    {
+        var removedSet=plan.RemovedIds.ToHashSet();
+        return FormationReceiptPolicy.Hash(JsonSerializer.SerializeToUtf8Bytes(new{plan,Targets=All(world).Where(x=>removedSet.Contains(x.HeroInstanceId)).Select(x=>x.ToByteArray()).ToArray(),Partners=partners.States.Where(x=>removedSet.Contains(x.HeroInstanceId)).Select(x=>x.ToByteArray()).ToArray(),Formation=world.Formation.ToByteArray(),Equipment=world.Equipment.Select(x=>x.ToByteArray()).ToArray(),Bones=world.SoulBones.Select(x=>x.ToByteArray()).ToArray(),Tools=world.SoulTools.Select(x=>x.ToByteArray()).ToArray(),Ids=All(world).Select(x=>x.HeroInstanceId).Order().ToArray(),Cultivation=CaptureCultivation(account),ExistingOperationKeys=operationKeys}));
+    }
     private static PartnerRecoveryCultivation CaptureCultivation(AccountRecord account)=>JsonSerializer.Deserialize<PartnerRecoveryCultivation>(JsonSerializer.SerializeToUtf8Bytes(
         new PartnerRecoveryCultivation(account.TrainingInvestments,account.PromotionInvestments,account.HeartMethods,account.SoulCore){Forbidden=account.Forbidden}))!;
     private static AccountRecord FrozenAccount(PartnerRecoveryReceipt receipt)=>new(){AccountId=receipt.AccountId,Username="frozen-partner-recovery-source",PasswordSalt=[],PasswordHash=[],ResumeCredential=[],RegistrationId=[],RegistrationRequestHash="",
@@ -246,7 +264,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
             var request=ConfirmHeroRecoveryRequest.Parser.ParseFrom(receipt.Request);ValidateCommitted(data,record,request.OperationId,receipt.AccountId);
             var quote=JsonSerializer.Deserialize<PartnerRecoveryPreview>(request.PreviewToken.Span[..^32])!;
             var account=FrozenAccount(receipt);var world=ReadRecoveryWorld(receipt.WorldBefore,key,"before recovery");var partners=ReadRecoveryPartners(receipt.PartnersBefore,key,"before recovery");
-            var plan=Plan(new(history[..index]),account,world,partners,quote.Mode,quote.HeroIds);
+            var plan=Plan(new(history[..index]),account,world,partners,quote.Mode,quote.HeroIds,quote.Version);
             if(!JsonSerializer.SerializeToUtf8Bytes(plan).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(receipt.Plan))||quote.Fingerprint!=Fingerprint(quote.Version,account,world,partners,plan,receipt.AccountOperationKeysBefore))
                 throw new InvalidDataException("Recovery plan differs from exact source bodies, original unpaid inputs, direct material snapshots or frozen preview.");
             var response=Apply(account,world,partners,plan,DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs),key);
@@ -261,7 +279,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
     {
         var bytes=token.Span;var payload=bytes[..^32];if(!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(data.TicketSigningKey,payload),bytes[^32..]))throw Reject(ResultCode.BadPayload,"Recovery preview signature is invalid.");
         var quote=JsonSerializer.Deserialize<PartnerRecoveryPreview>(payload)??throw new InvalidDataException("Authenticated recovery quote is null.");
-        if(quote.Version is not(Version or PreviewVersion)||quote.AccountId!=accountId||quote.ExpiresAtMs<=(ulong)now.ToUnixTimeMilliseconds())throw Reject(ResultCode.RequestConflict,"Recovery preview belongs to another account or expired.");return quote;
+        if(quote.Version is not(Version or PreviewVersion or BatchFeature)||quote.AccountId!=accountId||quote.ExpiresAtMs<=(ulong)now.ToUnixTimeMilliseconds())throw Reject(ResultCode.RequestConflict,"Recovery preview belongs to another account or expired.");return quote;
     }
     private ConfirmHeroRecoveryResponse Replay(SaveData data,PartnerRecoveryReceipt receipt)
     {
@@ -288,7 +306,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
             throw new InvalidDataException("Committed partner recovery has an invalid preview signature.");
         var quote=JsonSerializer.Deserialize<PartnerRecoveryPreview>(payload)??throw new InvalidDataException("Committed recovery preview is null.");
         RequireSelection(quote.Mode,quote.HeroIds);
-        if(quote.Version is not(Version or PreviewVersion)||quote.AccountId!=accountId||quote.ExpiresAtMs<=(ulong)record.CommittedAtMs||
+        if(quote.Version is not(Version or PreviewVersion or BatchFeature)||quote.AccountId!=accountId||quote.ExpiresAtMs<=(ulong)record.CommittedAtMs||
             receipt.Plan.Cost!=(quote.Mode==HeroRecoveryMode.Rebirth?PartnerRecoveryCatalog.Source.Value.RebirthCost:PartnerRecoveryCatalog.Source.Value.DecomposeCost)||!quote.HeroIds.SequenceEqual(receipt.Plan.RemovedIds)||
             !response.RemovedHeroInstanceIds.SequenceEqual(receipt.Plan.RemovedIds))
             throw new InvalidDataException("Committed partner recovery mode, fee, expiry or target selection differs from the approved preview.");
@@ -297,7 +315,7 @@ public sealed partial class PartnerRecoveryService(LocalStore store,TimeProvider
         if(!keys.SequenceEqual(keys.Distinct().Order(StringComparer.Ordinal))||keys.Any(x=>!x.StartsWith(accountId+"/",StringComparison.Ordinal)||!data.Operations.ContainsKey(x)||x==operationKey))
             throw new InvalidDataException("Recovery preview operation cursor does not contain distinct genuine original owned operations.");
         ValidateFrozenSnapshots(receipt,operationKey);
-        if(quote.Version==PreviewVersion)
+        if(quote.Version is PreviewVersion or BatchFeature)
         {
             var affected=Affected(receipt.Plan);
             if(keys.Any(key=>!PartnerDisposalPreviewScope.Touches(key,data.Operations[key],affected)))

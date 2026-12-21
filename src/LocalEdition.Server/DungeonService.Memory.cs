@@ -98,11 +98,25 @@ public sealed partial class DungeonService
                 FieldFightService.ValidateOperation(operation,key,0);
                 continue;
             }
+            if(commandText==TianMaRacingRules.SettleEventNamespace || TianMaRacingService.IsSettleEventReceipt(operation))
+            {
+                MemoryDungeonCatalog.ValidateOperationSource(operation,0);
+                if(commandText!=TianMaRacingRules.SettleEventNamespace || operation.ReceiptFormat!=TianMaRacingRules.SettleEventVersion || operation.TianMaRacingSettleEvent is null)
+                    throw new InvalidDataException("Memory receipt dispatch found a conflicting TianMa settlement namespace or source format.");
+                var tianMaOwner = ulong.Parse(key.AsSpan(0, key.IndexOf('/')), CultureInfo.InvariantCulture);
+                TianMaRacingService.ValidateOperation(operation,key,tianMaOwner,0);
+                continue;
+            }
             if(isCrossMirror) continue;
             var command=ushort.Parse(commandText,CultureInfo.InvariantCulture);
             if(SeaTrialService.IsReceipt(operation))
             {
                 SeaTrialService.ValidateOperationSource(operation,key,command);
+                continue;
+            }
+            if(SeaTrialTeamService.IsLeaderReceipt(operation))
+            {
+                SeaTrialTeamService.ValidateHomeOperation(operation,key,command);
                 continue;
             }
             if (DailyDungeonService.IsReceipt(operation)) continue;

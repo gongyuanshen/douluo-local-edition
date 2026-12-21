@@ -11,6 +11,7 @@ public sealed partial class GuildService
 
     private GuildFeatureJsonResponse Rankings(SaveData data, GuildWorldState state, GuildExpectation expected, GuildFeatureViewKind kind)
     {
+        var now = clock.GetUtcNow();
         var guilds = Ordered(state).ToArray();
         var history = guilds.Length > 1 && data.GuildResearch is not null ? new ResearchHistory(data) : null;
         var dungeon = data.GuildDungeon;
@@ -31,6 +32,7 @@ public sealed partial class GuildService
                 guild_id = row.Summary.GuildId.ToString(CultureInfo.InvariantCulture),
                 guild_name = row.Summary.Name,
                 leader_name = row.Summary.LeaderName,
+                leader_title_id = TitleService.RankingTitleId(data, Account(data, row.Summary.LeaderPlayerId), now),
                 member_count = row.Summary.MemberCount,
                 level = row.Summary.Level,
                 icon = checked(row.Summary.Icon.EmblemId * 100 + row.Summary.Icon.BorderId),

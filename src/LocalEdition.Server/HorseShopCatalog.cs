@@ -13,7 +13,7 @@ public sealed class HorseShopCatalog
     public HorseShopCatalog(string catalogRoot)
     {
         var bytes = File.ReadAllBytes(Path.Combine(Path.GetFullPath(catalogRoot), "ShopCatalog.bytes"));
-        if (Convert.ToHexString(SHA256.HashData(bytes)) != SourceSha256)
+        if (!Hh6SoulCoreShopCatalog.IsAcceptedShopCatalogSha256(Convert.ToHexString(SHA256.HashData(bytes))))
             throw new InvalidDataException("Horse exchange catalog differs from the approved original APK source.");
         var cold = ShopCatalog.Parser.ParseFrom(bytes);
         Offers = new uint[] { 1018001, 1018002, 1018003 }.Select(id =>

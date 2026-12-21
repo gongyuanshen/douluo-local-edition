@@ -22,14 +22,17 @@ public sealed partial class DivineWingService
         var payload=JsonSerializer.SerializeToUtf8Bytes(preview);
         return new(){ExpiresAtMs=expires,PreviewToken=ByteString.CopyFrom(payload.Concat(HMACSHA256.HashData(data.TicketSigningKey,payload)).ToArray()),Refunds={quote.Refunds},Costs={quote.Costs}};
     }
-    private static ConfirmDivineWingLifecycleResponse ApplyLifecycle(AccountRecord account,EnterWorldResponse world,ConfirmDivineWingLifecycleRequest request,DateTimeOffset at,byte[] signingKey)
+    private static ConfirmDivineWingLifecycleResponse ApplyLifecycle(AccountRecord account,EnterWorldResponse world,ConfirmDivineWingLifecycleRequest request,DateTimeOffset at,byte[] signingKey,bool legacy42=false)
     {
         var payload=request.PreviewToken.Span[..^32];
         if(!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(signingKey,payload),request.PreviewToken.Span[^32..]))throw Reject(ResultCode.DivineWingLifecyclePreviewInvalid,"神翼预览签名不匹配。");
         DivineWingPreview preview;
         try{preview=JsonSerializer.Deserialize<DivineWingPreview>(payload)??throw new JsonException("Null preview.");}
         catch(JsonException error){throw Reject(ResultCode.DivineWingLifecyclePreviewInvalid,"神翼预览数据无效："+error.Message);}
-        if(preview.Version!=Version||preview.SourceSha256!=DivineWingSourceCatalog.SourceSha256||preview.PolicySha256!=DivineWingSourceCatalog.PolicySha256||
+        var sourceMatched=legacy42
+            ? DivineWingSourceCatalog.IsLegacyReceiptSources(preview.SourceSha256,preview.PolicySha256)
+            : DivineWingSourceCatalog.IsCurrentReceiptSources(preview.SourceSha256,preview.PolicySha256);
+        if(preview.Version!=Version||!sourceMatched||
             preview.AccountId!=account.AccountId||preview.ExpiresAtMs<=checked((ulong)at.ToUnixTimeMilliseconds())||preview.Kind!=(uint)request.Kind)
             throw Reject(ResultCode.DivineWingLifecyclePreviewInvalid,"神翼预览账号、规则、操作或有效期已改变。");
         var selectors=new PreviewDivineWingLifecycleRequest{Kind=request.Kind,TargetDivineWingDefinitionId=preview.TargetDefinitionId,UseMirrorTicket=preview.UseMirrorTicket,DivineWingInstanceIds={preview.InstanceIds}};

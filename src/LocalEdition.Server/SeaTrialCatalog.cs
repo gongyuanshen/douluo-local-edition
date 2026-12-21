@@ -81,7 +81,7 @@ public sealed class SeaTrialCatalog
             active.Add(id, definition);
         }
         Definitions = active.Values.OrderBy(row => row.Id).ToArray();
-        Stages = stages.RootElement.EnumerateArray().Select(row => new SeaTrialStage(U(row,"stageId"), U(row,"chapterId"), U(row,"chapterOrder"), U(row,"stageOrder"),
+        var baseStages = stages.RootElement.EnumerateArray().Select(row => new SeaTrialStage(U(row,"stageId"), U(row,"chapterId"), U(row,"chapterOrder"), U(row,"stageOrder"),
             row.GetProperty("previousStageId").ValueKind == JsonValueKind.Null ? null : U(row,"previousStageId"), row.GetProperty("displayName").GetString()!,
             row.GetProperty("targets").EnumerateArray().Select(target => Reward(target.GetProperty("reward"))).ToArray())).ToArray();
         foreach (var stage in stages.RootElement.EnumerateArray())
@@ -119,9 +119,17 @@ public sealed class SeaTrialCatalog
         if(tasks.Count!=8||Achievements.Any(row=>row.Definition.GroupType!=3||row.Definition.Target!=row.ChapterOrder||row.Definition.NextDefinitionId!=row.NextId))
             throw new InvalidDataException("Trial source task group/target/order changed.");
         Boxes = boxes.RootElement.EnumerateArray().ToDictionary(row => U(row,"stageId"), row => Reward(row.GetProperty("rewards").EnumerateArray().Single()));
-        if (Stages.Count != 64 || Stages.Select(row => row.ChapterId).Distinct().Count() != 8 || Products.Count != 22 || Achievements.Count != 8 || Boxes.Count != 8 || active.Count != 116 ||
-            monsters.RootElement.EnumerateObject().Count() != 192 || Stages.Any(row => row.Targets.Count != 3))
+        if (baseStages.Length != 64 || baseStages.Select(row => row.ChapterId).Distinct().Count() != 8 || Products.Count != 22 || Achievements.Count != 8 || Boxes.Count != 8 || active.Count != 116 ||
+            monsters.RootElement.EnumerateObject().Count() != 192 || baseStages.Any(row => row.Targets.Count != 3))
             throw new InvalidDataException("Sea-trial full source closure changed.");
+        var chapter9Stages = new List<SeaTrialStage>(SeaTrialChapter9Extension.Specs.Count);
+        foreach (var spec in SeaTrialChapter9Extension.Specs)
+        {
+            chapter9Stages.Add(new SeaTrialStage(spec.StageId, spec.ChapterId, spec.ChapterOrder, spec.StageOrder,
+                spec.PreviousStageId, spec.DisplayName, spec.Targets.Select(target => target.Clone()).ToArray()));
+            _enemies.Add(spec.StageId, SeaTrialChapter9Extension.ScaleEnemies(spec, _enemies[spec.TemplateStageId]).ToArray());
+        }
+        Stages = baseStages.Concat(chapter9Stages).ToArray();
         new AcquisitionRewards(catalogRoot).Validate(Stages.SelectMany(row => row.Targets).Concat(Products.Select(row => row.Reward)).Concat(Achievements.SelectMany(row => row.Rewards)).Concat(Boxes.Values));
     }
 

@@ -179,7 +179,7 @@ public sealed partial class ArenaService
             }
             _rewards.Grant(account, world, now, grants);
             var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState!);
-            PlayerProgression.AddExperience(world, partners, _dungeons, _growth, xp, HeartMethodService.Context(account, now));
+            PlayerProgression.AddExperience(world, partners, _dungeons, _growth, xp, HeartMethodService.Context(account, now), account);
             account.PartnerState = partners.ToByteArray();
             ResourceRecovery.AfterMutation(world);
             DailyTaskService.Record(account, DailyTaskService.ArenaCounter, 1);

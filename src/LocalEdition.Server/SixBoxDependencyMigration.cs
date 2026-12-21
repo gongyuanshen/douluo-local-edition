@@ -11,7 +11,7 @@ public static class SixBoxDependencyMigration
     {
         if(!args.Contains("--activate-six-box-dependencies",StringComparer.Ordinal))return false;
         if(args.Length!=2||args[0]!="--activate-six-box-dependencies"||string.IsNullOrWhiteSpace(args[1]))throw new ArgumentException("Activation requires --activate-six-box-dependencies <explicit-save-path>.");
-        _=new SixBoxDependencyCatalog(catalogRoot);var path=Path.GetFullPath(args[1]);using var lease=LocalStore.AcquireWriterLease(path);var store=LocalStore.Open(path);
+        _=new SixBoxDependencyCatalog(catalogRoot);var path=Path.GetFullPath(args[1]);using var lease=LocalStore.AcquireWriterLease(path);var store=MigrationStoreLoader.OpenForMigration(path);
         if(store.Read().DependencyRuleVersion is not null){SixBoxDependencyService.RequireCurrent(store.Read());Console.WriteLine("Six-box dependencies already active; no extra backup or grant.");return true;}
         var backupRoot=Path.Combine(Path.GetDirectoryName(path)!,"backups");var backup=new SaveManagement(store,backupRoot,TimeProvider.System).CreateBackup();
         var migrated=Apply(store,TimeProvider.System.GetUtcNow());

@@ -35,6 +35,7 @@ public sealed partial class TitleService
         if(data.FormationReceiptAudit?.Mine is not null)_publicationMine.Value.SettleDueInTransaction(data,now);
         var account=WorldService.RequireAccount(data,accountId);RequireInitialized(account);
         var world=WorldService.ReadSavedWorld(account);ResourceRecovery.Settle(world,now);world.Title.Baseline=Project(account.Titles!,now);
+        world.Profile.Baseline.Role.AvatarId=EffectiveAvatarId(account.Titles!,world,now);
         ApplyGrowth(world,accountId,account.Titles!,new(account.PartnerState!,account.HeartMethods,SoulCoreService.CombatContext(account.SoulCore)),now);
         if(data.FormationReceiptAudit?.Mine is not null)_publicationMine.Value.RefreshWorld(data,account,world,now,stamp);
         var payload=TitleProtocol.Stamp(response,command,world,BadgeView(account.Titles!,world,now),stamp);

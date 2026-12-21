@@ -8,10 +8,16 @@ using DLHH.Protocol.Catalog.V1;
 using DLHH.Protocol.Resource.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
+using LocalEdition.PlayerActions;
 
 namespace LocalEdition.Server;
 
-public sealed partial class SourceMineService(LocalStore store, TimeProvider clock, string catalogRoot, Func<int, int>? random = null)
+public sealed partial class SourceMineService(
+    LocalStore store,
+    TimeProvider clock,
+    string catalogRoot,
+    Func<int, int>? random = null,
+    SourceMinePrivilegeConfig? extConfig = null)
 {
     public const string Version = SourceMineCatalog.Version;
     public const string EventFormat = "SM-event-v1";
@@ -21,6 +27,7 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
     public const uint WindowId = 1;
     private static SourceMineCatalog Catalog => SourceMineCatalog.Shared;
     private readonly Lazy<AcquisitionRewards> rewards = new(() => new(catalogRoot));
+    private readonly SourceMinePrivilegeConfig _extConfig = extConfig ?? SourceMinePrivilegeConfig.Load(catalogRoot);
     internal static SourceMineAccountState InitialState() => new(SourceMineCatalog.SourceSha256, []);
 
     public GetHomeActivityDetailResponse GetDetail(ulong owner, GetHomeActivityDetailRequest request)
@@ -28,16 +35,17 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
         var canonical = new GetHomeActivityDetailRequest { ActivityId = ActivityId, WindowId = WindowId };
         if (!request.ToByteArray().AsSpan().SequenceEqual(canonical.ToByteArray())) throw Reject(ResultCode.BadPayload, "源矿详情身份或字段不正确。");
         DateTimeOffset now = default;
+        var longSec = _extConfig.LongStageSeconds;
         return store.ResolveOrCommit<GetHomeActivityDetailResponse>(data =>
         {
             now = clock.GetUtcNow(); RequireClock(data, now);
             var account = WorldService.RequireAccount(data, owner);
             _ = WorldService.ReadSavedWorld(account);
-            return HasDue(data, now) ? null : new() { OreMining = Detail(account, SourceMineMigration.RequireCurrent(data).AtMs, now.ToUnixTimeMilliseconds(), live: true) };
+            return HasDue(data, now) ? null : new() { OreMining = Detail(account, SourceMineMigration.RequireCurrent(data).AtMs, now.ToUnixTimeMilliseconds(), live: true, longStageSeconds: longSec) };
         }, data =>
         {
             SettleDue(data, now);
-            return new() { OreMining = Detail(WorldService.RequireAccount(data, owner), SourceMineMigration.RequireCurrent(data).AtMs, now.ToUnixTimeMilliseconds(), live: true) };
+            return new() { OreMining = Detail(WorldService.RequireAccount(data, owner), SourceMineMigration.RequireCurrent(data).AtMs, now.ToUnixTimeMilliseconds(), live: true, longStageSeconds: longSec) };
         });
     }
 
@@ -45,6 +53,7 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
     {
         var wire = request.ToByteArray(); ValidateWire(request, wire);
         var key = Key(owner, request.OpId); var hash = FormationReceiptPolicy.Hash(wire);
+        var longSec = _extConfig.LongStageSeconds;
         return store.ResolveOrCommit(data =>
         {
             if (!data.Operations.TryGetValue(key, out var record)) return null;
@@ -53,7 +62,7 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
             var replay = ExecuteActivityActionResponse.Parser.ParseFrom(record.Response);
             var account = WorldService.RequireAccount(data, owner);
             rewards.Value.Reconcile(replay.Grant, WorldService.ReadSavedWorld(account));
-            replay.OreMining = Detail(account, SourceMineMigration.RequireCurrent(data).AtMs, clock.GetUtcNow().ToUnixTimeMilliseconds(), live: true);
+            replay.OreMining = Detail(account, SourceMineMigration.RequireCurrent(data).AtMs, clock.GetUtcNow().ToUnixTimeMilliseconds(), live: true, longStageSeconds: longSec);
             replay.Replayed = true; return replay;
         }, data =>
         {
@@ -64,34 +73,34 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
             var before = Snapshot(account, world); var samples = new List<int>();
             int Draw(int bound) { var value = (random ?? RandomNumberGenerator.GetInt32)(bound); if (value < 0 || value >= bound) throw new InvalidDataException("Source-mine RNG returned an out-of-range sample."); samples.Add(value); return value; }
             var opening = SourceMineMigration.RequireCurrent(data).AtMs;
-            var result = Apply(account, world, request, key, opening, now.ToUnixTimeMilliseconds(), Draw, live: true);
+            var result = Apply(account, world, request, key, opening, now.ToUnixTimeMilliseconds(), Draw, live: true, longStageSeconds: longSec);
             RefreshHome(data, world, now); account.World = world.ToByteArray();
             var audit = data.FormationReceiptAudit!;
-            var fact = new SourceMineTransaction(SourceMineCatalog.SourceSha256, before, wire, opening, samples.ToArray(), audit.CurrentReceipts.Length, FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts));
+            var fact = new SourceMineTransaction(SourceMineCatalog.SourceSha256, before, wire, opening, samples.ToArray(), audit.CurrentReceipts.Length, FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts), longSec);
             var record = new OperationRecord { ReceiptFormat = Version, RequestSha256 = hash, CommittedAtMs = now.ToUnixTimeMilliseconds(),
                 SourceMineTransaction = fact, Response = result.ToByteArray(), ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256 };
             data.Operations.Add(key, record); store.RegisterFinalReceipt(data, key, record);
             // Keep the signed response in its exact historical shape; the client sees only current choices.
-            result.OreMining = Detail(account, opening, now.ToUnixTimeMilliseconds(), live: true);
+            result.OreMining = Detail(account, opening, now.ToUnixTimeMilliseconds(), live: true, longStageSeconds: longSec);
             return result;
         });
     }
 
-    private ExecuteActivityActionResponse Apply(AccountRecord account, EnterWorldResponse world, ExecuteActivityActionRequest request, string key, long opening, long at, Func<int,int> draw, bool live = false)
+    private ExecuteActivityActionResponse Apply(AccountRecord account, EnterWorldResponse world, ExecuteActivityActionRequest request, string key, long opening, long at, Func<int,int> draw, bool live = false, uint longStageSeconds = 0)
     {
-        var rows = Change(account, world, request, key, opening, at, draw, live);
+        var rows = Change(account, world, request, key, opening, at, draw, live, longStageSeconds);
         rewards.Value.Validate(rows);
         var grant = rewards.Value.Grant(account, world, DateTimeOffset.FromUnixTimeMilliseconds(at), rows);
-        return Response(account, request, opening, at, grant);
+        return Response(account, request, opening, at, grant, longStageSeconds);
     }
 
-    private static ExecuteActivityActionResponse Response(AccountRecord account, ExecuteActivityActionRequest request, long opening, long at, ResourceGrantCommit grant) => new()
+    private static ExecuteActivityActionResponse Response(AccountRecord account, ExecuteActivityActionRequest request, long opening, long at, ResourceGrantCommit grant, uint longStageSeconds = 0) => new()
     {
         OpId = request.OpId, ActivityId = ActivityId, WindowId = WindowId, ActionKind = request.ActionKind,
-        ActionId = request.ActionId, TargetType = request.TargetType, ActionCount = 1, Grant = grant, OreMining = Detail(account, opening, at)
+        ActionId = request.ActionId, TargetType = request.TargetType, ActionCount = 1, Grant = grant, OreMining = Detail(account, opening, at, live: false, longStageSeconds: longStageSeconds)
     };
 
-    private static ResourceRewardSummary[] Change(AccountRecord account, EnterWorldResponse world, ExecuteActivityActionRequest request, string key, long opening, long at, Func<int,int> draw, bool live = false)
+    private static ResourceRewardSummary[] Change(AccountRecord account, EnterWorldResponse world, ExecuteActivityActionRequest request, string key, long opening, long at, Func<int,int> draw, bool live = false, uint longStageSeconds = 0)
     {
         var state = account.SourceMine ?? throw new InvalidDataException("Activated role has no source-mine state.");
         if (at < opening) throw new InvalidDataException("Source-mine clock predates activation.");
@@ -138,8 +147,9 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
             if (active.Status != "ready") throw Reject(ResultCode.ActivityUnavailable, "源矿已经开始。");
             var rates = Enumerable.Range(1,5).Select(i => { var range=Catalog.GetEventRange((uint)i); return checked(range.MinimumBasisPoints+1000u*(uint)draw(checked((int)((range.MaximumBasisPoints-range.MinimumBasisPoints)/1000+1)))); }).ToArray();
             var expiry = checked(9000u + 1000u * (uint)draw(3));
-            _ = Catalog.EventTimesMs(kind, at);
-            Replace(state,active,active with { Status="running",StartedAtMs=at,Rates=rates,ExpiryRate=expiry }); return [];
+            var effectiveLongSec = kind == 2 ? longStageSeconds : 0u;
+            _ = Catalog.EventTimesMs(kind, at, effectiveLongSec);
+            Replace(state,active,active with { Status="running",StartedAtMs=at,Rates=rates,ExpiryRate=expiry,LongStageSeconds=effectiveLongSec }); return [];
         }
         RequireToken(request, StopToken(active));
         if (active.Status != "running") throw Reject(ResultCode.ActivityUnavailable,"源矿尚未开始。");
@@ -167,7 +177,7 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
         if(rows.Length==0) throw Reject(ResultCode.BadPayload,"未知矿组。");
         return rows.FirstOrDefault(x=>!Completed(state,kind,wireRow,x.Tier))?.Tier ?? rows[^1].Tier;
     }
-    private static int EventIndex(SourceMineAttempt attempt,long at) => Catalog.EventTimesMs(attempt.Kind,attempt.StartedAtMs).Count(x=>x<=at);
+    private static int EventIndex(SourceMineAttempt attempt,long at) => Catalog.EventTimesMs(attempt.Kind,attempt.StartedAtMs,attempt.LongStageSeconds).Count(x=>x<=at);
     private static void Replace(SourceMineAccountState state,SourceMineAttempt before,SourceMineAttempt after) => state.Attempts[state.Attempts.IndexOf(before)]=after;
     private static long Day(long at) => checked(at + 28_800_000L) / 86_400_000L;
     private static string SelectToken(uint kind,uint row,uint tier,ulong cost,long day) => FormattableString.Invariant($"SM1/S/{kind}/{row}/{tier}/{cost}/{day}");
@@ -184,11 +194,12 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
     private static byte[] Snapshot(AccountRecord account,EnterWorldResponse world) => ZeroPurchaseService.Snapshot(account,world);
     private static AccountRecord Before(byte[] bytes) => ZeroPurchaseService.Before(bytes);
 
-    private static OreMiningDetail Detail(AccountRecord account,long opening,long at,bool live = false)
+    private static OreMiningDetail Detail(AccountRecord account,long opening,long at,bool live = false,uint longStageSeconds = 0)
     {
         var state=account.SourceMine ?? throw new InvalidDataException("Source-mine projection lacks activated state.");
         var detail=new OreMiningDetail { ActivityId=ActivityId,WindowId=WindowId,StartsAtMs=checked((ulong)opening),EndsAtMs=checked((ulong)Catalog.WindowEndsAtMs(opening)),ServerTimeMs=checked((ulong)at),
             ShortStageSeconds=4,LongEventHour=12,RechargeWaitSeconds=0,ExpiryMinimumBasisPoints=9000,ExpiryMaximumBasisPoints=11000 };
+        if(longStageSeconds>0) SourceMinePrivilegeWire.WriteLongStageSeconds(detail,longStageSeconds);
         var active=Active(state); var pending=Pending(state);
         for(uint kind=1;kind<=2;kind++)
         for(uint row=1;row<=(kind==1 && Completed(state,1,1,1)?4u:3u);row++)
@@ -206,7 +217,7 @@ public sealed partial class SourceMineService(LocalStore store, TimeProvider clo
                 project.Completed=attempt.Status is "stopped" or "expired";
                 project.State=attempt.Status=="ready"?2u:attempt.Status=="running"?3u:0u;
                 project.StartedAtMs=checked((ulong)attempt.StartedAtMs);
-                if(attempt.StartedAtMs>0) { project.RateBasisPoints.Add(attempt.Rates); project.EventTimesMs.Add(Catalog.EventTimesMs(kind,attempt.StartedAtMs).Select(x=>checked((ulong)x))); project.CurrentEvent=(uint)EventIndex(attempt,at); }
+                if(attempt.StartedAtMs>0) { project.RateBasisPoints.Add(attempt.Rates); project.EventTimesMs.Add(Catalog.EventTimesMs(kind,attempt.StartedAtMs,attempt.LongStageSeconds).Select(x=>checked((ulong)x))); project.CurrentEvent=(uint)EventIndex(attempt,at); }
                 project.Proceeds=attempt.Status=="running" ? Catalog.SettlementReward(kind,sourceRow,tier,project.CurrentEvent==0?10000:attempt.Rates[project.CurrentEvent-1]).Quantity : attempt.Status=="ready" ? attempt.Principal : attempt.Proceeds;
             }
             detail.Projects.Add(project);

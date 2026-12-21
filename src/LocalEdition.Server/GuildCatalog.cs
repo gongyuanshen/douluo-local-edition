@@ -9,6 +9,13 @@ public sealed class GuildCatalog
 {
     public const string SourceSha256 = "5761A0F2849593599AE5A84ABB4B091D1F64ED7822E6D70545243DE757BF88B1";
     public const string SubsetSha256 = "C77B0547313428D79B3AE10E3BE2DFC8A70662F80AF13008DEFEF224063C127D";
+    private static readonly Lazy<IReadOnlyDictionary<uint, string>> ResearchNames = new(() =>
+    {
+        var cat = new GuildCatalog();
+        return cat.Source.GetProperty("research").EnumerateArray()
+            .ToDictionary(s => U(s, "skill_id"), s => s.GetProperty("name").GetString() ?? string.Empty);
+    });
+    public static string ResearchName(uint skillId) => ResearchNames.Value.GetValueOrDefault(skillId, string.Empty);
     public JsonElement Source { get; }
     public GuildBaseRules BaseRules { get; }
     public GuildCatalog()

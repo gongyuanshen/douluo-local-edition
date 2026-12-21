@@ -30,7 +30,7 @@ public static class ResourceMigration
             throw new ArgumentException("Resource migration requires exactly --migrate-resources <explicit-save-path>.");
         var target = Path.GetFullPath(args[1]);
         using var lease = LocalStore.AcquireWriterLease(target);
-        var store = LocalStore.Open(target);
+        var store = MigrationStoreLoader.OpenForMigration(target);
         var current = store.Read();
         if (current.ResourceRulesVersion == BanxiaResourceCatalog.Version && current.RecoveryRulesVersion == ResourceRecovery.Version)
         {

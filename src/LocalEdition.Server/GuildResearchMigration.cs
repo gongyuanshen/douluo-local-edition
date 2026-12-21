@@ -11,7 +11,7 @@ public static class GuildResearchMigration
         path = Path.GetFullPath(path); using var lease = LocalStore.AcquireWriterLease(path); var original = File.ReadAllBytes(path);
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || now.ToUnixTimeMilliseconds() <= 0)
             throw new InvalidDataException("Research activation requires the exact current save SHA256 and positive actual clock.");
-        var store = LocalStore.Open(path); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before);
+        var store = MigrationStoreLoader.OpenForMigration(path, now); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before);
         GuildService.ValidateState(before); GuildService.ValidateEconomyState(before);
         if (before.GuildResearch is not null) { GuildResearchService.ValidateState(before); return new(false,null); }
         if (before.Guilds is null || before.GuildEconomy is null)

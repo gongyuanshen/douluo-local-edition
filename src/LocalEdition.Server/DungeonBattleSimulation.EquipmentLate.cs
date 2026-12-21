@@ -51,7 +51,7 @@ public static partial class DungeonBattleSimulation
         private void RainbowDefenderHeal(Fighter target,ulong loss)
         {
             if(target.Input.EquipmentResonance is not { } resonance || target.Hp==0 || loss==0)return;
-            Heal(target,target,RainbowSkill(target),BattleSkillEffectKind.ExtraHealing,Whole(loss*(decimal)resonance.DamageToHealingRatePpm/1_000_000m),auditKind:"RainbowDamageToHealing",effectType:BattleEffectType.OnHitHeal);
+            Heal(target,target,RainbowSkill(target),BattleSkillEffectKind.ExtraHealing,Whole(loss*(decimal)resonance.DamageToHealingRatePpm/1_000_000m),auditKind:"RainbowDamageToHealing",effectType:BattleEffectType.OnHitHeal,reactive:true);
         }
         private void RainbowReflect(Fighter source,Fighter target,ulong loss)
         {

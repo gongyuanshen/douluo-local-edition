@@ -19,7 +19,7 @@ public sealed partial class LocalStore
     internal void SeedPaidSoulToolHistory(SaveData audited, AccountRecord account, EnterWorldResponse world,
         Action<SoulToolFrozenReceipt> validateSource)
     {
-        lock (_gate)
+        lock (_paidHistoryGate)
             PaidSoulToolHistory(account.AccountId).Validate(audited, account, world, validateSource);
     }
 
@@ -29,15 +29,19 @@ public sealed partial class LocalStore
 
     internal void ValidatePublishedPaidSoulToolHistory(SaveData root, AccountRecord account, EnterWorldResponse world)
     {
-        if (!Monitor.IsEntered(_gate) || !_mutationOrCaptureActive || _activeDraft is not null || !ReferenceEquals(root, _data) ||
-            !ReferenceEquals(account, _data.Accounts.Single(a => a.AccountId == account.AccountId)))
+        var capture = _threadCapture;
+        if (capture is null || !ReferenceEquals(capture.Store, this) || !ReferenceEquals(capture.Root, root) ||
+            IsCurrentThreadInMutation() ||
+            !ReferenceEquals(account, root.Accounts.Single(a => a.AccountId == account.AccountId)))
             throw new InvalidOperationException("Recovery history requires the current published capture and its exact account.");
-        PaidSoulToolHistory(account.AccountId).Validate(root, account, world);
+        lock (_paidHistoryGate)
+            PaidSoulToolHistory(account.AccountId).Validate(root, account, world);
     }
 
     internal void ValidateDraftPaidSoulToolHistory(SaveData draft, AccountRecord account, EnterWorldResponse world)
     {
         RequireActiveDraft(draft, "World soul-tool history");
-        PaidSoulToolHistory(account.AccountId).Validate(draft, account, world);
+        lock (_paidHistoryGate)
+            PaidSoulToolHistory(account.AccountId).Validate(draft, account, world);
     }
 }

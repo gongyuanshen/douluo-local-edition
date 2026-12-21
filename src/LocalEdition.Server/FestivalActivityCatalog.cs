@@ -121,13 +121,21 @@ public sealed class FestivalActivityCatalog
 
     public uint StageColor(uint stageType, uint stageId, uint stageQuality)
     {
-        var map = stageType switch
+        uint expected;
+        if (stageType == 2 && EliteChapterExtension.IsStage(stageId))
         {
-            1 => ColoredNormalStages,
-            2 => ColoredEliteStages,
-            _ => throw new InvalidDataException($"Unsupported festival stage type {stageType}.")
-        };
-        var expected = map.TryGetValue(stageId, out var color) ? color : 1u;
+            expected = stageId % 100 == 4 ? 4u : 2u;
+        }
+        else
+        {
+            var map = stageType switch
+            {
+                1 => ColoredNormalStages,
+                2 => ColoredEliteStages,
+                _ => throw new InvalidDataException($"Unsupported festival stage type {stageType}.")
+            };
+            expected = map.TryGetValue(stageId, out var color) ? color : 1u;
+        }
         if (stageQuality != expected)
             throw new InvalidDataException($"Stage {stageId} quality {stageQuality} disagrees with pinned Banxia checkpoint Color {expected}.");
         return expected;

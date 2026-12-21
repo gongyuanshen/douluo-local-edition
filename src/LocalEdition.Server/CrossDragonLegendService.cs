@@ -16,7 +16,7 @@ using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
-public sealed class CrossDragonLegendService
+public sealed partial class CrossDragonLegendService
 {
     public const string Version = "DL-cross-team-local-v1";
     public const string MirrorFeature = "dragonlegend";
@@ -2008,7 +2008,8 @@ public sealed class CrossDragonLegendService
         var (zId, _, _) = CrossRoleKey.Decode(id);
         var zName = _registry.RequireZone(zId).Summary.Name;
         var zData = zoneReads[zId];
-        world ??= MemberWorld(WorldService.RequireAccount(zData, id), includeHeroes: true);
+        var account = WorldService.RequireAccount(zData, id);
+        world ??= MemberWorld(account, includeHeroes: true);
         var role = world.Profile.Baseline.Role;
         var hero = world.Heroes.SelectMany(r => r.BaselineChunk.Heroes).Single(r => r.HeroInstanceId == 1);
         var app = _rewards.Value.Growth.PartnerBattle.Appearance(hero.HeroDefinitionId, hero.BreakthroughLevel, hero.AscensionLevel, hero.GoldAdvanced);
@@ -2033,7 +2034,8 @@ public sealed class CrossDragonLegendService
             ["ready"] = member?.Ready ?? false,
             ["robot"] = false,
             ["faction_name"] = faction,
-            ["last_active_at"] = connected.Contains(id) ? at / 1000 : 0
+            ["last_active_at"] = connected.Contains(id) ? at / 1000 : 0,
+            ["title_id"] = checked((int)TitleService.RankingTitleId(zData, account, DateTimeOffset.FromUnixTimeMilliseconds(at)))
         };
         if (rank is { } r)
         {

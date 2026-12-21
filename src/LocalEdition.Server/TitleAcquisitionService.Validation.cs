@@ -85,7 +85,7 @@ public sealed partial class TitleAcquisitionService
                 var record=data.Operations[entry.OperationKey];TitleAcquisitionProgress? before=null;TitleAcquisitionProgress? after=null;
                 if(record.TitleAcquisitionWin is{} win){ValidateWin(entry.OperationKey,record);before=win.Before;after=win.After;}
                 else if(record.TitleAcquisitionReceipt is{} receipt){ValidateReceipt(entry.OperationKey,record);before=receipt.Before;after=receipt.After;}
-                else if(entry.Command==33&&!SeaTrialService.IsReceipt(record)&&!DailyDungeonService.IsReceipt(record))throw new InvalidDataException("A newly audited personal PvE battle lacks its title-source event.");
+                else if(entry.Command==33&&!SeaTrialService.IsReceipt(record)&&!SeaTrialTeamService.IsLeaderReceipt(record)&&!DailyDungeonService.IsReceipt(record))throw new InvalidDataException("A newly audited personal PvE battle lacks its title-source event.");
                 if(before is null)continue;
                 if(!Bytes(prior).SequenceEqual(Bytes(before)))throw new InvalidDataException("Title source progress predecessor differs from signed actual history.");prior=after!;
             }

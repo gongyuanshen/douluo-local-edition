@@ -10,7 +10,7 @@ using Google.Protobuf;
 namespace LocalEdition.Server;
 
 public sealed record SoulSpiritReceipt(string RuleVersion,string SourceSha256,byte[] Request,byte[] Response,byte[] Before,byte[] After,uint AccountLevel,int? Roll,PartnerInvestmentClaim[] Claims);
-public sealed class SoulSpiritService(LocalStore store,TimeProvider clock,HeroDevelopmentService heroes,HeroGrowth growth,Func<int,int> draw)
+public sealed partial class SoulSpiritService(LocalStore store,TimeProvider clock,HeroDevelopmentService heroes,HeroGrowth growth,Func<int,int> draw)
 {
     public const string Format=SoulSpiritCatalog.Version;
     private sealed record Preview(ulong AccountId,ulong HeroId,uint DefinitionId,long ExpiresAtMs,string RuleVersion,string SourceSha256,string Fingerprint);
@@ -155,13 +155,22 @@ public sealed class SoulSpiritService(LocalStore store,TimeProvider clock,HeroDe
                 }
                 previous[before.HeroInstanceId]=Cursor(after);
             }
+            else if(record.ReceiptFormat==BatchFormat)
+            {
+                ValidateBatchOperation(record,ByteString.CopyFrom(Convert.FromHexString(entry.OperationKey.Split('/')[2])));
+                var audit=DeserializeBatchReceipt(record.Response);var before=HeroSummary.Parser.ParseFrom(audit.Before);var after=HeroSummary.Parser.ParseFrom(audit.After);
+                if(definitions.TryGetValue(before.HeroInstanceId,out var identity)&&identity!=before.HeroDefinitionId)throw new InvalidDataException("Soul-spirit protected history changed the original partner definition.");definitions[before.HeroInstanceId]=before.HeroDefinitionId;
+                if(Cursor(before)!=(previous.TryGetValue(before.HeroInstanceId,out var old)?old:Cursor(new HeroSummary())))throw new InvalidDataException("Soul-spirit history is incomplete; no historical investment may be inferred.");
+                paid.Add(entry.OperationKey,record.PartnerInvestment!);
+                previous[before.HeroInstanceId]=Cursor(after);
+            }
             if(record.PartnerInvestment is{Kind:HeroMirrorService.Kind} mirror&&definitions.ContainsKey(mirror.HeroInstanceId))definitions[mirror.HeroInstanceId]=HeroMirrorService.Target(mirror);foreach(var claim in record.PartnerInvestment?.Claims??[])used[(claim.OriginalOperationKey,claim.CostIndex)]=checked(used.GetValueOrDefault((claim.OriginalOperationKey,claim.CostIndex))+claim.Quantity);
         }
         foreach(var hero in All(world))
         {
             SoulSpiritCatalog.Shared.Validate(hero);
             if(definitions.TryGetValue(hero.HeroInstanceId,out var identity)&&hero.HeroDefinitionId!=identity)throw new InvalidDataException("Current soul-spirit partner definition differs from its protected actual investment target.");
-            if(Cursor(hero)!=(previous.GetValueOrDefault(hero.HeroInstanceId)??Cursor(new HeroSummary())))throw new InvalidDataException("Saved soul-spirit/gold state has no complete independently protected investment history.");
+            if(Cursor(hero)!=(previous.GetValueOrDefault(hero.HeroInstanceId)??EmptyCursor))throw new InvalidDataException("Saved soul-spirit/gold state has no complete independently protected investment history.");
         }
     }
     private Preview ReadPreview(SaveData data,string token)
@@ -171,9 +180,10 @@ public sealed class SoulSpiritService(LocalStore store,TimeProvider clock,HeroDe
         Preview? preview;try{preview=JsonSerializer.Deserialize<Preview>(bytes.AsSpan(0,bytes.Length-32));}catch(JsonException){throw Reject(ResultCode.BadPayload,"魂灵预览内容无效。");}
         if(preview is null||preview.RuleVersion!=Format||preview.SourceSha256!=SoulSpiritCatalog.SourceSha256||preview.ExpiresAtMs<=clock.GetUtcNow().ToUnixTimeMilliseconds())throw Reject(ResultCode.RequestConflict,"魂灵预览已过期或规则已改变。");return preview;
     }
-    private static PartnerInvestmentClaim[] Claims(SaveData data,ulong account,ulong hero)=>PartnerInvestmentLedger.Outstanding(data,account,hero,"SoulSpiritUpgrade",cost=>cost.RewardType==52?"ConsumedWithoutRefund":"Refunded").OrderBy(x=>x.OriginalOperationKey,StringComparer.Ordinal).ThenBy(x=>x.CostIndex).ToArray();
+    private static PartnerInvestmentClaim[] Claims(SaveData data,ulong account,ulong hero)=>PartnerInvestmentLedger.Outstanding(data,account,hero,"SoulSpiritUpgrade",cost=>cost.RewardType==52?"ConsumedWithoutRefund":"Refunded").Concat(PartnerInvestmentLedger.Outstanding(data,account,hero,BatchKind,cost=>cost.RewardType==52?"ConsumedWithoutRefund":"Refunded")).OrderBy(x=>x.OriginalOperationKey,StringComparer.Ordinal).ThenBy(x=>x.CostIndex).ToArray();
     private static ResourceRewardSummary[] Refunds(SaveData data,PartnerInvestmentClaim[] claims)=>claims.Where(x=>x.Disposition=="Refunded").Select(x=>{var paid=data.Operations[x.OriginalOperationKey].PartnerInvestment!.Costs[x.CostIndex];if(paid.RewardType!=4)throw new InvalidDataException("Soul-spirit reset may return actual material/fragment components only.");return new ResourceRewardSummary{RewardType=4,DefinitionId=paid.DefinitionId,Quantity=x.Quantity};}).GroupBy(x=>x.DefinitionId).OrderBy(x=>x.Key).Select(x=>new ResourceRewardSummary{RewardType=4,DefinitionId=x.Key,Quantity=x.Aggregate(0uL,(sum,y)=>checked(sum+y.Quantity))}).ToArray();
-    private static string Cursor(HeroSummary hero)=>JsonSerializer.Serialize(new{hero.GoldAdvanced,States=hero.SoulSpirits.OrderBy(x=>x.Position).Select(x=>new{x.Position,x.Level,x.Experience})});
+    private static readonly string EmptyCursor=JsonSerializer.Serialize(new{GoldAdvanced=false,States=Array.Empty<object>()});
+    private static string Cursor(HeroSummary hero)=>!hero.GoldAdvanced&&hero.SoulSpirits.Count==0?EmptyCursor:JsonSerializer.Serialize(new{hero.GoldAdvanced,States=hero.SoulSpirits.OrderBy(x=>x.Position).Select(x=>new{x.Position,x.Level,x.Experience})});
     private static bool StableCultivation(HeroSummary a,HeroSummary b)=>a.HeroInstanceId==b.HeroInstanceId&&a.HeroDefinitionId==b.HeroDefinitionId&&a.Level==b.Level&&a.Experience==b.Experience&&a.BreakthroughLevel==b.BreakthroughLevel&&a.AscensionLevel==b.AscensionLevel&&a.StarLevel==b.StarLevel&&a.DestinyLevel==b.DestinyLevel&&a.DestinyProgress==b.DestinyProgress&&a.DestinyDay==b.DestinyDay&&a.AwakeningLevel==b.AwakeningLevel&&a.AwakeningItemIds.SequenceEqual(b.AwakeningItemIds)&&a.Promotions.SequenceEqual(b.Promotions)&&a.SpecialTrainingLocked==b.SpecialTrainingLocked&&a.RecoveryBlocked==b.RecoveryBlocked;
     private static string Fingerprint(HeroSummary hero,PartnerInvestmentClaim[] claims)=>Hash(hero.ToByteArray().Concat(JsonSerializer.SerializeToUtf8Bytes(claims)).ToArray());
     private static ResourceRewardSummary Fee()=>new(){RewardType=95,Quantity=1000};

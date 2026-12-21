@@ -19,14 +19,13 @@ public sealed record ResourceState(string AccountId, IReadOnlyList<ResourceItemS
 
 public sealed partial class ShopService
 {
-    public ResourceState ReadResources(ulong accountId) => _store.Commit(data =>
+    public ResourceState ReadResources(ulong accountId)
     {
-        var account = RequireRole(data, accountId);
-        var world = EnterWorldResponse.Parser.ParseFrom(account.World);
+        var worldBytes = _store.ReadUnsettledProjection(data => RequireRole(data, accountId).World!.ToArray());
+        var world = EnterWorldResponse.Parser.ParseFrom(worldBytes);
         ResourceRecovery.Settle(world, _clock.GetUtcNow());
-        account.World = world.ToByteArray();
         return Resources(accountId, world, null, false, []);
-    });
+    }
 
     public ResourceState SetResources(ulong accountId, ResourceSetRequest request)
     {

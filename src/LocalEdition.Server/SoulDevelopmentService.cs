@@ -15,6 +15,7 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
     private const string AlgorithmVersion = "personal-main-cultivation-v1";
     private const string PartnerAlgorithmVersion = "personal-partner-cultivation-v1";
     private const string MaterialAlgorithmVersion = "personal-experience-soul-cultivation-v1";
+    private const string LevelRule = PartnerInvestmentLedger.DevelopmentSource + "/" + CultivationCatalog.LevelSource;
     private static readonly uint[] MaterialIds = [40004, 40313, 40314];
     private static readonly uint[] CriticalMultipliers = [1, 2, 2, 3];
 
@@ -71,8 +72,8 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
                 {
                     var star = partner.SoulStars.Single(row => row.Position == request.Position);
                     var minimum = partner.SoulStars.Min(row => row.Level);
-                    if (star.Level == 5)
-                        throw new CommandRejectedException(ResultCode.UnsupportedCommand, "Soul star is already at maximum level 5.");
+                    if (star.Level == CultivationCatalog.MaximumLevel)
+                        throw new CommandRejectedException(ResultCode.UnsupportedCommand, "Soul star is already at maximum level 7.");
                     if (star.Level > minimum)
                         throw new CommandRejectedException(ResultCode.UnsupportedCommand,
                             "Soul star is above the seven-star minimum; train the other stars first.");
@@ -92,18 +93,18 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
                         if (star.Experience >= row.MaxExperience)
                         {
                             star.Level = targetLevel;
-                            star.Experience = targetLevel == 5 ? 0 : star.Experience - row.MaxExperience;
+                            star.Experience = targetLevel == CultivationCatalog.MaximumLevel ? 0 : star.Experience - row.MaxExperience;
                         }
                     }
                     while (request.Action == PartnerDevelopmentAction.SoulStarUpgradeLevel && star.Level < targetLevel);
                     response.Level = star.Level;
                     response.Upgraded = star.Level > response.PreviousLevel;
-                    var afterMinimum = partner.SoulStars.Min(row => row.Level);
-                    if (afterMinimum > minimum)
+                    var unlocked = Math.Min(CultivationCatalog.GridCount, partner.SoulStars.Min(row => row.Level));
+                    if (unlocked > partner.SoulGrids.Count)
                     {
-                        var type = GridType($"unlock/{afterMinimum}", draws);
-                        partner.SoulGrids.Add(new PartnerSoulGridState { Position = afterMinimum, Type = type });
-                        response.UnlockedGridPosition = afterMinimum;
+                        var type = GridType($"unlock/{unlocked}", draws);
+                        partner.SoulGrids.Add(new PartnerSoulGridState { Position = unlocked, Type = type });
+                        response.UnlockedGridPosition = unlocked;
                         response.UnlockedGridType = type;
                     }
                     break;
@@ -112,8 +113,8 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
                 {
                     var grid = partner.SoulGrids.SingleOrDefault(row => row.Position == request.Position)
                         ?? throw new CommandRejectedException(ResultCode.BadPayload, "The selected soul grid has not been unlocked.");
-                    if (grid.Level == 5)
-                        throw new CommandRejectedException(ResultCode.UnsupportedCommand, "Soul grid is already at maximum level 5.");
+                    if (grid.Level == CultivationCatalog.MaximumLevel)
+                        throw new CommandRejectedException(ResultCode.UnsupportedCommand, "Soul grid is already at maximum level 7.");
                     response.PreviousLevel = grid.Level;
                     var row = growth.Cultivation.SoulGrid(grid.Type, checked(grid.Level + 1));
                     Spend(world, row.Costs, costs);
@@ -124,7 +125,7 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
                     if (grid.Experience >= row.MaxExperience)
                     {
                         grid.Level++;
-                        grid.Experience = grid.Level == 5 ? 0 : grid.Experience - row.MaxExperience;
+                        grid.Experience = grid.Level == CultivationCatalog.MaximumLevel ? 0 : grid.Experience - row.MaxExperience;
                     }
                     response.Level = grid.Level;
                     response.Upgraded = grid.Level > response.PreviousLevel;
@@ -155,7 +156,7 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
             var receipt = new SoulOperationAudit(hero.HeroInstanceId == 1 ? AlgorithmVersion :
                 PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId) ? MaterialAlgorithmVersion : PartnerAlgorithmVersion,
                 response.ToByteArray(), beforeHero, beforePartner,
-                world.Profile.Baseline.Role.Level, auditCosts, draws.ToArray());
+                world.Profile.Baseline.Role.Level, auditCosts, draws.ToArray(), CultivationCatalog.LevelSource);
             var receiptBytes = JsonSerializer.SerializeToUtf8Bytes(receipt);
             _ = ReadReceipt(receiptBytes, request.OperationId);
             ValidateMaterialSource(receipt, response);
@@ -166,12 +167,22 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
                 TaskRuleVersion = counted ? TaskCatalog.Version : null,
                 TaskSourceSha256 = counted ? TaskCatalog.ManifestSha256 : null
             });
-            if(hero.HeroInstanceId>1) PartnerInvestmentLedger.Seal(data,key,investmentCapture,request.Action.ToString(),PartnerInvestmentLedger.DevelopmentSource);
+            if(hero.HeroInstanceId>1) PartnerInvestmentLedger.Seal(data,key,investmentCapture,request.Action.ToString(),LevelRule);
             return response;
         });
     }
 
     internal static void ValidateReceipt(byte[] receipt, ByteString operationId) => _ = ReadReceipt(receipt, operationId);
+
+    internal static string InvestmentSource(byte[] receipt)
+    {
+        using var source = JsonDocument.Parse(receipt);
+        if (!source.RootElement.TryGetProperty(nameof(SoulOperationAudit.LevelSource), out var level))
+            return PartnerInvestmentLedger.DevelopmentSource; // Original five-level receipts predate the extension.
+        if (level.GetString() != CultivationCatalog.LevelSource)
+            throw new InvalidDataException("Unrecognized soul investment source.");
+        return LevelRule;
+    }
 
     private void ValidateMaterialSource(SoulOperationAudit audit, ExecutePartnerDevelopmentResponse response)
     {
@@ -226,22 +237,21 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
             hero.AscensionLevel != beforeHero.AscensionLevel || hero.DestinyLevel != beforeHero.DestinyLevel ||
             hero.DestinyProgress != beforeHero.DestinyProgress || hero.DestinyDay != beforeHero.DestinyDay ||
             hero.AwakeningLevel != beforeHero.AwakeningLevel || !hero.AwakeningItemIds.SequenceEqual(beforeHero.AwakeningItemIds) ||
-            partner.SoulStars.Count != 7 ||
-            partner.SoulStars.Any(star => star.Position is < 1 or > 7 || star.Level > 5 || star.Level == 5 && star.Experience != 0) ||
-            partner.SoulStars.Select(star => star.Position).Distinct().Count() != 7 ||
-            beforePartner.SoulStars.Count is not (0 or 7))
+            partner.SoulStars.Count != 7)
             throw new InvalidDataException("Committed soul-development hero or partner pre-state/response is invalid.");
         if (material)
         {
             PartnerCatalog.ValidateMaterialShape(beforeHero, beforePartner);
             PartnerCatalog.ValidateMaterialShape(hero, partner);
         }
-        var minimum = partner.SoulStars.Min(star => star.Level);
-        if (partner.SoulStars.Max(star => star.Level) > minimum + 1 || partner.SoulGrids.Count != minimum ||
-            partner.SoulGrids.Any(grid => grid.Position < 1 || grid.Position > minimum || grid.Type is < 1 or > 20 ||
-                grid.Level > 5 || grid.Level == 5 && grid.Experience != 0) ||
-            partner.SoulGrids.Select(grid => grid.Position).Distinct().Count() != partner.SoulGrids.Count)
-            throw new InvalidDataException("Committed soul-development grid state does not match the seven-star unlock shape.");
+        var maximum = audit.LevelSource switch
+        {
+            null => CultivationCatalog.LegacyMaximumLevel,
+            CultivationCatalog.LevelSource => CultivationCatalog.MaximumLevel,
+            _ => throw new InvalidDataException("Unknown soul cultivation level source.")
+        };
+        CultivationCatalog.ValidateShape(beforePartner, beforeHero, maximum);
+        CultivationCatalog.ValidateShape(partner, hero, maximum);
         var formation = response.Formation;
         HeroDevelopmentService.ValidateFormationReceipt(formation, hero);
         if (response.ItemStacks.Count != MaterialIds.Length ||
@@ -288,7 +298,7 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
                 throw new InvalidDataException("Committed soul wash carries invalid training fields or material costs.");
         }
         else if (critical.Count == 0 || response.ExperienceGained == 0 || response.CriticalMultiplier != critical[^1].Outcome ||
-            response.PreviousLevel >= 5 || response.Level < response.PreviousLevel || response.Level > response.PreviousLevel + 1 ||
+            response.PreviousLevel >= maximum || response.Level < response.PreviousLevel || response.Level > response.PreviousLevel + 1 ||
             response.Upgraded != (response.Level > response.PreviousLevel) || types.Count > 1 ||
             (types.Count == 0 ? response.UnlockedGridPosition != 0 || response.UnlockedGridType != 0 :
                 response.UnlockedGridPosition is < 1 or > 5 || response.UnlockedGridType != types[0].Outcome) ||
@@ -299,12 +309,19 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
                     response.Action == PartnerDevelopmentAction.SoulStarUpgrade && critical.Count != 1 ||
                     response.Action == PartnerDevelopmentAction.SoulStarUpgradeLevel && !response.Upgraded))
             throw new InvalidDataException("Committed soul cultivation carries invalid level, EXP, draw or cost fields.");
+        // Historic transactions used the old five-level end condition. Never infer extra draws on replay.
+        if (audit.LevelSource != null && response.Action != PartnerDevelopmentAction.SoulGridWash &&
+            (types.Count != partner.SoulGrids.Count - beforePartner.SoulGrids.Count ||
+             types.Count == 1 && (response.UnlockedGridPosition != partner.SoulGrids.Count ||
+                response.UnlockedGridPosition != response.Level || !response.Upgraded ||
+                partner.SoulGrids.Single(g => g.Position == response.UnlockedGridPosition).Type != response.UnlockedGridType)))
+            throw new InvalidDataException("Soul unlock receipt disagrees with the number or type of new slots.");
         return (audit, response);
     }
 
     private static bool ValidHero(HeroSummary hero, bool material) =>
-        (hero.HeroInstanceId == 1 ? DivinitySourceCatalog.IsProtagonistDefinition(hero.HeroDefinitionId) && hero.BreakthroughLevel <= 1 && hero.AscensionLevel == 0 :
-            hero.HeroInstanceId > 1 && hero.HeroDefinitionId is not (0 or 20001 or 20101) && hero.BreakthroughLevel <= 8 && hero.AscensionLevel <= 24) &&
+        (hero.HeroInstanceId == 1 ? DivinitySourceCatalog.IsProtagonistDefinition(hero.HeroDefinitionId) && hero.BreakthroughLevel <= 18 && hero.AscensionLevel == 0 :
+            hero.HeroInstanceId > 1 && hero.HeroDefinitionId is not (0 or 20001 or 20101) && hero.BreakthroughLevel <= 18 && hero.AscensionLevel <= 24) &&
         hero.Level is >= 1 and <= 180 && hero.DestinyLevel is >= 1 and <= 18 &&
         hero.AwakeningItemIds.Count == 4 && hero.Attack != 0 && hero.Health != 0 &&
         (material ? PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId) :
@@ -410,5 +427,5 @@ public sealed class SoulDevelopmentService(LocalStore store, TimeProvider clock,
     private sealed record SoulDraw(string Purpose, int UpperBound, int Sample, uint Outcome);
     private sealed record SoulCost(uint ItemId, ulong Before, ulong Spent, ulong After);
     private sealed record SoulOperationAudit(string AlgorithmVersion, byte[] Response, byte[] HeroBefore, byte[] PartnerBefore,
-        uint PlayerLevel, SoulCost[] Costs, SoulDraw[] Draws);
+        uint PlayerLevel, SoulCost[] Costs, SoulDraw[] Draws, string? LevelSource = null);
 }

@@ -29,7 +29,7 @@ public static class SignInAdvancedMigration
         var at = now.ToUnixTimeMilliseconds();
         if (FormationReceiptPolicy.Hash(bytes) != expectedSha256 || at <= 0)
             throw new InvalidDataException("Advanced sign-in activation requires the exact current save SHA256 and a positive clock.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         FormationReceiptPolicy.RequireCurrent(before);
         if (before.SignInAdvancedActivation is not null) return new(false, null);

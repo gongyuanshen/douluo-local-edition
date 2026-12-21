@@ -16,7 +16,7 @@ public static class SoulCoreMigration
         var path=Path.GetFullPath(savePath);using var lease=LocalStore.AcquireWriterLease(path);
         var original=File.ReadAllBytes(path);var sha=FormationReceiptPolicy.Hash(original);
         if(!sha.Equals(expectedSha256,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("SoulCore migration requires the exact explicitly selected current save hash.");
-        var store=LocalStore.Open(path);var data=store.Read();WorldPublicationPolicy.RequireActive(data);
+        var store=MigrationStoreLoader.OpenForMigration(path,clock);var data=store.Read();WorldPublicationPolicy.RequireActive(data);
         var existing=data.Accounts.Where(x=>x.World is not null).ToArray();
         var service=new SoulCoreService(store,clock,catalogRoot,draw);service.ValidateSourceReceipts(data);
         var candidates=existing.Where(account=>account.SoulCore is null).ToArray();

@@ -16,7 +16,7 @@ public static class DailyDungeonMigration
         var at = now.ToUnixTimeMilliseconds();
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || at <= 0)
             throw new InvalidDataException("Daily Type3 activation requires the exact save SHA256 and a positive clock.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         _ = WorldPublicationPolicy.RequireActive(before);
         if (before.DailyDungeon is not null) return new(false, null);

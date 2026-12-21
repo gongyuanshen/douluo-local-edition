@@ -6,6 +6,7 @@ using DLHH.Protocol.HorseRacing.V1;
 using DLHH.Protocol.Mail.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
+using LocalEdition.PlayerActions;
 
 namespace LocalEdition.Server;
 
@@ -120,11 +121,15 @@ public sealed partial class HorseRacingService
         var response = ExecuteHorseRacingActionResponse.Parser.ParseFrom(operation.Response);
         var request = new ExecuteHorseRacingActionRequest { ActivityId = ActivityId, WindowId = window.Id, OpId = response.OpId,
             ActionKind = HorseRacingActionKind.Bet, Amount = fact.Amount, HorseId = fact.HorseId };
+        var legacyHash = FormationReceiptPolicy.Hash(request.ToByteArray());
+        var expectedRoundRequest = request.Clone();
+        HorseRacingWire.AttachExpectedRoundId(expectedRoundRequest, WindowText(window));
+        var expectedRoundHash = FormationReceiptPolicy.Hash(expectedRoundRequest.ToByteArray());
         if (operation.ReceiptFormat != HorseRacingRules.Version || operation.ResourceRuleVersion != BanxiaResourceCatalog.Version ||
             operation.ResourceSourceSha256 != BanxiaResourceCatalog.ManifestSha256 || fact.HorseId is < 101 or > 104 ||
             window.Phase(at) != "ready" || response.OpId.Length != 16 || Key(source.AccountId, response.OpId) != source.Key ||
             response.ActivityId != ActivityId || response.WindowId != window.Id || response.ActionKind != HorseRacingActionKind.Bet || response.Replayed ||
-            operation.RequestSha256 != FormationReceiptPolicy.Hash(request.ToByteArray()) || response.Grant is null || response.Grant.Rewards.Count != 0)
+            (operation.RequestSha256 != legacyHash && operation.RequestSha256 != expectedRoundHash) || response.Grant is null || response.Grant.Rewards.Count != 0)
             throw new InvalidDataException($"Horse racing receipt {source.Key} differs from its original bet contract.");
         HorseRacingRules.ValidateBet(fact.Amount);
         var before = EnterWorldResponse.Parser.ParseFrom(fact.BeforeWorld);

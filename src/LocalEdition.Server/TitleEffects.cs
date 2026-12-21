@@ -2,11 +2,13 @@ using DLHH.Protocol.Catalog.V1;
 using DLHH.Protocol.Formation.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
+using LocalEdition.PlayerActions;
 
 namespace LocalEdition.Server;
 
 public sealed record TitleCombatContext(string Version,string SourceSha256,string PolicySha256,ulong AccountId,
-    long CapturedAtMs,uint TitleId,ulong ActivatedAtMs,ulong ExpiresAtMs,byte[] Definition,uint BadgeId,uint BadgeRatioBasisPoints);
+    long CapturedAtMs,uint TitleId,ulong ActivatedAtMs,ulong ExpiresAtMs,byte[] Definition,uint BadgeId,uint BadgeRatioBasisPoints,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]uint? VipShareRatioBasisPoints=null);
 public sealed record TitleActorContext(TitleCombatContext Title,ulong HeroInstanceId,uint HeroDefinitionId,uint CoefficientBasisPoints,long RoundAngerPartsPerMillion);
 public sealed record TitleEconomicAudit(TitleCombatContext Context,uint StageType,uint StartingLevel,uint StaminaCost,bool Victory,
     ulong SourceExperience,ulong SourceSoulCoins,uint ExperienceBonusBasisPoints,uint SoulCoinBonusBasisPoints,ulong Experience,ulong SoulCoins,
@@ -21,20 +23,22 @@ public static class TitleEffects
         if(account.Titles is null)return null; // Explicit legacy account without activated title policy.
         if(account.AccountId!=world.Profile.Baseline.Role.PlayerId||account.Titles.Version!=TitleRulesCatalog.Version)
             throw new InvalidDataException("Title combat capture account or policy differs from the actual world.");
-        return Capture(account.AccountId,account.Titles,capturedAt);
+        return Capture(account.AccountId,account.Titles,capturedAt,world.Profile.Baseline.VipLevel);
     }
-    internal static TitleCombatContext Capture(ulong accountId,TitleState state,DateTimeOffset capturedAt)
+    internal static TitleCombatContext Capture(ulong accountId,TitleState state,DateTimeOffset capturedAt,uint vipLevel=0)
     {
         var rules=new TitleRulesCatalog();var selected=TitleService.Project(state,capturedAt,rules);
         var owned=selected.Titles.SingleOrDefault(x=>x.TitleId==selected.ActiveTitleId);
+        var vipShare=VipTitleShareRules.VipShareBasisPoints(vipLevel);
         return new(Version,rules.SourceSha256,rules.PolicySha256,accountId,capturedAt.ToUnixTimeMilliseconds(),
             selected.ActiveTitleId,owned?.ActivatedAtMs??0,owned?.UseExpiresAtMs??0,
-            owned is null?[]:rules.Get(owned.TitleId).ToByteArray(),state.Badges?.EquippedId??0,TitleService.BadgeRatio(state.Badges));
+            owned is null?[]:rules.Get(owned.TitleId).ToByteArray(),state.Badges?.EquippedId??0,TitleService.BadgeRatio(state.Badges),
+            vipShare==0?null:vipShare);
     }
     public static void Validate(TitleCombatContext context)
     {
         var rules=new TitleRulesCatalog();
-        if(context.Version!=Version||context.SourceSha256!=rules.SourceSha256||context.PolicySha256!=rules.PolicySha256||context.AccountId==0||context.CapturedAtMs<=0||context.BadgeRatioBasisPoints!=TitleService.BadgeRatioForId(context.BadgeId))
+        if(context.Version!=Version||context.SourceSha256!=rules.SourceSha256||context.PolicySha256!=rules.PolicySha256||context.AccountId==0||context.CapturedAtMs<=0||context.BadgeRatioBasisPoints!=TitleService.BadgeRatioForId(context.BadgeId)||!VipTitleShareRules.IsValidVipShareBasisPoints(context.VipShareRatioBasisPoints))
             throw new InvalidDataException("Frozen title context source, account or time is invalid.");
         if(context.TitleId==0)
         {if(context.ActivatedAtMs!=0||context.ExpiresAtMs!=0||context.Definition.Length!=0)throw new InvalidDataException("An empty title context carries an effect.");return;}
@@ -54,7 +58,8 @@ public static class TitleEffects
             ["dodge"]=b.DodgeBasisPoints/10000m,["hurtsub"]=b.DamageReduceBasisPoints/10000m};
         return values.ToDictionary(x=>x.Key,x=>x.Value*ratio);
     }
-    private static decimal Coefficient(TitleCombatContext context,HeroSummary hero)=>hero.HeroInstanceId==1&&DivinitySourceCatalog.IsProtagonistDefinition(hero.HeroDefinitionId)?1m:context.BadgeRatioBasisPoints/10000m;
+    public static uint EffectivePartnerRatioBasisPoints(TitleCombatContext context)=>VipTitleShareRules.EffectivePartnerBasisPoints(context.BadgeRatioBasisPoints,context.VipShareRatioBasisPoints);
+    private static decimal Coefficient(TitleCombatContext context,HeroSummary hero)=>hero.HeroInstanceId==1&&DivinitySourceCatalog.IsProtagonistDefinition(hero.HeroDefinitionId)?1m:EffectivePartnerRatioBasisPoints(context)/10000m;
     public static TitleActorContext? Actor(TitleCombatContext? context,HeroSummary hero)
     {
         if(context is null)return null;

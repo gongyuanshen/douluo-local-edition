@@ -64,7 +64,7 @@ public static class PeakRoadMigration
         var at = now.ToUnixTimeMilliseconds();
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || at <= 0)
             throw new InvalidDataException("PeakRoad activation requires the exact before pair and a positive timestamp.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         _ = WorldPublicationPolicy.RequireActive(before);
         ArenaService.RequireCurrent(before);

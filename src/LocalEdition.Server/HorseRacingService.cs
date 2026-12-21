@@ -6,6 +6,7 @@ using DLHH.Protocol.HorseRacing.V1;
 using DLHH.Protocol.Resource.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
+using LocalEdition.PlayerActions;
 
 namespace LocalEdition.Server;
 
@@ -19,6 +20,13 @@ public sealed partial class HorseRacingService(LocalStore store, TimeProvider cl
     private const int NativeSprint = HorseRacingRules.SprintDistance * NativeTrack / HorseRacingRules.FinishDistance;
     private static readonly Lazy<(Horse[] Horses, string Help)> Source = new(LoadSource);
     private readonly Lazy<AcquisitionRewards> rewards = new(() => new(catalogRoot));
+    private readonly object pushGate = new();
+    private long changeSequence;
+    private ChangeEvent? lastChange;
+    private readonly Dictionary<ulong, long> lastActorChangeSequence = [];
+
+    public sealed record HorseRacingPushCursor(long ChangeSequence, uint WindowId, string Phase, long Revision);
+    private sealed record ChangeEvent(long Sequence, uint WindowId, HorseRacingActionKind ActionKind, ulong ActorAccountId, string PayloadJson);
 
     public GetHorseRacingStateResponse GetState(ulong accountId, GetHorseRacingStateRequest request)
     {
@@ -58,14 +66,21 @@ public sealed partial class HorseRacingService(LocalStore store, TimeProvider cl
 
     public ExecuteHorseRacingActionResponse Execute(ulong accountId, ExecuteHorseRacingActionRequest request, ReadOnlySpan<byte> wire)
     {
-        CheckView(request.ActivityId, request.WindowId, wire.SequenceEqual(request.ToByteArray()));
-        if (request.ActionKind != HorseRacingActionKind.Bet) return ExecuteExtra(accountId, request);
+        var wireBytes = wire.ToArray();
+        var expectedValid = HorseRacingWire.TryReadExpectedRoundId(wireBytes, out var expectedRoundId);
+        CheckView(request.ActivityId, request.WindowId, expectedValid && wire.SequenceEqual(request.ToByteArray()));
+        if (!string.IsNullOrEmpty(expectedRoundId) && !HorseRacingRules.TryParseWindowId(expectedRoundId, out _))
+            throw Reject(ResultCode.BadPayload, "赛马预期期次格式无效。");
+        if (request.ActionKind != HorseRacingActionKind.Bet) return ExecuteExtra(accountId, request, wireBytes, expectedRoundId);
         if (request.OpId.Length != 16 || request.HorseId is < 101 or > 104 || request.ItemId != 0 || request.Content.Length != 0 ||
             request.Amount is < HorseRacingRules.MinimumBet or > HorseRacingRules.MaximumBet || request.Amount % 10 != 0)
             throw Reject(ResultCode.BadPayload, "助威需要原操作号、一匹赛马和十钻的整数倍金额。");
         var key = Key(accountId, request.OpId);
-        var hash = FormationReceiptPolicy.Hash(request.ToByteArray());
-        return store.ResolveOrCommit(data =>
+        var hash = FormationReceiptPolicy.Hash(wireBytes);
+        var committed = false;
+        uint committedWindow = 0;
+        var committedPayload = "";
+        var result = store.ResolveOrCommit(data =>
         {
             if (!data.Operations.TryGetValue(key, out var prior)) return null;
             if (!IsReceipt(prior) || prior.RequestSha256 != hash)
@@ -83,7 +98,9 @@ public sealed partial class HorseRacingService(LocalStore store, TimeProvider cl
             var now = clock.GetUtcNow();
             var state = RequireActive(data, now);
             var window = HorseRacingRules.ViewWindow(now);
-            if (request.WindowId != window.Id) throw Reject(ResultCode.RequestConflict, "赛马期次已更新，请重新选择。");
+            if (request.WindowId != window.Id ||
+                (!string.IsNullOrEmpty(expectedRoundId) && !string.Equals(expectedRoundId, WindowText(window), StringComparison.Ordinal)))
+                throw Reject(ResultCode.RequestConflict, "赛马期次已更新，请重新选择。");
             if (window.Phase(now) != "ready") throw Reject(ResultCode.ActivityUnavailable, "本期不在助威准备时间。");
             var bets = Bets(data, state).Where(row => row.Fact.WindowId == window.Id).ToArray();
             var at = now.ToUnixTimeMilliseconds();
@@ -110,8 +127,86 @@ public sealed partial class HorseRacingService(LocalStore store, TimeProvider cl
                 HorseRacingBet = fact };
             data.Operations.Add(key, operation);
             store.RegisterFinalReceipt(data, key, operation);
+            committed = true;
+            committedWindow = window.Id;
+            committedPayload = reply.PayloadJson;
             return reply;
         });
+        if (committed) RecordChange(committedWindow, HorseRacingActionKind.Bet, accountId, committedPayload);
+        return result;
+    }
+
+    public HorseRacingPushCursor? ObserveCursor(ulong accountId, bool useOwnActionSequence = false) =>
+        store.ReadActivityProjection<HorseRacingPushCursor?>(data =>
+        {
+            if (data.HorseRacing is not { } state) return null;
+            var now = clock.GetUtcNow();
+            _ = RequireActive(data, now, currentSettlement: true);
+            _ = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, accountId));
+            var window = HorseRacingRules.ViewWindow(now);
+            var (phase, revision) = StateMeta(data, state, window, now);
+            long seq;
+            lock (pushGate)
+                seq = useOwnActionSequence && lastActorChangeSequence.TryGetValue(accountId, out var ownSeq) ? ownSeq : changeSequence;
+            return new HorseRacingPushCursor(seq, window.Id, phase, revision);
+        });
+
+    public (byte[]? Payload, HorseRacingPushCursor? NextCursor) PollPush(ulong accountId, HorseRacingPushCursor? last, bool watched)
+    {
+        if (!watched) return (null, last);
+        return store.ReadActivityProjection<(byte[]? Payload, HorseRacingPushCursor? NextCursor)>(data =>
+        {
+            if (data.HorseRacing is not { } state) return (null, last);
+            var now = clock.GetUtcNow();
+            _ = RequireActive(data, now, currentSettlement: true);
+            _ = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, accountId));
+            var window = HorseRacingRules.ViewWindow(now);
+            var (phase, revision) = StateMeta(data, state, window, now);
+            long currentSeq;
+            ChangeEvent? change;
+            lock (pushGate)
+            {
+                currentSeq = changeSequence;
+                change = lastChange;
+            }
+            var next = new HorseRacingPushCursor(currentSeq, window.Id, phase, revision);
+            if (last is null) return (null, next);
+            var hasAction = change is not null && change.Sequence > last.ChangeSequence;
+            var hasStateAdvance = window.Id != last.WindowId || !string.Equals(phase, last.Phase, StringComparison.Ordinal);
+            if (!hasAction && !hasStateAdvance) return (null, last);
+            var actionKind = hasAction ? change!.ActionKind : HorseRacingActionKind.Unspecified;
+            var payloadJson = hasAction && change!.WindowId == window.Id ? change.PayloadJson : "";
+            var stateJson = Project(data, state, accountId, window, now);
+            var body = HorseRacingWire.EncodeChangedPush(new HorseRacingChangedPushData
+            {
+                ActivityId = ActivityId,
+                WindowId = window.Id,
+                RoundId = WindowText(window),
+                ActionKind = actionKind,
+                StateJson = stateJson,
+                PayloadJson = payloadJson
+            });
+            return (body, next);
+        });
+    }
+
+    private void RecordChange(uint windowId, HorseRacingActionKind actionKind, ulong actorAccountId, string payloadJson)
+    {
+        lock (pushGate)
+        {
+            var seq = ++changeSequence;
+            lastChange = new ChangeEvent(seq, windowId, actionKind, actorAccountId, payloadJson);
+            lastActorChangeSequence[actorAccountId] = seq;
+        }
+    }
+
+    private static (string Phase, long Revision) StateMeta(SaveData data, HorseRacingState state, HorseRacingWindow window, DateTimeOffset now)
+    {
+        var betsCount = Bets(data, state).Count(row => row.Fact.WindowId == window.Id);
+        var extrasCount = Extras(data).Count(row => row.Fact.WindowId == window.Id);
+        var phase = now < window.PrepareAt ? "upcoming" : window.Phase(now);
+        var revision = checked((long)(betsCount + extrasCount) * 8L + HorseRacingRules.PhaseOrdinal(phase));
+        return (phase, revision);
     }
 
     internal static void RefreshHome(SaveData data, EnterWorldResponse world, DateTimeOffset now)
@@ -155,8 +250,9 @@ public sealed partial class HorseRacingService(LocalStore store, TimeProvider cl
             var (diamonds, tickets) = HorseRacingRules.Rates(rank);
             return new { rank, return_basis_points = diamonds, bonus_diamond_basis_points = tickets };
         });
+        var revision = checked((long)(bets.Count + extras.Count) * 8L + HorseRacingRules.PhaseOrdinal(phase));
         return JsonSerializer.Serialize(new { open = true, reason = "", server_time = now.ToUnixTimeSeconds(), window_id = WindowText(window),
-            round_id = WindowText(window), phase, countdown = Math.Max(0L, (long)Math.Ceiling((cutoff - now).TotalSeconds)),
+            round_id = WindowText(window), revision, phase, countdown = Math.Max(0L, (long)Math.Ceiling((cutoff - now).TotalSeconds)),
             minimum_bet = HorseRacingRules.MinimumBet, maximum_bet = HorseRacingRules.MaximumBet, refresh_seconds = 3,
             sprint_distance = NativeSprint, finish_distance = NativeTrack,
             horses, items = phase2 ? HorseRacingPhase2Catalog.Items.Value.Select(item => item.Native()).ToArray() : [],

@@ -12,7 +12,7 @@ public static class WonderlandCheckpointMigration
         var at = now.ToUnixTimeMilliseconds();
         if (at <= 0 || FormationReceiptPolicy.Hash(original) != expectedSha256)
             throw new InvalidDataException("Wonderland activation needs the exact stopped pair SHA and positive explicit clock.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         _ = WorldPublicationPolicy.RequireActive(before);
         if (before.WonderlandCheckpoints is not null) return new(false, null);

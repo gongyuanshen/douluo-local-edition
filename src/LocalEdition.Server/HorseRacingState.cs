@@ -21,7 +21,7 @@ public static class HorseRacingMigration
         var original = File.ReadAllBytes(path);
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || now.ToUnixTimeMilliseconds() <= 0)
             throw new InvalidDataException("Horse racing activation requires the exact current pair and timestamp.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         _ = WorldPublicationPolicy.RequireActive(before);
         FormationReceiptPolicy.RequireCurrent(before);

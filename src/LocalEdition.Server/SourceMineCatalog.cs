@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DLHH.Protocol.Resource.V1;
+using LocalEdition.PlayerActions;
 
 namespace LocalEdition.Server;
 
@@ -113,17 +114,12 @@ public sealed class SourceMineCatalog
         return checked(opening + 60 * DayMs);
     }
 
-    public long[] EventTimesMs(uint kind, long started)
+    public long[] EventTimesMs(uint kind, long started, uint longStageSeconds = 0)
     {
         if (kind is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown source-mine project kind.");
         if (started <= 0) throw new ArgumentOutOfRangeException(nameof(started), started, "Source-mine start timestamp must be positive.");
         if (kind == 1) return Enumerable.Range(1, 5).Select(index => checked(started + index * 4000L)).ToArray();
-        var utc8 = TimeSpan.FromHours(8);
-        var local = DateTimeOffset.FromUnixTimeMilliseconds(started).ToOffset(utc8);
-        var noon = new DateTimeOffset(local.Year, local.Month, local.Day, 12, 0, 0, utc8);
-        // Strictly future noon: starting at noon does not receive an immediate event.
-        if (noon <= local) noon = noon.AddDays(1);
-        return Enumerable.Range(0, 5).Select(index => noon.AddDays(index).ToUnixTimeMilliseconds()).ToArray();
+        return SourceMinePrivilegeCore.ComputeLargeEventTimesMs(started, longStageSeconds);
     }
 
     private DiscountBand GetDiscountBand(uint bandId)

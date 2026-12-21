@@ -79,17 +79,20 @@ public sealed class HeroDevelopmentService
     {
         var (_, world, _, states, _) = ReadRole(store.ReadBusiness(), accountId);
         var owned = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).ToArray();
+        var statesById = PartnerDevelopmentService.IndexStatesById(states.States);
         return new(PartnerCatalog.MaximumOwnedCount, owned.Length, owned.Where(hero => hero.HeroInstanceId != 1).OrderBy(hero => hero.HeroInstanceId)
-            .Select(hero => new OrdinaryPartnerSummary(Number(hero.HeroInstanceId), hero.HeroDefinitionId,
-                growth.Partners.ByDefinition(hero.HeroDefinitionId).Name, hero.Level, Number(hero.Experience), hero.BreakthroughLevel,
-                hero.AscensionLevel, Number(hero.Attack), Number(hero.Health), Number(hero.PhysicalDefense), Number(hero.MagicDefense),
-                Number(hero.CombatPower), hero.DestinyLevel, hero.DestinyProgress, hero.AwakeningLevel, hero.AwakeningItemIds.ToArray(),
-                states.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId).SoulStars
-                    .Select(star => new SoulStarSummary(star.Position, star.Level, star.Experience)).ToArray(),
-                states.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId).SoulGrids
-                    .Select(grid => new SoulGridSummary(grid.Position, grid.Type, grid.Level, grid.Experience)).ToArray(),
-                growth.Partners.ActiveTalentIds(hero).Select(id => growth.Partners.Talents.Talent(id))
-                    .Select(talent => new PartnerTalentSummary(talent.Id, talent.Name, talent.Description)).ToArray())).ToArray());
+            .Select(hero =>
+            {
+                var state = PartnerDevelopmentService.GetSingleState(statesById, hero.HeroInstanceId);
+                return new OrdinaryPartnerSummary(Number(hero.HeroInstanceId), hero.HeroDefinitionId,
+                    growth.Partners.ByDefinition(hero.HeroDefinitionId).Name, hero.Level, Number(hero.Experience), hero.BreakthroughLevel,
+                    hero.AscensionLevel, Number(hero.Attack), Number(hero.Health), Number(hero.PhysicalDefense), Number(hero.MagicDefense),
+                    Number(hero.CombatPower), hero.DestinyLevel, hero.DestinyProgress, hero.AwakeningLevel, hero.AwakeningItemIds.ToArray(),
+                    state.SoulStars.Select(star => new SoulStarSummary(star.Position, star.Level, star.Experience)).ToArray(),
+                    state.SoulGrids.Select(grid => new SoulGridSummary(grid.Position, grid.Type, grid.Level, grid.Experience)).ToArray(),
+                    growth.Partners.ActiveTalentIds(hero).Select(id => growth.Partners.Talents.Talent(id))
+                        .Select(talent => new PartnerTalentSummary(talent.Id, talent.Name, talent.Description)).ToArray());
+            }).ToArray());
     }
 
     public HeroDevelopmentState SetPlayerLevel(ulong accountId, PlayerLevelSetRequest request)
@@ -206,13 +209,31 @@ public sealed class HeroDevelopmentService
             (profile.Role.Level == 180 ? profile.Experience != 0 : profile.Experience >= growth.RequiredExperience(profile.Role.Level)))
             throw new InvalidDataException("Saved player identity or level/experience cursor is invalid.");
         var heroes = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).ToArray();
-        var hero = heroes.SingleOrDefault(row => row.HeroInstanceId == 1);
-        if (hero is null || !DivinitySourceCatalog.IsProtagonistDefinition(hero.HeroDefinitionId) || heroes.Length > PartnerCatalog.MaximumOwnedCount ||
-            heroes.Any(row => row.HeroInstanceId == 0) || heroes.Select(row => row.HeroInstanceId).Distinct().Count() != heroes.Length ||
-            (account.NextHeroInstanceId is null ? heroes.Length != 1 :
-                account.NextHeroInstanceId < 2 || heroes.Any(row => row.HeroInstanceId >= account.NextHeroInstanceId)))
+        if (heroes.Length > PartnerCatalog.MaximumOwnedCount)
+            throw new InvalidDataException("Saved protagonist, partner capacity or allocation cursor is invalid.");
+        var heroesById = new Dictionary<ulong, HeroSummary>(heroes.Length);
+        var hasOutOfCursor = false;
+        var nextHeroId = account.NextHeroInstanceId;
+        foreach (var row in heroes)
+        {
+            if (row.HeroInstanceId == 0 || !heroesById.TryAdd(row.HeroInstanceId, row))
+                throw new InvalidDataException("Saved protagonist, partner capacity or allocation cursor is invalid.");
+            if (nextHeroId is not null && row.HeroInstanceId >= nextHeroId.Value)
+                hasOutOfCursor = true;
+        }
+        heroesById.TryGetValue(1, out var hero);
+        if (hero is null || !DivinitySourceCatalog.IsProtagonistDefinition(hero.HeroDefinitionId) ||
+            (nextHeroId is null ? heroes.Length != 1 : nextHeroId.Value < 2 || hasOutOfCursor))
             throw new InvalidDataException("Saved protagonist, partner capacity or allocation cursor is invalid.");
         DivinitySourceCatalog.ValidateWorld(world);
+        var rawOffensive = DivinityWireProtocol.ReadRawOffensiveAura(hero);
+        if (account.ProtagonistOffensiveAura != rawOffensive ||
+            account.ProtagonistOffensiveAura && !DivinitySourceCatalog.IsRainbowProtagonistDefinition(hero.HeroDefinitionId))
+            throw new InvalidDataException("Saved protagonist rainbow aura state disagrees with hero identity.");
+        var litDivinity = world.Divinity.Baseline.LitNodeCount;
+        if (account.DivinityFailedAttempts != 0 &&
+            (litDivinity < DivinitySourceCatalog.LegacyMaxNodeLevel || litDivinity >= DivinitySourceCatalog.MaxNodeLevel))
+            throw new InvalidDataException("Saved divinity failure counter is non-zero outside extended nodes 81..130.");
         if (hero.Level != profile.Role.Level || hero.Experience != 0)
             throw new InvalidDataException("Saved protagonist and player levels are inconsistent or protagonist experience is nonzero.");
         var formations = world.Formation.Baseline.Formations;
@@ -224,12 +245,16 @@ public sealed class HeroDevelopmentService
             throw new CommandRejectedException(ResultCode.UnsupportedCommand, "Protagonist star, fengshen, gold and soul-spirit systems are not implemented.");
         growth.Partners.ValidateBreakthrough(hero, profile.Role.Level);
         var partners = GetPartnerDevelopmentStateResponse.Parser.ParseFrom(account.PartnerState!);
-        if (partners.States.Count != heroes.Length || partners.States.Select(row => row.HeroInstanceId).Distinct().Count() != heroes.Length ||
-            partners.States.Any(row => heroes.All(owned => owned.HeroInstanceId != row.HeroInstanceId)))
+        if (partners.States.Count != heroes.Length)
             throw new InvalidDataException("Saved ordinary partners and development states have different identities.");
-        foreach (var ordinary in heroes.Where(row => row.HeroInstanceId != 1))
+        var statesById = new Dictionary<ulong, PartnerDevelopmentState>(partners.States.Count);
+        foreach (var row in partners.States)
+            if (!heroesById.ContainsKey(row.HeroInstanceId) || !statesById.TryAdd(row.HeroInstanceId, row))
+                throw new InvalidDataException("Saved ordinary partners and development states have different identities.");
+        foreach (var ordinary in heroes)
         {
-            var state = partners.States.Single(row => row.HeroInstanceId == ordinary.HeroInstanceId);
+            if (ordinary.HeroInstanceId == 1) continue;
+            var state = statesById[ordinary.HeroInstanceId];
             growth.Partners.Validate(ordinary, profile.Role.Level, state);
             growth.Cultivation.Validate(state, ordinary);
             if (!PartnerCatalog.IsMaterialDefinition(ordinary.HeroDefinitionId))
@@ -253,27 +278,27 @@ public sealed class HeroDevelopmentService
         else SoulToolService.ValidateHistory(data,account,world);
         foreach (var owned in heroes)
         {
-            growth.Training.Validate(owned, partners.States.Single(state => state.HeroInstanceId == owned.HeroInstanceId));
+            growth.Training.Validate(owned, statesById[owned.HeroInstanceId]);
             growth.Promotion.Validate(owned, profile.Role.Level);
         }
         TrainingService.ValidateInvestments(account, world, partners, growth.Training);
         PromotionService.ValidateInvestments(account, world, growth.Promotion);
         SoulSpiritService.ValidateState(data, accountId, world);
         PartnerStarService.ValidateState(data,accountId,world);
-        var partner = partners.States.Single(state => state.HeroInstanceId == 1);
+        var partner = statesById[1];
         growth.Cultivation.Validate(partner, hero);
         growth.Awakening.Validate(hero);
         var marks = world.Formation.Baseline.MarkedAwakeningItemIds;
         if (marks.Distinct().Count() != marks.Count || marks.Any(id => !growth.Awakening.Items.Any(item => item.DefinitionId == id)))
             throw new InvalidDataException("Saved awakening marks contain repeated or unknown material IDs.");
-        var target = heroes.SingleOrDefault(row => row.HeroInstanceId == heroId)
-            ?? throw new CommandRejectedException(ResultCode.InvalidRoleSelection, $"Hero instance {heroId} is not currently owned.");
+        if (!heroesById.TryGetValue(heroId, out var target))
+            throw new CommandRejectedException(ResultCode.InvalidRoleSelection, $"Hero instance {heroId} is not currently owned.");
         if (PartnerCatalog.IsMaterialDefinition(target.HeroDefinitionId) && !allowExperienceCultivation)
             throw new CommandRejectedException(ResultCode.UnsupportedCommand,
                 "This entry is not open to experience-material partners.");
         // A complete publication supplies one captured time for both panel and Growth projection.
         growth.ApplyFormation(world, partners, HeartMethodService.Context(account, projectionTime ?? clock.GetUtcNow()));
-        return (account, world, target, partners, partners.States.Single(state => state.HeroInstanceId == heroId));
+        return (account, world, target, partners, statesById[heroId]);
     }
 
     private static void Reconcile(BreakthroughHeroResponse response, EnterWorldResponse world, HeroSummary hero)
@@ -292,21 +317,31 @@ public sealed class HeroDevelopmentService
 
     internal static void ValidateFormationReceipt(FormationBaseline formation, HeroSummary target)
     {
-        if (formation is null || formation.Heroes.Count is < 1 or > PartnerCatalog.MaximumOwnedCount || formation.Formations.Count != 1 ||
-            formation.Heroes.Select(row => row.HeroInstanceId).Distinct().Count() != formation.Heroes.Count ||
-            formation.Heroes.Any(row => row.HeroInstanceId == 0 || row.HeroDefinitionId == 0 || row.Level is < 1 or > 180 ||
-                row.AwakeningItemIds.Count != 4 || row.CombatPower == 0) ||
-            !formation.Heroes.Any(row => row.Equals(target)))
+        if (formation is null || formation.Heroes.Count is < 1 or > PartnerCatalog.MaximumOwnedCount || formation.Formations.Count != 1)
             throw new InvalidDataException("Cultivation receipt lacks a complete, unique authoritative hero collection and protagonist power.");
-        var protagonist = formation.Heroes.SingleOrDefault(row => row.HeroInstanceId == 1);
+        var seenIds = new HashSet<ulong>(formation.Heroes.Count);
+        HeroSummary? protagonist = null;
+        var hasTarget = false;
+        foreach (var row in formation.Heroes)
+        {
+            if (row.HeroInstanceId == 0 || !seenIds.Add(row.HeroInstanceId) || row.HeroDefinitionId == 0 ||
+                row.Level is < 1 or > 180 || row.AwakeningItemIds.Count != 4 || row.CombatPower == 0)
+                throw new InvalidDataException("Cultivation receipt lacks a complete, unique authoritative hero collection and protagonist power.");
+            if (row.HeroInstanceId == 1) protagonist = row;
+            if (!hasTarget && row.HeroInstanceId == target.HeroInstanceId && row.Equals(target)) hasTarget = true;
+        }
+        if (!hasTarget)
+            throw new InvalidDataException("Cultivation receipt lacks a complete, unique authoritative hero collection and protagonist power.");
         if (protagonist is null || !DivinitySourceCatalog.IsProtagonistDefinition(protagonist.HeroDefinitionId))
             throw new InvalidDataException("Cultivation receipt lacks its protagonist.");
         var lineup = formation.Formations[0];
         var error = FormationRules.Error(lineup, formation.Heroes, protagonist.Level);
         if (error is not null) throw new InvalidDataException(error);
         var active = lineup.MainHeroInstanceIds.Where(id => id != 0).ToHashSet();
-        var power = formation.Heroes.Where(hero => active.Contains(hero.HeroInstanceId))
-            .Aggregate(0uL, (sum, hero) => checked(sum + hero.CombatPower));
+        ulong power = 0;
+        foreach (var hero in formation.Heroes)
+            if (active.Contains(hero.HeroInstanceId))
+                power = checked(power + hero.CombatPower);
         if (formation.CombatPower != checked(power + FormationHiddenWeaponPower.Contribution(formation)))
             throw new InvalidDataException("Cultivation receipt formation power does not match its active heroes.");
     }

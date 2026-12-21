@@ -114,7 +114,7 @@ internal static class CheckpointMaintenance
             if (command == Unpack && homes.Any(h => !h.Store.UsesHistoryStorage))
                 throw new InvalidOperationException("Unpacking history requires a complete packed group.");
             if (createBackupDirectory) Directory.CreateDirectory(Path.GetDirectoryName(archivePath)!);
-            var expected = homes.ToDictionary(h => h.Id, h => FormationReceiptPolicy.Hash(h.Store.ExportPersistedSnapshot()));
+            var expected = homes.ToDictionary(h => h.Id, h => h.Store.HashPersistedSnapshot());
             if (registry is null)
             {
                 WriteVerifiedSingleBackup(primary, archivePath, expected[1]);
@@ -146,7 +146,7 @@ internal static class CheckpointMaintenance
         {
             if (homes.Any(home => home.Store.UsesCheckpointStorage))
                 throw new InvalidOperationException("This save group already has a checkpoint home. Restore a portable complete group before reactivating.");
-            var expected = homes.ToDictionary(home => home.Id, home => FormationReceiptPolicy.Hash(home.Store.ExportPersistedSnapshot()));
+            var expected = homes.ToDictionary(home => home.Id, home => home.Store.HashPersistedSnapshot());
             if (registry is null)
             {
                 WriteVerifiedSingleBackup(primary, archivePath, expected[1]);
@@ -173,7 +173,7 @@ internal static class CheckpointMaintenance
         {
             // Every home uses one observed UTC instant, including after the verified ZIP is written.
             var cutoff = new ArchiveCutoff(TimeProvider.System.GetUtcNow());
-            var expected = homes.ToDictionary(home => home.Id, home => FormationReceiptPolicy.Hash(home.Store.ExportPersistedSnapshot()));
+            var expected = homes.ToDictionary(home => home.Id, home => home.Store.HashPersistedSnapshot());
             if (registry is null)
             {
                 WriteVerifiedSingleBackup(primary, archivePath, expected[1]);
@@ -215,7 +215,7 @@ internal static class CheckpointMaintenance
         foreach (var home in homes)
         {
             var reopened = LocalStore.Open(home.Store.SavePath);
-            if (!reopened.UsesCheckpointStorage || FormationReceiptPolicy.Hash(reopened.ExportPersistedSnapshot()) != expected[home.Id])
+            if (!reopened.UsesCheckpointStorage || reopened.HashPersistedSnapshot() != expected[home.Id])
                 throw new InvalidDataException($"Checkpoint activation changed the logical snapshot for zone {home.Id}.");
         }
     }

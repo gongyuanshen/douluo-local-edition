@@ -25,7 +25,7 @@ public sealed partial class DressService
         Reconcile(response.Mutation, world, request.DressId, false, world.Inventory.Baseline.Items.Select(x => x.ItemId));
         return response;
     }
-    private static void Reset(AccountRecord account, EnterWorldResponse world, OperateDressRequest request, DateTimeOffset at, byte[] signingKey)
+    private static void Reset(AccountRecord account, EnterWorldResponse world, OperateDressRequest request, DateTimeOffset at, byte[] signingKey, string expectedSourceSha256)
     {
         var payload = request.PreviewToken.Span[..^32];
         if (!CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(signingKey, payload), request.PreviewToken.Span[^32..]))
@@ -33,7 +33,7 @@ public sealed partial class DressService
         DressPreview preview;
         try { preview = JsonSerializer.Deserialize<DressPreview>(payload) ?? throw new JsonException("Null dress preview."); }
         catch (JsonException error) { throw Reject(ResultCode.DressPreviewInvalid, "时装还原预览无效：" + error.Message); }
-        if (preview.Version != Version || preview.SourceSha256 != DressSourceCatalog.SourceSha256 || preview.PolicySha256 != DressSourceCatalog.PolicySha256 ||
+        if (preview.Version != Version || preview.SourceSha256 != expectedSourceSha256 || preview.PolicySha256 != DressSourceCatalog.PolicySha256 ||
             preview.AccountId != account.AccountId || preview.DressId != request.DressId || preview.ExpiresAtMs <= checked((ulong)at.ToUnixTimeMilliseconds()))
             throw Reject(ResultCode.DressRuleChanged, "时装还原预览账号、目标、规则或有效期已改变。");
         if (preview.PreviewOperationId == Convert.ToHexString(request.OperationId.Span)) throw Reject(ResultCode.RequestConflict, "还原确认必须使用新的操作标识。");

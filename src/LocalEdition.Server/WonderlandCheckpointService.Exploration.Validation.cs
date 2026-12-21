@@ -27,7 +27,7 @@ public sealed partial class WonderlandCheckpointService
         return step;
     }
 
-    private static void ValidateLegacyExplorationOperation(OperationRecord record, string key, ushort command)
+    private static WonderlandCheckpointRole ValidateLegacyExplorationOperation(OperationRecord record, string key, ushort command)
     {
         var fact = record.WonderlandCheckpointTransaction ?? throw new InvalidDataException("Exploration receipt lost its complete before-source transaction.");
         if (record.ReceiptFormat != ExplorationVersion || fact.SourceSha256 != ExplorationSourceSha256 || fact.Exploration is null || fact.Battle is not null ||
@@ -57,6 +57,7 @@ public sealed partial class WonderlandCheckpointService
             reply.Grant.SoulBoneUpserts.Count != 0 || reply.Grant.GrantedHeroes.Count != 0 || reply.Grant.GrantedEquipment.Count != 0 ||
             !reply.ResultJson.Equals(ExplorationResult(action.Action, false, step.After, world, now, step.ExpeditionId)))
             throw new InvalidDataException("Exploration frozen source costs/RNG/rewards/projection disagree with its actual feature response.");
+        return step.After;
     }
 
     private static bool ProgressEqual(WonderlandCheckpointRole left, WonderlandCheckpointRole right) =>

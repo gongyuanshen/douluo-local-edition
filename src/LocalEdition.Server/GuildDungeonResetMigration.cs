@@ -6,7 +6,7 @@ public static class GuildDungeonResetMigration
     {
         path=Path.GetFullPath(path);using var lease=LocalStore.AcquireWriterLease(path);var bytes=File.ReadAllBytes(path);
         if(FormationReceiptPolicy.Hash(bytes)!=expectedSha256 || now.ToUnixTimeMilliseconds()<=0)throw new InvalidDataException("Reset activation needs exact current save SHA256 and positive clock.");
-        var store=LocalStore.Open(path);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
+        var store=MigrationStoreLoader.OpenForMigration(path,now);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
         if(before.GuildDungeonReset is not null){GuildDungeonResetService.ValidateState(before);return new(false,null);}
         if(before.Guilds is null || before.GuildEconomy is null || before.GuildResearch is null || before.GuildDungeon is null)throw new InvalidDataException("Activate organization, economy, research and dungeon before reset policies.");
         if(before.Operations.Values.Any(GuildDungeonResetService.IsReceipt) || before.Accounts.Any(account=>account.GuildDungeonResetRuleVersion is not null))throw new InvalidDataException("Reset activation cannot relabel old history.");

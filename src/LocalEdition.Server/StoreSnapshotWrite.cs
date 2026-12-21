@@ -18,7 +18,8 @@ internal static class StoreSnapshotWrite
         try
         {
             using (var file = new FileStream(pending, FileMode.CreateNew,
-                verifyBeforeDurableCreate is null ? FileAccess.Write : FileAccess.ReadWrite, FileShare.None))
+                verifyBeforeDurableCreate is null ? FileAccess.Write : FileAccess.ReadWrite, FileShare.None,
+                bufferSize: 64 * 1024))
             {
                 owned = true;
                 write(file);

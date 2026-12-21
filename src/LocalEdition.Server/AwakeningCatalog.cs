@@ -13,6 +13,9 @@ public sealed record AwakeningAttributes(IReadOnlyDictionary<string, decimal> To
 
 public sealed class AwakeningCatalog
 {
+    public const uint MaximumLevel = AwakeningExtensionCatalog.MaximumLevel;
+    public const uint ExtensionItemId = AwakeningExtensionCatalog.ExtensionItemId;
+
     private readonly Dictionary<(uint Profile, uint Level), AwakeningLevelRow> _levels;
     private readonly Dictionary<uint, AwakeningItemRow> _items;
     private readonly Dictionary<(uint Profile, uint Level), IReadOnlyDictionary<string, decimal>> _growth;
@@ -21,9 +24,9 @@ public sealed class AwakeningCatalog
     public IReadOnlyCollection<AwakeningItemRow> Items => _items.Values;
 
     // The development document has already passed HeroGrowth's exact source-hash verification.
-    internal AwakeningCatalog(JsonElement development)
+    internal AwakeningCatalog(JsonElement development, string? catalogRoot = null)
     {
-        uint[] qualityMultipliers = [8, 10, 13, 18, 20, 23, 28];
+        uint[] qualityMultipliers = [8, 10, 13, 18, 20, 23, 28, DivinitySourceCatalog.RainbowAwakeningMultiplier];
         _heroes = development.GetProperty("partners").EnumerateArray()
             .Where(row => DivinitySourceCatalog.IsProtagonistDefinition(row.GetProperty("definitionId").GetUInt32()) ||
                 PartnerCatalog.IsWhiteMaterialDefinition(row.GetProperty("definitionId").GetUInt32()) ||
@@ -36,14 +39,20 @@ public sealed class AwakeningCatalog
                 return (row.GetProperty("juexingId").GetUInt32(), starter ? Math.Max(20u, multiplier) : multiplier,
                     starter, row.GetProperty("featureOpen")[5].GetUInt32() != 0);
             });
-        // LegacyPartnerAwakeningLevelGate: the sixth gate also covers levels 61 through 70.
-        uint[] requiredLevels = [50, 60, 70, 80, 90, 120, 120];
+        foreach (var rainbowId in new[] { DivinitySourceCatalog.MaleRainbowDefinitionId, DivinitySourceCatalog.FemaleRainbowDefinitionId })
+        {
+            var fallback = _heroes[DivinitySourceCatalog.GrowthFallbackDefinition(rainbowId)];
+            _heroes.Add(rainbowId, (fallback.Profile, DivinitySourceCatalog.RainbowAwakeningMultiplier, fallback.IsStarter, fallback.Available));
+        }
+        // LegacyPartnerAwakeningLevelGate: the sixth gate also covers levels 61 through 140.
+        uint[] requiredLevels = [50, 60, 70, 80, 90, 120];
         _levels = development.GetProperty("awakeningProfiles").EnumerateArray().SelectMany(profile =>
             profile.GetProperty("levels").EnumerateArray().Select(row =>
             {
                 var level = row.GetProperty("level").GetUInt32();
+                var gateIndex = Math.Min(requiredLevels.Length - 1, checked((int)(level - 1) / 10));
                 return (Profile: profile.GetProperty("profileId").GetUInt32(), Row: new AwakeningLevelRow(level,
-                    requiredLevels[checked((int)(level - 1) / 10)], row.GetProperty("boundCoinCost").GetUInt64(),
+                    requiredLevels[gateIndex], row.GetProperty("boundCoinCost").GetUInt64(),
                     row.GetProperty("pillItemId").GetUInt32(), row.GetProperty("pillCost").GetUInt64(),
                     row.GetProperty("samePartnerCost").GetUInt32(),
                     row.GetProperty("itemIds").EnumerateArray().Select(value => value.GetUInt32()).ToArray()));
@@ -71,11 +80,27 @@ public sealed class AwakeningCatalog
                     ["atk"] = row.GetProperty("attack").GetDecimal(), ["maxhp"] = row.GetProperty("maxHp").GetDecimal(),
                     ["def"] = row.GetProperty("defense").GetDecimal(), ["mdef"] = row.GetProperty("magicDefense").GetDecimal()
                 }))).ToDictionary(row => (row.Profile, row.Level), row => row.Attributes);
-        _milestones = development.GetProperty("awakeningMilestoneProfiles").EnumerateArray().ToDictionary(
+        var milestoneMaps = development.GetProperty("awakeningMilestoneProfiles").EnumerateArray().ToDictionary(
             profile => profile.GetProperty("profileId").GetUInt32(), profile =>
-                (IReadOnlyDictionary<uint, IReadOnlyDictionary<string, decimal>>)profile.GetProperty("milestones").EnumerateArray().ToDictionary(
+                profile.GetProperty("milestones").EnumerateArray().ToDictionary(
                     row => row.GetProperty("level").GetUInt32(), row => (IReadOnlyDictionary<string, decimal>)row.GetProperty("attributes")
                         .EnumerateObject().ToDictionary(value => value.Name, value => value.Value.GetDecimal())));
+
+        // Merge standalone verified 71-140 extension catalog without altering the base 0-70 catalog hash.
+        var extension = AwakeningExtensionCatalog.Load(catalogRoot);
+        var extItem = extension.ExtensionItem;
+        _items.Add(extItem.DefinitionId, new AwakeningItemRow(
+            extItem.DefinitionId, extItem.Name, extItem.Color, extItem.Attributes,
+            extItem.RecipeCoinCost, extItem.Materials, extItem.DecomposeReturn));
+        foreach (var (key, row) in extension.Levels) _levels.Add(key, row);
+        foreach (var (key, row) in extension.Growth) _growth.Add(key, row);
+        foreach (var (profileId, extMilestones) in extension.Milestones)
+        {
+            var map = milestoneMaps[profileId];
+            foreach (var (level, attrs) in extMilestones) map.Add(level, attrs);
+        }
+        _milestones = milestoneMaps.ToDictionary(
+            kv => kv.Key, kv => (IReadOnlyDictionary<uint, IReadOnlyDictionary<string, decimal>>)kv.Value);
     }
 
     public AwakeningLevelRow Level(uint nextLevel) => _levels[(5, nextLevel)];
@@ -98,7 +123,7 @@ public sealed class AwakeningCatalog
                 throw new InvalidDataException("Saved awakening exists on a source-disabled ordinary partner.");
             return;
         }
-        if (hero.AwakeningLevel == 70) return;
+        if (hero.AwakeningLevel == MaximumLevel) return;
         var next = Level(hero.HeroDefinitionId, hero.AwakeningLevel + 1);
         for (var index = 0; index < 4; index++)
             if (hero.AwakeningItemIds[index] != 0 && hero.AwakeningItemIds[index] != next.ItemIds[index])
@@ -107,9 +132,9 @@ public sealed class AwakeningCatalog
 
     internal static void ValidateShape(HeroSummary hero)
     {
-        if (hero.AwakeningLevel > 70 || hero.AwakeningItemIds.Count != 4)
-            throw new InvalidDataException("Saved awakening requires a level from 0 through 70 and exactly four equipment slots.");
-        if (hero.AwakeningLevel == 70 && hero.AwakeningItemIds.Any(id => id != 0))
+        if (hero.AwakeningLevel > MaximumLevel || hero.AwakeningItemIds.Count != 4)
+            throw new InvalidDataException($"Saved awakening requires a level from 0 through {MaximumLevel} and exactly four equipment slots.");
+        if (hero.AwakeningLevel == MaximumLevel && hero.AwakeningItemIds.Any(id => id != 0))
             throw new InvalidDataException("Saved maximum-level awakening must have four empty equipment slots.");
     }
 

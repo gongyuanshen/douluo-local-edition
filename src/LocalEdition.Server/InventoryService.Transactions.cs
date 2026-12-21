@@ -28,17 +28,20 @@ public sealed partial class InventoryService
     {
         if (itemId == 0 || quantity == 0 || (mode == ItemUseMode.ChoiceOne ? optionId == 0 : optionId != 0))
             throw Reject(ResultCode.BadPayload, "Box use requires an item, positive quantity and the corresponding choice selector.");
-        var sourceVersion = _remainingBoxes.Boxes.ContainsKey(itemId) ? RemainingInventoryCatalog.VersionFor(itemId) :
+        var hasOverride = DropComplianceInventoryCatalog.OverrideBoxes.TryGetValue(itemId, out var overrideBox);
+        var isRemainingOrCompliance = hasOverride || _remainingBoxes.Boxes.ContainsKey(itemId);
+        var sourceVersion = isRemainingOrCompliance ? RemainingInventoryCatalog.VersionFor(itemId) :
             itemId == 40236 ? SoulBoneFragmentBoxCatalog.Version :
             _growth.SoulBones.Boxes.ContainsKey(itemId) ? SoulBoneCatalog.Version : InventoryCatalog.Version;
-        var sourceHash = _remainingBoxes.Boxes.ContainsKey(itemId) ? RemainingInventoryCatalog.HashFor(itemId) :
+        var sourceHash = isRemainingOrCompliance ? RemainingInventoryCatalog.HashFor(itemId) :
             itemId == 40236 ? SoulBoneFragmentBoxCatalog.ManifestSha256 :
             _growth.SoulBones.Boxes.ContainsKey(itemId) ? SoulBoneCatalog.ManifestSha256 : InventoryCatalog.ManifestSha256;
         return Mutate(accountId, command, request, operationId, (account, world, partners) =>
         {
             if (!_items.TryGetValue(itemId, out var item))
                 throw Reject(ResultCode.ItemNotFound, $"Item {itemId} is absent from the verified catalog.");
-            if (!_catalog.Boxes.TryGetValue(itemId, out var box) && !_growth.SoulBones.Boxes.TryGetValue(itemId, out box) &&
+            InventoryBoxRule? box = overrideBox;
+            if (box is null && !_catalog.Boxes.TryGetValue(itemId, out box) && !_growth.SoulBones.Boxes.TryGetValue(itemId, out box) &&
                 !_fragmentBoxes.ChoiceBoxes.TryGetValue(itemId, out box) && !_remainingBoxes.Boxes.TryGetValue(itemId,out box))
                 throw Reject(ResultCode.UnsupportedCommand, $"Item {itemId} has no published complete box rule; no inventory was consumed.");
             if (box.Mode != mode || (command == CommandId.UseDirectItem) != (item.QuickUseType == 1))
@@ -67,12 +70,12 @@ public sealed partial class InventoryService
             foreach (var reward in rewards)
                 Grant(account, world, partners, result, reward.RewardType, reward.DefinitionId, checked(reward.Quantity * quantity));
             return result;
-        }, sourceVersion, sourceHash);
+        }, sourceVersion, sourceHash, itemId);
     }
 
     private ItemUseMutation Mutate(ulong accountId, CommandId command, IMessage request, ByteString operationId,
         Func<AccountRecord, EnterWorldResponse, GetPartnerDevelopmentStateResponse, ItemUseMutation> action,
-        string sourceVersion = InventoryCatalog.Version, string sourceHash = InventoryCatalog.ManifestSha256)
+        string sourceVersion = InventoryCatalog.Version, string sourceHash = InventoryCatalog.ManifestSha256, uint replayItemId = 0)
     {
         if (operationId.Length != 16) throw Reject(ResultCode.BadPayload, "Inventory mutation requires a 16-byte operation ID.");
         var key = $"{accountId}/{(uint)command}/{Convert.ToHexString(operationId.Span)}";
@@ -89,7 +92,10 @@ public sealed partial class InventoryService
                 ValidateOperationSource(saved,(ushort)command,key);
                 if (saved.RequestSha256 != hash) throw Reject(ResultCode.RequestConflict, "Inventory operation ID was committed with different parameters.");
                 if ((saved.InventoryRuleVersion != sourceVersion || saved.InventorySourceSha256 != sourceHash) &&
-                    !RemainingInventoryCatalog.IsRetiredTitleReplay(saved,sourceVersion,sourceHash))
+                    !RemainingInventoryCatalog.IsRetiredTitleReplay(saved,sourceVersion,sourceHash) &&
+                    !RemainingInventoryCatalog.IsRetiredDropComplianceBoxReplay(saved,replayItemId,sourceVersion,sourceHash) &&
+                    !RemainingInventoryCatalog.IsRetiredDivineWingManifestReplay(saved,sourceVersion,sourceHash) &&
+                    !RemainingInventoryCatalog.IsLegacyDressBoxReplay(saved,sourceVersion,sourceHash))
                     throw new InvalidDataException("The committed inventory operation differs from this request's published source receipt.");
                 var replay = RemainingInventoryCatalog.Mutation(saved);
                 ReconcileInstances(replay, world);
@@ -141,7 +147,7 @@ public sealed partial class InventoryService
             case 36:
                 result.SoulToolUpserts.Add(SoulToolService.GrantSoulTools(account,world,definitionId,quantity));
                 break;
-            case 5 or 8 or 52 or 58 or 59 or 60 or 61 or 62 or 65 or 84 or 85 or 95 or 1095 or 1096 or 1097:
+            case 5 or 8 or 52 or 57 or 58 or 59 or 60 or 61 or 62 or 65 or 84 or 85 or 95 or 1095 or 1096 or 1097:
                 var currencyId = CurrencyId(type);
                 var currency = world.Wallet.Baseline.Currencies.SingleOrDefault(row => row.CurrencyId == currencyId);
                 if (currency is null) { currency = new CurrencyBalance { CurrencyId = currencyId }; world.Wallet.Baseline.Currencies.Add(currency); }
@@ -328,7 +334,7 @@ public sealed partial class InventoryService
 
     private static uint CurrencyId(uint rewardType) => rewardType switch
     {
-        52 => 2, 95 => 3, 5 or 8 or 58 or 59 or 60 or 61 or 62 or 65 or 84 or 85 or 1095 or 1096 or 1097 => rewardType,
+        52 => 2, 95 => 3, 5 or 8 or 57 or 58 or 59 or 60 or 61 or 62 or 65 or 84 or 85 or 1095 or 1096 or 1097 => rewardType,
         _ => throw new InvalidDataException($"Inventory source contains unpublished currency reward type {rewardType}.")
     };
     private static CommandRejectedException Reject(ResultCode code, string message) => new(code, message);

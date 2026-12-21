@@ -102,18 +102,24 @@ public sealed class HiddenWeaponService(LocalStore store, TimeProvider clock, He
         {
             var heroId = formation.MainHeroInstanceIds[checked((int)guard.Position - 1)];
             if (heroId == 0) continue; // A positional slot without a current hero has no applied owner attributes.
-            var hero = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).Single(row => row.HeroInstanceId == heroId);
-            var item = RequireItem(world, guard.HiddenWeaponInstanceId); var bonus = growth.Promotion.GetAttributes(hero).HiddenWeaponGuardBonus;
-            var attributes = catalog.GuardAttributes(item, bonus);
-            result.Guards.Add(new HiddenWeaponGuardProjection
-            {
-                Position = guard.Position, HeroInstanceId = heroId, HiddenWeaponInstanceId = item.HiddenWeaponInstanceId,
-                Attack = Whole(attributes["atk"]), Health = Whole(attributes["maxhp"]), PhysicalDefense = Whole(attributes["def"]), MagicDefense = Whole(attributes["mdef"]),
-                GuardBonusBasisPoints = checked(item.Attributes.GuardBonusBasisPoints + (uint)(bonus * 10000m))
-            });
+            result.Guards.Add(ProjectGuard(world, guard, heroId, catalog, growth).Stats);
         }
         return result;
     }
+    internal static (HiddenWeaponInstance Item, HiddenWeaponGuardProjection Stats) ProjectGuard(
+        EnterWorldResponse world, HiddenWeaponLoadout guard, ulong heroId, HiddenWeaponSourceCatalog catalog, HeroGrowth growth)
+    {
+        var hero = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).Single(row => row.HeroInstanceId == heroId);
+        var item = RequireItem(world, guard.HiddenWeaponInstanceId); var bonus = growth.Promotion.GetAttributes(hero).HiddenWeaponGuardBonus;
+        var attributes = catalog.GuardAttributes(item, bonus);
+        return (item, new HiddenWeaponGuardProjection
+        {
+            Position = guard.Position, HeroInstanceId = heroId, HiddenWeaponInstanceId = item.HiddenWeaponInstanceId,
+            Attack = Whole(attributes["atk"]), Health = Whole(attributes["maxhp"]), PhysicalDefense = Whole(attributes["def"]), MagicDefense = Whole(attributes["mdef"]),
+            GuardBonusBasisPoints = checked(item.Attributes.GuardBonusBasisPoints + (uint)(bonus * 10000m))
+        });
+    }
+
     public ComposeHiddenWeaponResponse Compose(ulong accountId, ComposeHiddenWeaponRequest request)
     {
         Operation(request.OperationId);

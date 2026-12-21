@@ -46,16 +46,17 @@ public sealed partial class GroupDupService
     internal static void ProjectPurchasesStatic(SaveData data, GroupDupPlayerRecord? player, EnterWorldResponse world, string day, GroupDupState projection) =>
         ProjectPurchases(data, player, world, day, projection);
 
-    internal static void ProjectRankingsStatic(SaveData data, GroupDupState projection, GroupDupRankEntry[] ranked, ArenaCatalog portraits, HeroGrowth growth)
+    internal static void ProjectRankingsStatic(SaveData data, GroupDupState projection, GroupDupRankEntry[] ranked, ArenaCatalog portraits, HeroGrowth growth, DateTimeOffset now)
     {
         var accounts = data.Accounts.ToDictionary(a => a.AccountId);
         foreach (var row in ranked.Take(50))
         {
-            var world = WorldService.ReadSavedWorld(accounts[row.AccountId]);
+            var account = accounts[row.AccountId];
+            var world = WorldService.ReadSavedWorld(account);
             var role = world.Profile.Baseline.Role;
             var hero = world.Heroes.SelectMany(r => r.BaselineChunk.Heroes).Single(r => r.HeroInstanceId == 1);
             var app = growth.PartnerBattle.Appearance(hero.HeroDefinitionId, hero.BreakthroughLevel, hero.AscensionLevel, hero.GoldAdvanced);
-            projection.Rankings.Add(new GroupDupRank
+            var entry = new GroupDupRank
             {
                 PlayerId = row.AccountId,
                 PlayerName = role.Name,
@@ -63,7 +64,9 @@ public sealed partial class GroupDupService
                 Level = role.Level,
                 Quality = app.DisplayQuality,
                 Score = row.Score
-            });
+            };
+            RankingTitleProtocol.Bind(entry, TitleService.RankingTitleId(data, account, now));
+            projection.Rankings.Add(entry);
         }
     }
 

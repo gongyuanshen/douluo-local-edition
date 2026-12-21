@@ -55,6 +55,29 @@ internal static class HorseRacingRules
         return Window(day, (int)(id % 100));
     }
 
+    internal static bool TryParseWindowId(string text, out uint windowId)
+    {
+        windowId = 0;
+        if (string.IsNullOrEmpty(text) || text.Length != 10 ||
+            !uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ||
+            parsed.ToString(CultureInfo.InvariantCulture) != text ||
+            parsed % 100 is not (12 or 20) ||
+            !DateOnly.TryParseExact((parsed / 100).ToString(CultureInfo.InvariantCulture), "yyyyMMdd",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            return false;
+        windowId = parsed;
+        return true;
+    }
+
+    internal static int PhaseOrdinal(string phase) => phase switch
+    {
+        "upcoming" => 0,
+        "ready" => 1,
+        "running" => 2,
+        "settled" => 3,
+        _ => 4
+    };
+
     internal static void ValidateBet(uint amount)
     {
         if (amount is < MinimumBet or > MaximumBet || amount % 10 != 0)

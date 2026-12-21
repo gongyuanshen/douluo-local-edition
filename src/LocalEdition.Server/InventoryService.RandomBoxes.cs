@@ -16,11 +16,13 @@ public sealed partial class InventoryService
     {
         if (request.ActionId.Length != 16 || request.ItemId == 0)
             throw Reject(ResultCode.BadPayload, "A random-box step requires a 16-byte action ID and item ID.");
-        if (!_randomBoxes.Boxes.TryGetValue(request.ItemId, out var rule) && !_fragmentBoxes.RandomBoxes.TryGetValue(request.ItemId, out rule) &&
+        var hasOverride = DropComplianceInventoryCatalog.OverrideRandomBoxes.TryGetValue(request.ItemId, out var overrideRule);
+        RandomBoxRule? rule = overrideRule;
+        if (rule is null && !_randomBoxes.Boxes.TryGetValue(request.ItemId, out rule) && !_fragmentBoxes.RandomBoxes.TryGetValue(request.ItemId, out rule) &&
             !_historicalBoxes.Boxes.TryGetValue(request.ItemId, out rule) && !_historicalRewardBoxes.Boxes.TryGetValue(request.ItemId,out rule) &&
             !_remainingBoxes.RandomBoxes.TryGetValue(request.ItemId,out rule))
             throw Reject(ResultCode.UnsupportedCommand, "This random box has no complete reviewed source rule.");
-        var remainingSource = _remainingBoxes.RandomBoxes.ContainsKey(request.ItemId);
+        var remainingSource = hasOverride || _remainingBoxes.RandomBoxes.ContainsKey(request.ItemId);
         var sourceVersion = remainingSource ? RemainingInventoryCatalog.VersionFor(request.ItemId) :
             _historicalRewardBoxes.Boxes.ContainsKey(request.ItemId) ? HistoricalRewardBoxCatalog.SourceVersion(request.ItemId) :
             _historicalBoxes.Boxes.ContainsKey(request.ItemId) ? HistoricalInventoryBoxCatalog.SourceVersion(request.ItemId) :
@@ -42,11 +44,24 @@ public sealed partial class InventoryService
             {
                 ResourceMigration.ValidateOperationResources(saved);
                 ValidateOperationSource(saved,(ushort)CommandId.AdvanceRandomItemBox,key);
-                if (saved.InventoryRuleVersion != sourceVersion || saved.InventorySourceSha256 != sourceHash || saved.RequestSha256 != hash)
+                RandomBoxRule? replayRule = null;
+                if (saved.InventoryRuleVersion == sourceVersion && saved.InventorySourceSha256 == sourceHash)
+                    replayRule = rule;
+                else if (hasOverride)
+                {
+                    if (saved.InventoryRuleVersion == RandomBoxCatalog.Version && saved.InventorySourceSha256 == RandomBoxCatalog.ManifestSha256 &&
+                        _randomBoxes.Boxes.TryGetValue(request.ItemId, out var legacyRandom))
+                        replayRule = legacyRandom;
+                    else if (_remainingBoxes.RandomBoxes.TryGetValue(request.ItemId, out var legacyRemaining) &&
+                        saved.InventoryRuleVersion == RemainingInventoryCatalog.LegacyVersionFor(request.ItemId) &&
+                        saved.InventorySourceSha256 == RemainingInventoryCatalog.LegacyHashFor(request.ItemId))
+                        replayRule = legacyRemaining;
+                }
+                if (replayRule is null || saved.RequestSha256 != hash)
                     throw Reject(ResultCode.RequestConflict, "Random-box action was committed with another request or rules source.");
                 var audit = saved.RandomBoxDraw!;
-                var selected = rule.Select(audit.Sample);
-                if (audit.ItemId != request.ItemId || audit.UpperBound != rule.TotalWeight ||
+                var selected = replayRule.Select(audit.Sample);
+                if (audit.ItemId != request.ItemId || audit.UpperBound != replayRule.TotalWeight ||
                     audit.SourceOptionId != selected.SourceOptionId || audit.RewardType != selected.RewardType ||
                     audit.DefinitionId != selected.DefinitionId || audit.Quantity != selected.Quantity)
                     throw new InvalidDataException("Committed random-box draw does not match its complete frozen source rule.");

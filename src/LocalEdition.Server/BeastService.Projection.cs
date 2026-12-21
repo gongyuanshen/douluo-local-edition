@@ -35,14 +35,21 @@ public sealed partial class BeastService
                 invasions = open ? visible.Select(invasion => InvasionView(data, invasion)).ToArray() : [],
                 merit_rewards = open ? _catalog.MeritRewards.Where(rule => rule.Conditions[_catalog.MeritTier(rewardLevel)] > 0)
                     .Select(rule => MeritView(account, participant, rewardLevel, rule)).ToArray() : [],
-                merit_rank = RankingView(data, today, merit: true), damage_rank = RankingView(data, today, merit: false),
+                merit_rank = RankingView(data, today, merit: true, now), damage_rank = RankingView(data, today, merit: false, now),
                 shop_offers = _catalog.ShopOffers.Values.OrderBy(offer => offer.DefinitionId).Select(offer => ShopView(account, world, offer)).ToArray(),
                 rank_rewards = _catalog.RankRewards.Select(rule => new { start_rank = rule.From, end_rank = rule.To,
-                    merit_reward = GrantView(Reward(60, 0, rule.MeritWarMerit)), damage_reward = GrantView(Reward(60, 0, rule.DamageWarMerit)) }).ToArray()
+                    merit_reward = GrantView(Reward(60, 0, rule.MeritWarMerit)), damage_reward = GrantView(Reward(60, 0, rule.DamageWarMerit)) }).ToArray(),
+                auto_settings = AutoSettingsView(account)
             },
             world_boss = WorldBosses?.Invoke().Projection(data,account,world,now) ?? (object)new { open = false, active = false, name = "世界Boss尚未开放", rank_settlement_state = "unavailable" }
         };
     }
+
+    private static object AutoSettingsView(AccountRecord account) => new
+    {
+        strength = account.BeastAutoSettings?.Strength.ToArray() ?? [0, 0, 0],
+        auto_use_tokens = account.BeastAutoSettings?.AutoUseTokens ?? false
+    };
 
     private object MeritView(AccountRecord account, BeastParticipation? participant, uint level, BeastMeritRewardRule rule)
     {
@@ -76,7 +83,7 @@ public sealed partial class BeastService
         };
     }
 
-    private object[] RankingView(SaveData data, BeastRankingDay? day, bool merit)
+    private object[] RankingView(SaveData data, BeastRankingDay? day, bool merit, DateTimeOffset now)
     {
         if (day is null) return [];
         return Ranked(day, merit).Select((participation, index) =>
@@ -92,6 +99,7 @@ public sealed partial class BeastService
                 player_name = world.Profile.Baseline.Role.Name, level = world.Profile.Baseline.Role.Level,
                 battle_power = checked((long)world.Formation.Baseline.CombatPower), avatar_id = world.Profile.Baseline.Role.AvatarId,
                 avatar_frame_id = 0, color = display.DisplayQuality, faction = 0,
+                title_id = checked((int)TitleService.RankingTitleId(data, account, now)),
                 value = checked((long)(merit ? participation.Merit : participation.Damage)),
                 rewards = award is null ? Array.Empty<object>() : [GrantView(Reward(60, 0, merit ? award.MeritWarMerit : award.DamageWarMerit))]
             };

@@ -57,29 +57,32 @@ public sealed partial class SoulWeaponService
             "Advance" => cost.RewardType == 4 && (cost.DefinitionId == 40681 || cost.DefinitionId == 64078 || cost.DefinitionId is >= 53003 and <= 53006),
             "Wash" => cost.RewardType == 4 && cost.DefinitionId == N(Policy, "wash_item_id"),
             "Cast" => cost.RewardType == 4 && Policy.GetProperty("cast_soul_materials").EnumerateArray().Any(x => N(x, "goods_definition_id") == cost.DefinitionId),
+            "CastDiamond" => cost.RewardType == 95 && cost.DefinitionId == 0,
             "Lock" => cost.RewardType == 95 && cost.DefinitionId == 0,
             _ => false
         };
     }
     public static void ValidateOperationSource(OperationRecord operation, ushort? command = null)
     {
-        if (operation.ReceiptFormat != Version) return;
+        if (operation.ReceiptFormat is not (Version or CastUpgradeVersion or SyncMirrorVersion)) return;
         var receipt = JsonSerializer.Deserialize<SoulWeaponReceipt>(operation.Response) ?? throw new InvalidDataException("Soul-weapon receipt is null.");
         _ = ReadReceipt(operation, receipt.AccountId, command ?? receipt.Command);
     }
     private static SoulWeaponReceipt ReadReceipt(OperationRecord operation, ulong accountId, ushort command)
     {
         var r = JsonSerializer.Deserialize<SoulWeaponReceipt>(operation.Response) ?? throw new InvalidDataException("Soul-weapon receipt is null.");
-        if (operation.ReceiptFormat != Version || r.Version != Version || r.SourceSha256 != SoulWeaponSourceCatalog.SourceSha256 || r.PolicySha256 != SoulWeaponSourceCatalog.PolicySha256 ||
-            r.AccountId != accountId || r.Command != command || command is not (97 or 98 or 99 or 100 or 101 or 102 or 103 or 104 or 105 or 106 or 108 or 188) ||
+        var expectedValid = command == 259
+            ? operation.ReceiptFormat is CastUpgradeVersion or SyncMirrorVersion && r.Version == operation.ReceiptFormat
+            : operation.ReceiptFormat == Version && r.Version == Version;
+        if (!expectedValid || r.SourceSha256 != SoulWeaponSourceCatalog.SourceSha256 || r.PolicySha256 != SoulWeaponSourceCatalog.PolicySha256 ||
+            r.AccountId != accountId || r.Command != command || command is not (97 or 98 or 99 or 100 or 101 or 102 or 103 or 104 or 105 or 106 or 108 or 188 or 259) ||
             r.Request is null || r.Response is null || Hash(r.Request) != operation.RequestSha256 || r.CommittedAtMs != operation.CommittedAtMs || r.WorldBefore is null || r.WorldAfter is null || r.StateBefore is null || r.StateAfter is null || r.Draws is null)
             throw new InvalidDataException("Soul-weapon frozen rule, account, command, request or time identity differs.");
         return r;
     }
     public static void ValidateCommitted(SaveData data, OperationRecord operation, ByteString operationId, ulong accountId, ushort command)
     {
-        var receipt = ReadReceipt(operation, accountId, command); var request = ParseRequest(command, receipt.Request); ValidateRequest(command, request);
-        if (!OperationId(request).Equals(operationId)) throw new InvalidDataException("Soul-weapon signed operation ID differs from its request.");
+        var receipt = ReadReceipt(operation, accountId, command);
         var before = EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore); var after = EnterWorldResponse.Parser.ParseFrom(receipt.WorldAfter);
         if (before.Profile.Baseline.Role.PlayerId != accountId || after.Profile.Baseline.Role.PlayerId != accountId) throw new InvalidDataException("Soul-weapon frozen world belongs to another account.");
         var account = new AccountRecord
@@ -94,6 +97,44 @@ public sealed partial class SoulWeaponService
                 throw new InvalidDataException("Soul-weapon frozen RNG does not match its original source population.");
             return receipt.Draws[index++].Value;
         }
+        if (command == 259 && operation.ReceiptFormat == SyncMirrorVersion)
+        {
+            var featureRequest = Dlhh.FeatureView.V1.ExecuteFeatureActionRequest.Parser.ParseFrom(receipt.Request);
+            _ = ParseSyncMirrorRequest(featureRequest, []);
+            if (!featureRequest.OperationId.Equals(operationId)) throw new InvalidDataException("Soul-weapon sync-mirror signed operation ID differs from its request.");
+            var outcome = ApplySyncMirror(account, before, featureRequest, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs), data.TicketSigningKey);
+            Refresh(before);
+            NightMarketBuffEffects.Evaluate(before, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs));
+            if (receipt.Draws.Length != 0 || !StateBytes(account.SoulWeaponState).SequenceEqual(receipt.StateAfter) || !EconomicWorld(before).SequenceEqual(EconomicWorld(after)))
+                throw new InvalidDataException("Soul-weapon sync-mirror transition or private investment differs from exact source execution.");
+            Reconcile(outcome.MirrorResponse.Mutation, after, false, EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore).Inventory.Baseline.Items.Select(x => x.ItemId));
+            var expectedFeature = BuildSyncMirrorResponse(outcome, after, replayed: false);
+            if (!expectedFeature.ToByteArray().SequenceEqual(receipt.Response))
+                throw new InvalidDataException("Soul-weapon sync-mirror frozen response differs from its real state mutation.");
+            ValidateInvestments(account, after);
+            return;
+        }
+        if (command == 259)
+        {
+            var featureRequest = Dlhh.FeatureView.V1.ExecuteFeatureActionRequest.Parser.ParseFrom(receipt.Request);
+            var (instanceId, position) = ParseCastUpgradeRequest(featureRequest, []);
+            if (!featureRequest.OperationId.Equals(operationId)) throw new InvalidDataException("Soul-weapon cast-upgrade signed operation ID differs from its request.");
+            var (castResponse, upgraded) = ApplyCastUpgrade(account, before, featureRequest, Draw);
+            Refresh(before);
+            NightMarketBuffEffects.Evaluate(before, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs));
+            if (index != receipt.Draws.Length || !StateBytes(account.SoulWeaponState).SequenceEqual(receipt.StateAfter) || !EconomicWorld(before).SequenceEqual(EconomicWorld(after)))
+                throw new InvalidDataException("Soul-weapon cast-upgrade transition, frozen draw or private investment differs from exact source execution.");
+            Reconcile(castResponse.Mutation, after, false, EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore).Inventory.Baseline.Items.Select(x => x.ItemId));
+            var expectedFeature = BuildCastUpgradeResponse(
+                instanceId.ToString(System.Globalization.CultureInfo.InvariantCulture), position,
+                upgraded.AttributeType, upgraded.Value, castResponse, after, replayed: false);
+            if (!expectedFeature.ToByteArray().SequenceEqual(receipt.Response))
+                throw new InvalidDataException("Soul-weapon cast-upgrade frozen response differs from its real state mutation.");
+            ValidateInvestments(account, after);
+            return;
+        }
+        var request = ParseRequest(command, receipt.Request); ValidateRequest(command, request);
+        if (!OperationId(request).Equals(operationId)) throw new InvalidDataException("Soul-weapon signed operation ID differs from its request.");
         var response = Apply(command, request, account, before, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs), Draw, data.TicketSigningKey);
         Refresh(before); CompleteWash(command, request, account, before);
         NightMarketBuffEffects.Evaluate(before, DateTimeOffset.FromUnixTimeMilliseconds(receipt.CommittedAtMs));
@@ -110,7 +151,7 @@ public sealed partial class SoulWeaponService
         ValidateInvestments(account, world); var state = StateBytes(null); byte[]? last = null; var found = false;
         foreach (var entry in (data.FormationReceiptAudit?.CurrentReceipts ?? []).Where(x => x.AccountId == account.AccountId))
         {
-            var operation = data.Operations[entry.OperationKey]; if (operation.ReceiptFormat != Version) continue;
+            var operation = data.Operations[entry.OperationKey]; if (operation.ReceiptFormat is not (Version or CastUpgradeVersion or SyncMirrorVersion)) continue;
             var receipt = ReadReceipt(operation, account.AccountId, entry.Command);
             if (!receipt.StateBefore.SequenceEqual(state) || last is not null && !WeaponsOnly(last).SequenceEqual(WeaponsOnly(receipt.WorldBefore)))
                 throw new InvalidDataException("Soul-weapon signed history has a missing predecessor or unexplained domain transition.");

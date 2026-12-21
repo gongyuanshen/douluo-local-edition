@@ -10,6 +10,7 @@ using DLHH.Protocol.Resource.V1;
 using DLHH.Protocol.SoulBone.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
+using LocalEdition.PlayerActions;
 
 namespace LocalEdition.Server;
 
@@ -51,7 +52,11 @@ public sealed record FestivalSpecialRewardAudit(
     FestivalSpecialRewardDraw[] Draws,
     NormalDropReward[] Rewards);
 
-public sealed class FestivalActivityService(LocalStore store, TimeProvider clock, string catalogRoot)
+public sealed class FestivalActivityService(
+    LocalStore store,
+    TimeProvider clock,
+    string catalogRoot,
+    Func<ScopedPurchaseLimitService?>? scopedLimitsResolver = null)
 {
     public const string Version = FestivalActivityCatalog.Version;
     public const string SourceSha256 = FestivalActivityCatalog.SourceSha256;
@@ -74,7 +79,7 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
             !request.Equals(new GetHomeActivityDetailRequest { ActivityId = ActivityId, WindowId = request.WindowId }))
             throw Reject(ResultCode.BadPayload, "节日兑换详情需要原活动与窗口编号。");
 
-        return store.ReadActivityProjection(data =>
+        var response = store.ReadActivityProjection(data =>
         {
             var now = clock.GetUtcNow();
             var activation = RequireActivation(data, now);
@@ -111,6 +116,37 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
             }
             return new GetHomeActivityDetailResponse { ValueSale = detail };
         });
+
+        var scoped = scopedLimitsResolver?.Invoke();
+        if (scoped is not null && response.ValueSale is { } saleDetail)
+        {
+            SaveData? homeSnapshot = null;
+            var unixSec = clock.GetUtcNow().ToUnixTimeSeconds();
+            foreach (var row in saleDetail.Offers)
+            {
+                if (!scoped.TryGetRule("value-sale", row.OfferId, out var rule)) continue;
+                homeSnapshot ??= store.ReadBusiness();
+                var pk = ScopedPurchaseLimitsCore.PeriodKey(rule.ResetPeriod, unixSec);
+                var effectivePersonal = rule.PersonalLimit != 0 ? Math.Min(row.PersonalLimit, rule.PersonalLimit) : row.PersonalLimit;
+                row.PersonalLimit = effectivePersonal;
+                var sUsed = rule.ServerLimit != 0 ? scoped.ReadServerPurchased(homeSnapshot, "value-sale", row.OfferId, pk) : 0uL;
+                var gUsed = rule.GlobalLimit != 0 ? scoped.ReadGlobalPurchased(homeSnapshot, "value-sale", row.OfferId, pk) : 0uL;
+                if (rule.ServerLimit != 0)
+                {
+                    ScopedPurchaseLimitsWire.WriteServerLimit(row, rule.ServerLimit, ScopedPurchaseLimitsCore.Remaining(rule.ServerLimit, sUsed));
+                }
+                if (rule.GlobalLimit != 0)
+                {
+                    row.GlobalLimit = rule.GlobalLimit;
+                    row.GlobalRemaining = ScopedPurchaseLimitsCore.Remaining(rule.GlobalLimit, gUsed);
+                }
+                row.Purchasable = ScopedPurchaseLimitsCore.HasQuota(
+                    effectivePersonal, row.PurchasedCount,
+                    rule.ServerLimit, sUsed,
+                    rule.GlobalLimit, gUsed);
+            }
+        }
+        return response;
     }
 
     public PurchaseValueSaleOfferResponse Purchase(ulong accountId, PurchaseValueSaleOfferRequest request, ReadOnlySpan<byte> wire)
@@ -129,117 +165,207 @@ public sealed class FestivalActivityService(LocalStore store, TimeProvider clock
             !request.Equals(canonical) || !wire.SequenceEqual(canonical.ToByteArray()))
             throw Reject(ResultCode.BadPayload, "节日兑换请求参数不完整或包含未知字段。");
 
-        var key = FormattableString.Invariant($"{accountId}/{(uint)CommandId.PurchaseValueSaleOffer}/{Convert.ToHexString(request.OpId.Span)}");
+        var opHex = Convert.ToHexString(request.OpId.Span);
+        var key = FormattableString.Invariant($"{accountId}/{(uint)CommandId.PurchaseValueSaleOffer}/{opHex}");
         var hash = FormationReceiptPolicy.Hash(wire.ToArray());
 
-        return store.ResolveOrCommit(data =>
+        var scoped = scopedLimitsResolver?.Invoke();
+        ScopedPurchaseLimitRule? scopedRule = null;
+        if (scoped is not null && scoped.TryGetRule("value-sale", request.OfferId, out var matchedRule))
+            scopedRule = matchedRule;
+
+        var requestNow = clock.GetUtcNow();
+        var scopedPeriodKey = scopedRule is not null
+            ? ScopedPurchaseLimitsCore.PeriodKey(scopedRule.ResetPeriod, requestNow.ToUnixTimeSeconds())
+            : 0u;
+        ScopedGlobalReservation? crossReservation = null;
+        if (scopedRule is { GlobalLimit: > 0 } && scoped is not null)
         {
-            if (!data.Operations.TryGetValue(key, out var saved)) return null;
-            var now = clock.GetUtcNow();
-            _ = RequireActivation(data, now);
-            if (saved.RequestSha256 != hash)
-                throw Reject(ResultCode.RequestConflict, "操作编号已用于其他节日兑换请求参数。");
-            if (!IsReceipt(saved))
-                throw new InvalidDataException("Festival exchange replay requires its signed FE-personal-local-v1 receipt.");
-            ValidateOperation(saved, key, (ushort)CommandId.PurchaseValueSaleOffer);
-            var world = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, accountId));
-            ResourceRecovery.Settle(world, now);
-            var replay = PurchaseValueSaleOfferResponse.Parser.ParseFrom(saved.Response);
-            ReconcileWithZeroCostStack(_rewards.Value, replay.Grant, world, saved.FestivalExchangeTransaction!.CostItemId);
-            replay.Replayed = true;
-            return replay;
-        }, data =>
+            var preRead = store.ReadBusiness();
+            if (!preRead.Operations.ContainsKey(key))
+            {
+                if (scopedRule.ServerLimit != 0)
+                {
+                    var preServerUsed = scoped.ReadServerPurchased(preRead, "value-sale", request.OfferId, scopedPeriodKey);
+                    if (checked(preServerUsed + request.Quantity) > scopedRule.ServerLimit)
+                        throw Reject(ResultCode.ActivityUnavailable, "本服兑换次数已用完");
+                }
+                crossReservation = scoped.ReserveCrossGlobalIfNeeded(
+                    accountId, opHex, "value-sale", request.OfferId, scopedPeriodKey, scopedRule.GlobalLimit, request.Quantity,
+                    ResultCode.ActivityUnavailable);
+            }
+        }
+
+        PurchaseValueSaleOfferResponse result;
+        try
         {
-            var now = clock.GetUtcNow();
-            var activation = RequireActivation(data, now);
-            var account = WorldService.RequireAccount(data, accountId);
-            var world = WorldService.ReadSavedWorld(account);
-            ResourceRecovery.Settle(world, now);
-
-            var atMs = now.ToUnixTimeMilliseconds();
-            var (purchased, lastAt) = ExchangeHistory(data, activation, accountId, request.WindowId);
-            if (lastAt > atMs)
-                throw new InvalidDataException("Festival exchange commit clock predates the latest signed exchange.");
-
-            var window = FestivalActivityCatalog.Shared.ActiveWindow(now);
-            BanxiaRetirement.RequireCurrentClock(data, atMs);
-            if (request.WindowId != window.WindowId || BanxiaRetirement.ClosedWeek(data, atMs, window))
-                throw Reject(ResultCode.ActivityUnavailable, "节日兑换期次已结束或已更新，请重新打开活动页面。");
-
-            var offer = window.Cycle.Offers.SingleOrDefault(o => o.OfferId == request.OfferId)
-                ?? throw Reject(ResultCode.BadPayload, "当前节日兑换期次不存在该兑换项。");
-
-            var purchasedBefore = purchased.GetValueOrDefault(offer.OfferId);
-            if (request.Quantity > RemainingPersonalQuota(window.WindowId, offer, purchasedBefore))
-                throw Reject(ResultCode.ActivityUnavailable, "该商品已达到限购次数。");
-
-            var costAmount = checked(offer.Cost.Quantity * request.Quantity);
-            var tokenBefore = ItemQuantity(world, offer.Cost.DefinitionId);
-            if (tokenBefore < costAmount)
-                throw Reject(ResultCode.ActivityResourceNotEnough, "兑换材料不足。");
-
-            var beforeWorld = world.ToByteArray();
-            var rewardSummary = GrantSummary(offer.Reward, request.Quantity);
-            var rewardBefore = BalanceOrItem(world, rewardSummary.RewardType, rewardSummary.DefinitionId);
-
-            SpendToken(world, offer.Cost.DefinitionId, costAmount);
-            var grant = _rewards.Value.Grant(account, world, now, [rewardSummary]);
-            ReconcileWithZeroCostStack(_rewards.Value, grant, world, offer.Cost.DefinitionId);
-
-            var tokenAfter = ItemQuantity(world, offer.Cost.DefinitionId);
-            var rewardAfter = BalanceOrItem(world, rewardSummary.RewardType, rewardSummary.DefinitionId);
-            var purchasedAfter = checked(purchasedBefore + request.Quantity);
-
-            var response = new PurchaseValueSaleOfferResponse
+            result = store.ResolveOrCommit(data =>
             {
-                OpId = request.OpId,
-                ActivityId = ActivityId,
-                WindowId = window.WindowId,
-                OfferId = offer.OfferId,
-                PurchasedCount = purchasedAfter,
-                GlobalRemaining = 0,
-                Grant = grant,
-                Replayed = false,
-                Quantity = request.Quantity
-            };
-
-            var fact = new FestivalExchangeTransaction(
-                window.WindowId,
-                window.CycleIndex,
-                window.Cycle.SourceActivityId,
-                offer.OfferId,
-                request.Quantity,
-                purchasedBefore,
-                purchasedAfter,
-                offer.Cost.DefinitionId,
-                costAmount,
-                tokenBefore,
-                tokenAfter,
-                rewardSummary.RewardType,
-                rewardSummary.DefinitionId,
-                rewardSummary.Quantity,
-                rewardBefore,
-                rewardAfter,
-                beforeWorld);
-
-            var operation = new OperationRecord
+                if (!data.Operations.TryGetValue(key, out var saved)) return null;
+                var now = requestNow;
+                _ = RequireActivation(data, now);
+                if (saved.RequestSha256 != hash)
+                    throw Reject(ResultCode.RequestConflict, "操作编号已用于其他节日兑换请求参数。");
+                if (!IsReceipt(saved))
+                    throw new InvalidDataException("Festival exchange replay requires its signed FE-personal-local-v1 receipt.");
+                ValidateOperation(saved, key, (ushort)CommandId.PurchaseValueSaleOffer);
+                var world = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, accountId));
+                ResourceRecovery.Settle(world, now);
+                var replay = PurchaseValueSaleOfferResponse.Parser.ParseFrom(saved.Response);
+                ReconcileWithZeroCostStack(_rewards.Value, replay.Grant, world, saved.FestivalExchangeTransaction!.CostItemId);
+                replay.Replayed = true;
+                return replay;
+            }, data =>
             {
-                RequestSha256 = hash,
-                Response = response.ToByteArray(),
-                CommittedAtMs = atMs,
-                ReceiptFormat = Version,
-                ResourceRuleVersion = BanxiaResourceCatalog.Version,
-                ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256,
-                FestivalExchangeTransaction = fact
-            };
-            ValidateOperation(operation, key, (ushort)CommandId.PurchaseValueSaleOffer);
-            data.Operations.Add(key, operation);
-            FormationReceiptPolicy.AddCurrent(data, key, operation);
-            purchased[offer.OfferId] = purchasedAfter;
-            PublishHome(world, now, window, CanRedeem(window, ItemQuantity(world, window.Cycle.TokenItemId), purchased));
-            account.World = world.ToByteArray();
-            return response;
-        });
+                var now = requestNow;
+                var activation = RequireActivation(data, now);
+                var account = WorldService.RequireAccount(data, accountId);
+                var world = WorldService.ReadSavedWorld(account);
+                ResourceRecovery.Settle(world, now);
+
+                var atMs = now.ToUnixTimeMilliseconds();
+                var (purchased, lastAt) = ExchangeHistory(data, activation, accountId, request.WindowId);
+                if (lastAt > atMs)
+                    throw new InvalidDataException("Festival exchange commit clock predates the latest signed exchange.");
+
+                var window = FestivalActivityCatalog.Shared.ActiveWindow(now);
+                BanxiaRetirement.RequireCurrentClock(data, atMs);
+                if (request.WindowId != window.WindowId || BanxiaRetirement.ClosedWeek(data, atMs, window))
+                    throw Reject(ResultCode.ActivityUnavailable, "节日兑换期次已结束或已更新，请重新打开活动页面。");
+
+                var offer = window.Cycle.Offers.SingleOrDefault(o => o.OfferId == request.OfferId)
+                    ?? throw Reject(ResultCode.BadPayload, "当前节日兑换期次不存在该兑换项。");
+
+                if (scopedRule is not null && scoped is not null)
+                {
+                    if (scopedRule.ServerLimit != 0)
+                    {
+                        var serverUsed = scoped.ReadServerPurchased(data, "value-sale", offer.OfferId, scopedPeriodKey);
+                        if (checked(serverUsed + request.Quantity) > scopedRule.ServerLimit)
+                            throw Reject(ResultCode.ActivityUnavailable, "本服兑换次数已用完");
+                    }
+                    if (scopedRule.GlobalLimit != 0 && crossReservation is not { UsedCrossStore: true })
+                    {
+                        var localGlobalUsed = scoped.ReadGlobalPurchased(data, "value-sale", offer.OfferId, scopedPeriodKey);
+                        if (checked(localGlobalUsed + request.Quantity) > scopedRule.GlobalLimit)
+                            throw Reject(ResultCode.ActivityUnavailable, "全服兑换次数已用完");
+                    }
+                }
+
+                var purchasedBefore = purchased.GetValueOrDefault(offer.OfferId);
+                var remainingPersonal = RemainingPersonalQuota(window.WindowId, offer, purchasedBefore);
+                if (scopedRule is { PersonalLimit: > 0 })
+                {
+                    var scopedPersonalRem = ScopedPurchaseLimitsCore.Remaining(scopedRule.PersonalLimit, purchasedBefore);
+                    if (scopedPersonalRem < remainingPersonal) remainingPersonal = (uint)scopedPersonalRem;
+                    if (scoped is not null)
+                    {
+                        var scopedPersonalUsed = scoped.ReadPersonalPurchased(data, "value-sale", accountId, offer.OfferId, scopedPeriodKey);
+                        var scopedPeriodRem = ScopedPurchaseLimitsCore.Remaining(scopedRule.PersonalLimit, scopedPersonalUsed);
+                        if (scopedPeriodRem < remainingPersonal) remainingPersonal = (uint)scopedPeriodRem;
+                    }
+                }
+                if (request.Quantity > remainingPersonal)
+                    throw Reject(ResultCode.ActivityUnavailable, "该商品已达到限购次数。");
+
+                var costAmount = checked(offer.Cost.Quantity * request.Quantity);
+                var tokenBefore = ItemQuantity(world, offer.Cost.DefinitionId);
+                if (tokenBefore < costAmount)
+                    throw Reject(ResultCode.ActivityResourceNotEnough, "兑换材料不足。");
+
+                if (scopedRule is not null && scoped is not null)
+                {
+                    _ = scoped.CommitLocalPersonalLimit(data, accountId, "value-sale", offer.OfferId, scopedPeriodKey, scopedRule.PersonalLimit, request.Quantity, ResultCode.ActivityUnavailable);
+                    if (scopedRule.ServerLimit != 0)
+                        _ = scoped.CommitLocalServerLimit(data, "value-sale", offer.OfferId, scopedPeriodKey, scopedRule.ServerLimit, request.Quantity, ResultCode.ActivityUnavailable);
+                    if (scopedRule.GlobalLimit != 0)
+                        _ = scoped.CommitLocalGlobalIfSingleZone(data, crossReservation, "value-sale", offer.OfferId, scopedPeriodKey, scopedRule.GlobalLimit, request.Quantity, ResultCode.ActivityUnavailable);
+                }
+
+                var beforeWorld = world.ToByteArray();
+                var rewardSummary = GrantSummary(offer.Reward, request.Quantity);
+                var rewardBefore = BalanceOrItem(world, rewardSummary.RewardType, rewardSummary.DefinitionId);
+
+                SpendToken(world, offer.Cost.DefinitionId, costAmount);
+                var grant = _rewards.Value.Grant(account, world, now, [rewardSummary]);
+                ReconcileWithZeroCostStack(_rewards.Value, grant, world, offer.Cost.DefinitionId);
+
+                var tokenAfter = ItemQuantity(world, offer.Cost.DefinitionId);
+                var rewardAfter = BalanceOrItem(world, rewardSummary.RewardType, rewardSummary.DefinitionId);
+                var purchasedAfter = checked(purchasedBefore + request.Quantity);
+
+                var response = new PurchaseValueSaleOfferResponse
+                {
+                    OpId = request.OpId,
+                    ActivityId = ActivityId,
+                    WindowId = window.WindowId,
+                    OfferId = offer.OfferId,
+                    PurchasedCount = purchasedAfter,
+                    GlobalRemaining = 0,
+                    Grant = grant,
+                    Replayed = false,
+                    Quantity = request.Quantity
+                };
+
+                var fact = new FestivalExchangeTransaction(
+                    window.WindowId,
+                    window.CycleIndex,
+                    window.Cycle.SourceActivityId,
+                    offer.OfferId,
+                    request.Quantity,
+                    purchasedBefore,
+                    purchasedAfter,
+                    offer.Cost.DefinitionId,
+                    costAmount,
+                    tokenBefore,
+                    tokenAfter,
+                    rewardSummary.RewardType,
+                    rewardSummary.DefinitionId,
+                    rewardSummary.Quantity,
+                    rewardBefore,
+                    rewardAfter,
+                    beforeWorld);
+
+                var operation = new OperationRecord
+                {
+                    RequestSha256 = hash,
+                    Response = response.ToByteArray(),
+                    CommittedAtMs = atMs,
+                    ReceiptFormat = Version,
+                    ResourceRuleVersion = BanxiaResourceCatalog.Version,
+                    ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256,
+                    FestivalExchangeTransaction = fact
+                };
+                ValidateOperation(operation, key, (ushort)CommandId.PurchaseValueSaleOffer);
+                data.Operations.Add(key, operation);
+                FormationReceiptPolicy.AddCurrent(data, key, operation);
+                purchased[offer.OfferId] = purchasedAfter;
+                PublishHome(world, now, window, CanRedeem(window, ItemQuantity(world, window.Cycle.TokenItemId), purchased));
+                account.World = world.ToByteArray();
+                return response;
+            });
+        }
+        catch
+        {
+            scoped?.RollbackCrossGlobalReservation(crossReservation);
+            throw;
+        }
+
+        if (scopedRule is not null && scoped is not null)
+        {
+            var postHome = store.ReadBusiness();
+            if (scopedRule.GlobalLimit != 0)
+            {
+                var gUsed = scoped.ReadGlobalPurchased(postHome, "value-sale", request.OfferId, scopedPeriodKey);
+                result.GlobalRemaining = ScopedPurchaseLimitsCore.Remaining(scopedRule.GlobalLimit, gUsed);
+            }
+            if (scopedRule.ServerLimit != 0)
+            {
+                var sUsed = scoped.ReadServerPurchased(postHome, "value-sale", request.OfferId, scopedPeriodKey);
+                ScopedPurchaseLimitsWire.WriteResponseServerRemaining(result, ScopedPurchaseLimitsCore.Remaining(scopedRule.ServerLimit, sUsed));
+            }
+        }
+        return result;
     }
 
     public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);

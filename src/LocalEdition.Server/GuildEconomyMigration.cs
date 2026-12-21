@@ -14,7 +14,7 @@ public static class GuildEconomyMigration
         var original = File.ReadAllBytes(path);
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || now.ToUnixTimeMilliseconds() <= 0)
             throw new InvalidDataException("Guild economy activation requires the exact current save SHA256 and a positive clock.");
-        var store = LocalStore.Open(path); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before);
+        var store = MigrationStoreLoader.OpenForMigration(path, now); var before = store.Read(); FormationReceiptPolicy.RequireCurrent(before);
         GuildService.ValidateState(before);
         if (before.Guilds is null) throw new InvalidDataException("Activate the actual guild organization before its economy.");
         if (before.FriendEnergy is null || before.Accounts.Where(row => row.World is not null).Any(row => row.FriendEnergyRuleVersion != FriendEnergyMigration.Version))

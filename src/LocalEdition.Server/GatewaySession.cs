@@ -30,6 +30,7 @@ using DLHH.Protocol.OpeningFund.V1;
 using DLHH.Protocol.PartnerDevelopment.V1;
 using DLHH.Protocol.Profile.V1;
 using DLHH.Protocol.Shop.V1;
+using DLHH.Protocol.ShrekAcademy.V1;
 using DLHH.Protocol.ShenYu.V1;
 using DLHH.Protocol.SoulBone.V1;
 using DLHH.Protocol.SoulTool.V1;
@@ -111,6 +112,11 @@ public sealed class GatewaySession
     private string? _lastDragonLegend;
     private (string MailboxSha256, string FragmentsSha256)? _lastMailboxSync;
     private WorldService.MailboxPollPoint? _lastMailboxPoll;
+    private ulong _mailPushSnapshotId;
+    private HorseRacingService.HorseRacingPushCursor? _lastHorseRacingPush;
+    private bool _horseRacingWatched;
+    private TianMaRacingService.TianMaPushCursor? _lastTianMaRacingPush;
+    private bool _tianMaRacingWatched;
     private ulong _groupDupOnlineId;
     private ulong _guildOnlineAccountId;
     private long _guildOnlineToken;
@@ -407,7 +413,7 @@ public sealed class GatewaySession
                 (_, var rc) when (uint)rc > 255u => rc == ResultCode.PeakArenaClosed ? ResultCode.ActivityUnavailable : ResultCode.RequestConflict,
                 _ => error.ResultCode
             };
-            await WriteResponseAsync(stream, header, result, [], false, writeGate, cancellationToken);
+            await WriteResponseAsync(stream, header, result, error.Payload ?? [], false, writeGate, cancellationToken);
         }
     }
 
@@ -529,15 +535,38 @@ public sealed class GatewaySession
             await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
             _lastDragonLegend = dragon;
         }
+        var (horsePushBody, nextHorseCursor) = worlds.HorseRacing.PollPush(_boundAccountId, _lastHorseRacingPush, _horseRacingWatched);
+        if (horsePushBody is not null)
+        {
+            var frame = new byte[FrameCodec.HeaderSize + horsePushBody.Length];
+            FrameCodec.Encode(horsePushBody.Length, (CommandId)LocalEdition.PlayerActions.HorseRacingWire.ChangedPushCommand, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
+            horsePushBody.CopyTo(frame, FrameCodec.HeaderSize);
+            await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
+        }
+        _lastHorseRacingPush = nextHorseCursor;
+        var (tianMaPushBody, nextTianMaCursor) = worlds.TianMaRacing.PollPush(_boundAccountId, _lastTianMaRacingPush, _tianMaRacingWatched);
+        if (tianMaPushBody is not null)
+        {
+            var frame = new byte[FrameCodec.HeaderSize + tianMaPushBody.Length];
+            FrameCodec.Encode(tianMaPushBody.Length, (CommandId)LocalEdition.PlayerActions.TianMaRacingWire.ChangedPushCommand, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
+            tianMaPushBody.CopyTo(frame, FrameCodec.HeaderSize);
+            await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
+        }
+        _lastTianMaRacingPush = nextTianMaCursor;
         if (_lastMailboxSync is not null)
         {
-            var (mailPushBody, mailScope) = worlds.ObserveMailboxChange(_boundAccountId, _lastMailboxSync, _lastMailboxPoll);
-            if (mailPushBody is not null)
+            var nextSnapshotId = checked(_mailPushSnapshotId + 1);
+            var (mailPushBodies, mailScope) = worlds.ObserveMailboxChangeChunks(_boundAccountId, _lastMailboxSync, _lastMailboxPoll, nextSnapshotId);
+            if (mailPushBodies is { Length: > 0 })
             {
-                var frame = new byte[FrameCodec.HeaderSize + mailPushBody.Length];
-                FrameCodec.Encode(mailPushBody.Length, CommandId.MailboxChangedPush, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
-                mailPushBody.CopyTo(frame, FrameCodec.HeaderSize);
-                await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
+                _mailPushSnapshotId = nextSnapshotId;
+                foreach (var mailPushBody in mailPushBodies)
+                {
+                    var frame = new byte[FrameCodec.HeaderSize + mailPushBody.Length];
+                    FrameCodec.Encode(mailPushBody.Length, CommandId.MailboxChangedPush, FrameCodec.PushFlag, checked(++_pushSequence)).CopyTo(frame, 0);
+                    mailPushBody.CopyTo(frame, FrameCodec.HeaderSize);
+                    await WriteFrameAsync(stream, frame, writeGate, cancellationToken);
+                }
             }
             _lastMailboxSync = mailScope.Stamp;
             _lastMailboxPoll = mailScope;
@@ -644,14 +673,25 @@ public sealed class GatewaySession
         switch (command)
         {
             case (CommandId)217:
+            {
                 RequireWorld();
-                return [worlds.HorseRacing.GetState(_boundAccountId, ParseRequest(DLHH.Protocol.HorseRacing.V1.GetHorseRacingStateRequest.Parser, payload))];
+                var horseState = worlds.HorseRacing.GetState(_boundAccountId, ParseRequest(DLHH.Protocol.HorseRacing.V1.GetHorseRacingStateRequest.Parser, payload));
+                _horseRacingWatched = true;
+                _lastHorseRacingPush = worlds.HorseRacing.ObserveCursor(_boundAccountId);
+                return [horseState];
+            }
             case (CommandId)218:
                 RequireWorld();
                 return [worlds.HorseRacing.GetHistory(_boundAccountId, ParseRequest(DLHH.Protocol.HorseRacing.V1.GetHorseRacingHistoryRequest.Parser, payload))];
             case (CommandId)219:
+            {
                 RequireWorld();
-                return [worlds.HorseRacing.Execute(_boundAccountId, ParseRequest(DLHH.Protocol.HorseRacing.V1.ExecuteHorseRacingActionRequest.Parser, payload), payload)];
+                var horseReply = worlds.HorseRacing.Execute(_boundAccountId, ParseRequest(DLHH.Protocol.HorseRacing.V1.ExecuteHorseRacingActionRequest.Parser, payload), payload);
+                _horseRacingWatched = true;
+                if (!horseReply.Replayed)
+                    _lastHorseRacingPush = worlds.HorseRacing.ObserveCursor(_boundAccountId, useOwnActionSequence: true);
+                return [horseReply];
+            }
             case (CommandId)202:
                 RequireWorld();
                 return [dungeon.DragonLegend.GetView(_boundAccountId, ParseRequest(GetDragonLegendViewRequest.Parser, payload))];
@@ -669,6 +709,17 @@ public sealed class GatewaySession
                 var request = ParseRequest(ExecuteGroupDupActionRequest.Parser, payload);
                 GroupDupPurchaseProtocol.ValidateWire(request, payload);
                 return [dungeon.GroupDup.Execute(_boundAccountId, request)];
+            }
+            case CommandId.GetShrekAcademyState:
+                RequireWorld();
+                if (!ParseRequest(GetShrekAcademyStateRequest.Parser, payload).Equals(new GetShrekAcademyStateRequest()))
+                    throw new CommandRejectedException(ResultCode.BadPayload, "ShrekAcademy state request has unexpected fields.");
+                return [worlds.ShrekAcademy.GetState(_boundAccountId)];
+            case CommandId.ExecuteShrekAcademyAction:
+            {
+                RequireWorld();
+                var shrekReq = ParseRequest(ExecuteShrekAcademyActionRequest.Parser, payload);
+                return [worlds.ShrekAcademy.Execute(_boundAccountId, shrekReq, payload)];
             }
             case (CommandId)169:
                 RequireWorld();return [dungeon.GuildWar.GetState(_boundAccountId,ParseRequest(GuildWarStateRequest.Parser, payload))];
@@ -819,6 +870,10 @@ public sealed class GatewaySession
                 RequireWorld(); return [worlds.Forbidden.Execute(_boundAccountId, ParseRequest(ExecuteForbiddenLandActionRequest.Parser, payload))];
             case CommandId.StartForbiddenLandBattle:
                 RequireWorld(); return [worlds.Forbidden.StartBattle(_boundAccountId, ParseRequest(StartForbiddenLandBattleRequest.Parser, payload))];
+            case CommandId.ListForbiddenLandRankings:
+                RequireWorld(); return [worlds.Forbidden.ListRankings(_boundAccountId, ParseRequest(ListForbiddenLandRankingsRequest.Parser, payload))];
+            case CommandId.StartFriendlyBattle:
+                RequireWorld(); return [worlds.FriendlyBattle.Start(_boundAccountId, ParseRequest(StartFriendlyBattleRequest.Parser, payload))];
             case CommandId.ChangeSoulToolPlacement:
                 RequireWorld();return [worlds.SoulTools.ChangePlacement(_boundAccountId,ParseRequest(ChangeSoulToolPlacementRequest.Parser, payload))];
             case CommandId.StrengthenSoulTool:
@@ -1052,6 +1107,8 @@ public sealed class GatewaySession
                     new GetHomeActivityDetailRequest { ActivityId = SourceMineService.ActivityId, WindowId = SourceMineService.WindowId }.ToByteArray()))
                     throw new CommandRejectedException(ResultCode.BadPayload, "Source-mine154 requires its exact canonical activity/window wire.");
                 FestivalActivityService.ValidateDetailWire(activityDetail, payload);
+                LuckyCarnivalService.ValidateDetailWire(activityDetail, payload);
+                WeekTargetService.ValidateDetailWire(activityDetail, payload);
                 return [activityDetail.ActivityId == SevenDayRebateService.ActivityId
                     ? worlds.SevenDayRebate.GetDetail(_boundAccountId, activityDetail) : activityDetail.ActivityId == SourceMineService.ActivityId
                     ? worlds.SourceMine.GetDetail(_boundAccountId, activityDetail) : activityDetail.ActivityId == SignInService.ActivityId
@@ -1060,7 +1117,9 @@ public sealed class GatewaySession
                     ? worlds.SausageFeast.GetDetail(_boundAccountId, activityDetail) : activityDetail.ActivityId == NightMarketService.ActivityId
                     ? worlds.NightMarket.GetDetail(_boundAccountId, activityDetail) : activityDetail.ActivityId == PrivilegeInvestmentService.ActivityId
                     ? worlds.PrivilegeInvestments.GetDetail(_boundAccountId, activityDetail) : activityDetail.ActivityId == FestivalActivityService.ActivityId
-                    ? worlds.FestivalActivity.GetDetail(_boundAccountId, activityDetail) : activityDetail.ActivityId==SixBoxDependencyService.ActivityId
+                    ? worlds.FestivalActivity.GetDetail(_boundAccountId, activityDetail) : activityDetail.ActivityId == LuckyCarnivalService.ActivityId
+                    ? worlds.LuckyCarnival.GetDetail(_boundAccountId, activityDetail) : activityDetail.ActivityId == WeekTargetService.ActivityId
+                    ? worlds.WeekTarget.GetDetail(_boundAccountId, activityDetail) : activityDetail.ActivityId==SixBoxDependencyService.ActivityId
                     ? worlds.Dependencies.GetNativeDetail(_boundAccountId,activityDetail) : worlds.LevelGifts.GetDetail(_boundAccountId, activityDetail)];
             case CommandId.PurchaseValueSaleOffer:
                 RequireWorld();
@@ -1106,6 +1165,8 @@ public sealed class GatewaySession
                 RequireWorld(); return [worlds.DivineWings.ConfirmLifecycle(_boundAccountId, ParseRequest(ConfirmDivineWingLifecycleRequest.Parser, payload))];
             case CommandId.DecomposeDivineWingGem:
                 RequireWorld(); return [worlds.DivineWings.DecomposeGem(_boundAccountId, ParseRequest(DecomposeDivineWingGemRequest.Parser, payload))];
+            case (CommandId)DivineWingService.ConvertGemCommand:
+                RequireWorld(); return [worlds.DivineWings.ConvertBagGemWire(_boundAccountId, payload)];
             case CommandId.ComposeHiddenWeapon:
                 RequireWorld();
                 return [worlds.HiddenWeapons.Compose(_boundAccountId, ParseRequest(ComposeHiddenWeaponRequest.Parser, payload))];
@@ -1144,6 +1205,8 @@ public sealed class GatewaySession
                     return [worlds.VoucherCampaigns.Execute(_boundAccountId, activityAction, payload)];
                 SignInAdvancedProtocol.ValidateWire(activityAction, payload);
                 PremiumRouletteService.ValidateWire(activityAction, payload);
+                LuckyCarnivalService.ValidateWire(activityAction, payload);
+                WeekTargetService.ValidateActionWire(activityAction, payload);
                 LevelGiftExchangeProtocol.ValidateWire(activityAction, payload);
                 LevelGiftDiamondProtocol.ValidateWire(activityAction, payload);
                 SausageFeastService.ValidateWire(activityAction, payload);
@@ -1158,7 +1221,9 @@ public sealed class GatewaySession
                     ? worlds.PremiumRoulette.Execute(_boundAccountId, activityAction) : activityAction.ActivityId == SausageFeastService.ActivityId
                     ? worlds.SausageFeast.Execute(_boundAccountId, activityAction) : activityAction.ActivityId == NightMarketService.ActivityId
                     ? worlds.NightMarket.Execute(_boundAccountId, activityAction) : activityAction.ActivityId == PrivilegeInvestmentService.ActivityId
-                    ? worlds.PrivilegeInvestments.Execute(_boundAccountId, activityAction) : worlds.LevelGifts.Execute(_boundAccountId, activityAction)];
+                    ? worlds.PrivilegeInvestments.Execute(_boundAccountId, activityAction) : activityAction.ActivityId == LuckyCarnivalService.ActivityId
+                    ? worlds.LuckyCarnival.Execute(_boundAccountId, activityAction) : activityAction.ActivityId == WeekTargetService.ActivityId
+                    ? worlds.WeekTarget.Execute(_boundAccountId, activityAction) : worlds.LevelGifts.Execute(_boundAccountId, activityAction)];
             case CommandId.GetTaskView:
                 RequireWorld();
                 _ = ParseRequest(GetTaskViewRequest.Parser, payload);
@@ -1396,7 +1461,25 @@ public sealed class GatewaySession
                 return [dungeon.MarkStoryViewed(_boundAccountId, ParseRequest(MarkDungeonStoryViewedRequest.Parser, payload))];
             case CommandId.StartDungeonBattle:
                 RequireWorld();
-                return [dungeon.StartBattle(_boundAccountId, ParseRequest(StartDungeonBattleRequest.Parser, payload))];
+                var battleReq = ParseRequest(StartDungeonBattleRequest.Parser, payload);
+                bool hasTeamBinding;
+                try
+                {
+                    hasTeamBinding = LocalEdition.PlayerActions.SeaTrialTeamWire.TryReadTeamBinding(battleReq, out _, out _);
+                }
+                catch (InvalidDataException error)
+                {
+                    throw new CommandRejectedException(ResultCode.BadPayload, error.Message);
+                }
+                if (hasTeamBinding)
+                {
+                    if (!SeaTrialService.IsStage(battleReq.StageId))
+                        throw new CommandRejectedException(ResultCode.BadPayload, "非海神试炼关卡不允许携带海神试炼组队绑定字段。");
+                    var teamReg = primaryWorlds.TryResolveZoneRegistry()
+                        ?? throw new CommandRejectedException(ResultCode.ActivityUnavailable, "海神试炼跨服组队需要启用跨服基础。");
+                    return [teamReg.CrossSeaTrialTeam.BattleOrClaim(_selectedZoneId, _boundAccountId, battleReq)];
+                }
+                return [dungeon.StartBattle(_boundAccountId, battleReq)];
             case CommandId.ClaimDungeonBox:
                 RequireWorld();
                 return [dungeon.ClaimBox(_boundAccountId, ParseRequest(ClaimDungeonBoxRequest.Parser, payload))];
@@ -1437,6 +1520,28 @@ public sealed class GatewaySession
             case (CommandId)258:
                 RequireWorld();
                 var featureView=ParseRequest(Dlhh.FeatureView.V1.GetFeatureViewRequest.Parser, payload);
+                if (featureView.Feature == ArenaService.LineupFeature)
+                    return [worlds.Arena.ReadBattleLineup(_boundAccountId, featureView, payload)];
+                if (featureView.Feature == DivineBlessing.Feature)
+                    return [worlds.BlessingView(_boundAccountId, featureView, payload)];
+                if (featureView.Feature == DivinityService.ExtendedFeatureName)
+                    return [worlds.Divinity.GetExtendedView(_boundAccountId, featureView)];
+                if (featureView.Feature == HeroMirrorService.BatchFeature)
+                    return [heroes.Mirror.BatchView(_boundAccountId, featureView, payload)];
+                if (featureView.Feature == DungeonService.MaterialDropFeature)
+                    return [dungeon.MaterialDrops(_boundAccountId, featureView, payload)];
+                if (featureView.Feature == DungeonService.SweepReceiptFeature)
+                    return [dungeon.SweepReceipt(_boundAccountId, featureView, payload)];
+                if (featureView.Feature == PartnerRecoveryService.BatchFeature)
+                    return [heroes.Recovery.BatchView(_boundAccountId, featureView, payload)];
+                if (featureView.Feature == WanFaQuickEntriesService.Feature)
+                    return [WanFaQuickEntriesService.GetView(worlds, dungeon, clock, _selectedZoneId, _boundAccountId, featureView, payload)];
+                if (featureView.Feature == HeroAwakeningService.ResetFeature)
+                    return [heroes.Awakening.ResetView(_boundAccountId, featureView, payload)];
+                if (featureView.Feature == SoulWeaponService.SyncMirrorFeature)
+                    return [worlds.SoulWeapons.SyncMirrorPreview(_boundAccountId, featureView, payload)];
+                if (featureView.Feature == SoulToolService.OneKeyFeature)
+                    return [worlds.SoulTools.OneKeyView(_boundAccountId, featureView, payload)];
                 if (featureView.Feature == SixBoxDependencyService.Feature && featureView.View == "wonderland")
                 {
                     SixBoxDependencyService.ValidateWorkshopViewWire(featureView, payload);
@@ -1474,6 +1579,16 @@ public sealed class GatewaySession
                         throw new CommandRejectedException(ResultCode.BadPayload, "Zero-purchase view requires canonical main protobuf.");
                     return [worlds.ZeroPurchase.Get(_boundAccountId, featureView)];
                 }
+                if (featureView.Feature == TianMaRacingService.Feature)
+                {
+                    var tianMaView = worlds.TianMaRacing.GetView(_boundAccountId, featureView, payload);
+                    if (featureView.View == "state")
+                    {
+                        _tianMaRacingWatched = true;
+                        _lastTianMaRacingPush = worlds.TianMaRacing.ObserveCursor(_boundAccountId);
+                    }
+                    return [tianMaView];
+                }
                 if (featureView.Feature == FunAnswerService.Feature) return [worlds.FunAnswer.Get(_boundAccountId, featureView)];
                 if (featureView.Feature == CrossServerHegemonyCatalog.FeatureName)
                 {
@@ -1484,12 +1599,22 @@ public sealed class GatewaySession
                 if(featureView.Feature==PartnerStarService.Feature)return [heroes.Stars.GetView(_boundAccountId,featureView)];
                 if(featureView.Feature==TitleAcquisitionService.Feature)return [worlds.TitleSources.GetView(_boundAccountId,featureView)];
                 if(featureView.Feature==SourceSalesService.Feature)return [worlds.Sales.GetView(_boundAccountId,featureView)];
+                if (featureView.Feature == MedalShopService.Feature) return [worlds.MedalShop.GetView(_boundAccountId, featureView, payload)];
+                if (featureView.Feature == ScopedPurchaseLimitService.Feature) return [worlds.ScopedLimits.GetView(_boundAccountId, featureView, payload)];
+                if(featureView.Feature==LocalEdition.PlayerActions.SeaTrialTeamWire.Feature)
+                {
+                    var teamReg = primaryWorlds.TryResolveZoneRegistry()
+                        ?? throw new CommandRejectedException(ResultCode.ActivityUnavailable, "海神试炼跨服组队需要启用跨服基础。");
+                    return [teamReg.CrossSeaTrialTeam.GetView(_selectedZoneId, _boundAccountId, featureView)];
+                }
                 return [featureView.Feature==SixBoxDependencyService.Feature?worlds.Dependencies.GetView(_boundAccountId,featureView):dungeon.Beasts.GetView(_boundAccountId,featureView)];
             case (CommandId)259:
                 RequireWorld();
                 var featureAction=ParseRequest(Dlhh.FeatureView.V1.ExecuteFeatureActionRequest.Parser, payload);
                 if (featureAction.Feature == DungeonService.FoeFeature)
                     return [dungeon.StartFoeBattle(_boundAccountId,featureAction,payload)];
+                if (featureAction.Feature == HeroAwakeningService.ResetFeature)
+                    return [heroes.Awakening.Reset(_boundAccountId, featureAction, payload)];
                 if (featureAction.Feature == SixBoxDependencyService.Feature && featureAction.Action is "exchange-protection" or "occult-batch")
                 {
                     SixBoxDependencyService.ValidateWorkshopWire(featureAction, payload);
@@ -1525,6 +1650,14 @@ public sealed class GatewaySession
                     ZeroPurchaseService.ValidateWire(featureAction, payload);
                     return [worlds.ZeroPurchase.Execute(_boundAccountId, featureAction)];
                 }
+                if (featureAction.Feature == TianMaRacingService.Feature)
+                {
+                    var (tianMaReply, tianMaReplayed) = worlds.TianMaRacing.ExecuteDetailed(_boundAccountId, featureAction, payload);
+                    _tianMaRacingWatched = true;
+                    if (!tianMaReplayed)
+                        _lastTianMaRacingPush = worlds.TianMaRacing.ObserveCursor(_boundAccountId, useOwnActionSequence: true);
+                    return [tianMaReply];
+                }
                 if (featureAction.Feature == FunAnswerService.Feature)
                 {
                     FunAnswerService.ValidateWire(featureAction, payload);
@@ -1542,9 +1675,21 @@ public sealed class GatewaySession
                 }
                 if(featureAction.Feature=="large-pve" && WorldBossService.IsAction(featureAction.Action))return [dungeon.WorldBosses.Execute(_boundAccountId,featureAction)];
                 if(featureAction.Feature==PartnerStarService.Feature)return [heroes.Stars.Execute(_boundAccountId,featureAction)];
+                if(featureAction.Feature==SoulWeaponService.CastUpgradeFeature)return [worlds.SoulWeapons.CastUpgrade(_boundAccountId,featureAction,payload)];
+                if(featureAction.Feature==SoulWeaponService.SyncMirrorFeature)return [worlds.SoulWeapons.SyncMirrorConfirm(_boundAccountId,featureAction,payload)];
+                if(featureAction.Feature==SoulSpiritService.BatchFeature)return [heroes.SoulSpirit.ExecuteBatch(_boundAccountId,featureAction,payload)];
                 if(featureAction.Feature==TitleAcquisitionService.Feature)return [worlds.TitleSources.Execute(_boundAccountId,featureAction)];
+                if (featureAction.Feature == MedalShopService.Feature) return [worlds.MedalShop.Execute(_boundAccountId, featureAction, payload)];
                 if(featureAction.Feature==PartnerDevelopmentService.SalePreviewFeature)return [heroes.Partners.PreviewSale(_boundAccountId,featureAction)];
                 if(featureAction.Feature==SourceSalesService.Feature)return [worlds.Sales.SellWingGems(_boundAccountId,featureAction)];
+                if (featureAction.Feature == DivineWingService.GemConvertFeature) return [worlds.DivineWings.ConvertBagGem(_boundAccountId, featureAction, payload)];
+                if (featureAction.Feature == DressService.StrengthenAllFeature) return [worlds.Dresses.StrengthenAll(_boundAccountId, featureAction, payload)];
+                if(featureAction.Feature==LocalEdition.PlayerActions.SeaTrialTeamWire.Feature)
+                {
+                    var teamReg = primaryWorlds.TryResolveZoneRegistry()
+                        ?? throw new CommandRejectedException(ResultCode.ActivityUnavailable, "海神试炼跨服组队需要启用跨服基础。");
+                    return [teamReg.CrossSeaTrialTeam.ExecuteAction(_selectedZoneId, _boundAccountId, featureAction)];
+                }
                 return [featureAction.Feature==SixBoxDependencyService.Feature?worlds.Dependencies.Execute(_boundAccountId,featureAction):dungeon.Beasts.Execute(_boundAccountId,featureAction)];
             case CommandId.BreakthroughHero:
                 RequireWorld();
@@ -1615,7 +1760,7 @@ public sealed class GatewaySession
             case CommandId.ExecuteGrowthAction:
                 RequireWorld();
                 var growthAction=ParseRequest(ExecuteGrowthActionRequest.Parser, payload);
-                if((uint)growthAction.Action is >=10 and <=17)return [heroes.HeartMethods.Execute(_boundAccountId,growthAction)];
+                if((uint)growthAction.Action is (>=10 and <=17) or (uint)HeartMethodService.AutoWashAction or (uint)HeartMethodService.ResetAction)return [heroes.HeartMethods.Execute(_boundAccountId,growthAction)];
                 if(growthAction.Action==GrowthAction.SoulCoreBuyShopOffer){var quote=ReadCoreGeneration(payload,1);return [worlds.SoulCore.Execute(_boundAccountId,ParseRequest(ExecuteGrowthActionRequest.Parser,quote.Original),quote.Generation)];}
                 return [worlds.SoulCore.Execute(_boundAccountId,growthAction)];
             case CommandId.ListSoulCoreRankings:
@@ -1778,7 +1923,9 @@ public sealed class GatewaySession
         _lastGodKing = null; _lastGodKingPoll = null;
         _lastGroupDupInvites = null;
         _lastLuckyDrawPoll = null;
-        _lastTemporaryVipProfile = null; _timedDressCapable = false; _lastTimedDressSequence = null; _lastTimedDressPollVersion = null; _lastLuckyDrawHome = null; _lastMailboxSync = null; _lastMailboxPoll = null;
+        _lastTemporaryVipProfile = null; _timedDressCapable = false; _lastTimedDressSequence = null; _lastTimedDressPollVersion = null; _lastLuckyDrawHome = null; _lastMailboxSync = null; _lastMailboxPoll = null; _mailPushSnapshotId = 0;
+        _lastHorseRacingPush = null; _horseRacingWatched = false;
+        _lastTianMaRacingPush = null; _tianMaRacingWatched = false;
     }
 
     private void ClearGroupDupSession()

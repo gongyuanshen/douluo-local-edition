@@ -18,20 +18,24 @@ public sealed partial class ForbiddenService
         var friends = new ForbiddenFriendService(store, clock, catalogRoot);
         var result = new ListForbiddenLandPatrolFriendsResponse();
         foreach (var target in data.Accounts.Where(row => row.World is not null && ForbiddenFriendService.AreFriends(data, accountId, row.AccountId)).OrderBy(row => row.AccountId))
-        {
-            var friend = new ForbiddenLandPatrolFriend { Player = friends.Summary(data, target.AccountId) };
-            if (target.Forbidden is { Opened: true } progress)
-            foreach (var visible in EnterWorldResponse.Parser.ParseFrom(target.World).ForbiddenLand.Baseline.PatrolLands)
-            {
-                var binding = LandBinding(target.AccountId, PatrolLand(progress, visible.LandId)) with { AccountId = accountId, TargetAccountId = target.AccountId };
-                friend.Lands.Add(ForbiddenProtocol.WithBinding(visible, binding));
-            }
-            result.Friends.Add(friend);
-        }
+            result.Friends.Add(BuildPatrolFriendSnapshot(data, accountId, target, friends));
         return result;
     }
 
-    private void AssistPatrol(SaveData data, AccountRecord helper, EnterWorldResponse helperWorld, OperateForbiddenLandPatrol request,
+    internal ForbiddenLandPatrolFriend BuildPatrolFriendSnapshot(SaveData data, ulong helperAccountId, AccountRecord target, ForbiddenFriendService? friends = null)
+    {
+        friends ??= new ForbiddenFriendService(store, clock, catalogRoot);
+        var friend = new ForbiddenLandPatrolFriend { Player = friends.Summary(data, target.AccountId) };
+        if (target.Forbidden is { Opened: true } progress)
+            foreach (var visible in EnterWorldResponse.Parser.ParseFrom(target.World).ForbiddenLand.Baseline.PatrolLands)
+            {
+                var binding = LandBinding(target.AccountId, PatrolLand(progress, visible.LandId)) with { AccountId = helperAccountId, TargetAccountId = target.AccountId };
+                friend.Lands.Add(ForbiddenProtocol.WithBinding(visible, binding));
+            }
+        return friend;
+    }
+
+    private ForbiddenAssistReceiptRule? AssistPatrol(SaveData data, AccountRecord helper, EnterWorldResponse helperWorld, OperateForbiddenLandPatrol request,
         ForbiddenBusinessBinding expected, List<ResourceRewardSummary> acquired, List<ForbiddenAffectedAccount> affected)
     {
         if (helperWorld.Profile.Baseline.Role.Level < 32 || !ForbiddenFriendService.AreFriends(data, helper.AccountId, request.TargetPlayerId))
@@ -46,19 +50,28 @@ public sealed partial class ForbiddenService
             throw new CommandRejectedException(ResultCode.RequestConflict, "The exact live friend job/epoch/treasure was consumed, ended or replaced.");
         if (now < job.AccountedThroughMs) throw new InvalidDataException("Patrol assistance server clock moved backwards.");
         var state = helperWorld.ForbiddenLand.Baseline;
-        if (state.PatrolAssistsUsed >= 5)
-            throw new CommandRejectedException(ResultCode.ShopPurchaseLimit, "Today's5 actual successful patrol assists are exhausted.");
+        if (state.PatrolAssistsUsed >= assistConfig.DailyAssistLimit)
+            throw new CommandRejectedException(ResultCode.ShopPurchaseLimit, $"Today's {assistConfig.DailyAssistLimit} actual successful patrol assists are exhausted.");
         var before = Copy(owner); var world = EnterWorldResponse.Parser.ParseFrom(owner.World);
         ResourceRecovery.Settle(world, clock.GetUtcNow()); SettleDay(progress, world);
-        _ = rewards.Grant(owner, world, clock.GetUtcNow(), [ForbiddenCatalog.Reward(8, 0, 2)]);
+        _ = rewards.Grant(owner, world, clock.GetUtcNow(), [assistConfig.OwnerRewardSummary()]);
         job.Treasure = job.Treasure with { Consumed = true };
-        job.Events.Add(new ForbiddenLandPatrolEvent { EventId = 2, OccurredAtMs = checked((ulong)now), RewardType = 8, Quantity = 2,
-            HelperName = helperWorld.Profile.Baseline.Role.Name, RewardMultiplier = 1 });
+        job.Events.Add(new ForbiddenLandPatrolEvent
+        {
+            EventId = assistConfig.AssistEventId,
+            OccurredAtMs = checked((ulong)now),
+            RewardType = assistConfig.OwnerReward.RewardType,
+            Quantity = checked((uint)assistConfig.OwnerReward.Quantity),
+            HelperName = helperWorld.Profile.Baseline.Role.Name,
+            RewardMultiplier = 1
+        });
         land.Epoch = checked(land.Epoch + 1); progress.StateVersion = checked(progress.StateVersion + 1);
         var sequence = progress.NextOperationSequence; progress.NextOperationSequence = checked(sequence + 1);
         Bind(owner, world); owner.World = world.ToByteArray(); affected.Add(new(sequence, before, Copy(owner)));
-        state.PatrolAssistsUsed = checked(state.PatrolAssistsUsed + 1); state.PatrolAssistsRemaining = 5 - state.PatrolAssistsUsed;
-        acquired.Add(ForbiddenCatalog.Reward(95, 0, 2));
+        state.PatrolAssistsUsed = checked(state.PatrolAssistsUsed + 1);
+        state.PatrolAssistsRemaining = assistConfig.DailyAssistLimit - state.PatrolAssistsUsed;
+        acquired.Add(assistConfig.HelperRewardSummary());
         DailyTaskService.Record(helper, DailyTaskService.PatrolAssistCounter, 1);
+        return recordAssistRule ? assistConfig.ToReceiptRule() : null;
     }
 }

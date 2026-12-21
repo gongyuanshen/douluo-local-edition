@@ -16,7 +16,7 @@ public static class CrossDragonBotFillMigration
         if (FormationReceiptPolicy.Hash(bytes) != expectedSha256 || at <= 0)
             throw new InvalidDataException("Cross DragonLegend robot fill activation requires the explicit current Zone 1 save SHA256 and a positive clock.");
 
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         FormationReceiptPolicy.RequireCurrent(before);
         var foundation = before.FormationReceiptAudit?.CrossFoundation
@@ -37,7 +37,7 @@ public static class CrossDragonBotFillMigration
 
         var saveDir = Path.GetDirectoryName(path)!;
         var secondary = foundation.Zones.Where(z => z.ZoneId >= 2).OrderBy(z => z.ZoneId)
-            .Select(z => (Entry: z, Store: LocalStore.Open(Path.GetFullPath(Path.Combine(saveDir, z.RelativeSavePath))))).ToList();
+            .Select(z => (Entry: z, Store: MigrationStoreLoader.OpenForMigration(Path.GetFullPath(Path.Combine(saveDir, z.RelativeSavePath)), now))).ToList();
         CrossP3bMigrationCommon.EnsureNoDueAcrossZones(before, secondary, now, "CrossDragonLegend robot fill");
 
         var backupDir = Path.Combine(saveDir, "backups", "cross-dragon-bot-fill");

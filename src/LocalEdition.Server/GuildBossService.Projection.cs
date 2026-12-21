@@ -41,7 +41,7 @@ public sealed partial class GuildBossService
     {
         eventId??=Event(now);var state=Require(data);var day=GuildBossRewardService.BusinessDay(eventId);var midnight=new DateTimeOffset(DateOnly.ParseExact(day,"yyyy-MM-dd").ToDateTime(TimeOnly.MinValue),TimeSpan.FromHours(8));
         var boss=catalog.Value.Boss(GuildBossCatalog.SelectBoss(day,Convert.FromHexString(state.SeedHex)));var player=state.Accounts.GetValueOrDefault(id)?.GetValueOrDefault(day);var purchased=player?.Purchased??0;var used=player?.Attempts??0;
-        var guild=expected.GuildId==0?null:data.Guilds!.Guilds[expected.GuildId];var ranks=guild is null?[]:Ranks(data,expected.GuildId,day);var member=ranks.SingleOrDefault(row=>row.PlayerId==id);
+        var guild=expected.GuildId==0?null:data.Guilds!.Guilds[expected.GuildId];var ranks=guild is null?[]:Ranks(data,expected.GuildId,day,now);var member=ranks.SingleOrDefault(row=>row.PlayerId==id);
         var result=new GuildBossState {Window=new() {EventId=eventId,OpensAtMs=(ulong)midnight.AddHours(6).ToUnixTimeMilliseconds(),ClosesAtMs=(ulong)midnight.AddHours(22).ToUnixTimeMilliseconds(),SettlesAtMs=(ulong)midnight.AddHours(22.5).ToUnixTimeMilliseconds()},
             BossDefinitionId=boss.Id,BossVisualId=boss.DisplayId,BossColor=boss.Color,BossName=boss.Name,MaximumHp=boss.MaximumHp,RemainingHp=boss.MaximumHp,
             AttackOpen=expected.GuildId!=0 && eventId==Event(now) && Open(now),ServerTimeMs=(ulong)now.ToUnixTimeMilliseconds(),PageClosesAtMs=(ulong)midnight.AddDays(1).ToUnixTimeMilliseconds(),RewardClaimed=claimed,
@@ -51,7 +51,7 @@ public sealed partial class GuildBossService
         result.RankRewards.Add(catalog.Value.RankRewards.Select(row=>new GuildRankRewardRule {MinimumRank=row.MinimumRank,MaximumRank=row.MaximumRank,Rewards={row.Rewards.Select(reward=>reward.Clone())}}));
         return GuildBossRewardEventsProtocol.Bind(GuildProtocol.Bind(result,expected),id,data.GuildBossRewards is not null,GuildBossRewardService.Pending(data,id));
     }
-    private static GuildBossMemberRankEntry[] Ranks(SaveData data,ulong guild,string day)
+    private static GuildBossMemberRankEntry[] Ranks(SaveData data,ulong guild,string day,DateTimeOffset now)
     {
         var attacks=Receipts(data).Where(row=>row.Command==167 && row.Expected.GuildId==guild && row.BusinessDay==day)
             .ToLookup(row=>(row.AccountId,row.Expected.MembershipGeneration));
@@ -65,6 +65,7 @@ public sealed partial class GuildBossService
             if(!accounts.TryGetValue(row.Id,out var account))throw Reject(ResultCode.InvalidCredentials,"World account is absent from the save.");
             var entry=ReadRankIdentity(account);
             entry.Damage=attacks[row.Key].Aggregate(0UL,(sum,receipt)=>checked(sum+receipt.Damage));
+            RankingTitleProtocol.Bind(entry,TitleService.RankingTitleId(data,account,now));
             return entry;
         }).OrderByDescending(entry=>entry.Damage).Select((entry,index)=>{entry.Rank=checked((uint)index+1);return entry;}).ToArray();
     }

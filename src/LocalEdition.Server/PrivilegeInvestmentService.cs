@@ -4,16 +4,23 @@ using DLHH.Protocol.Boot.V1;
 using DLHH.Protocol.Resource.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
+using LocalEdition.PlayerActions;
 
 namespace LocalEdition.Server;
 
-public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clock,string catalogRoot)
+public sealed class PrivilegeInvestmentService(
+    LocalStore store,
+    TimeProvider clock,
+    string catalogRoot,
+    SourceMinePrivilegeConfig? extConfig = null)
 {
     public const string Version = PrivilegeInvestmentCatalog.Version;
     public const string SourceSha256 = PrivilegeInvestmentCatalog.SourceSha256;
     public const ulong ActivityId = 8000000000000042;
     public const uint WindowId = 1;
     private readonly Lazy<AcquisitionRewards> rewards = new(() => new(catalogRoot));
+    private readonly SourceMinePrivilegeConfig _extConfig = extConfig ?? SourceMinePrivilegeConfig.Load(catalogRoot);
+    internal SourceMinePrivilegeConfig Config => _extConfig;
     private static PrivilegeInvestmentCatalog Catalog => PrivilegeInvestmentCatalog.Shared;
 
     public GetHomeActivityDetailResponse GetDetail(ulong owner,GetHomeActivityDetailRequest request)
@@ -24,7 +31,7 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
         {
             var now=clock.GetUtcNow();var activation=Require(data,now);
             var account=WorldService.RequireAccount(data,owner);var world=WorldService.ReadSavedWorld(account);
-            return new GetHomeActivityDetailResponse {PrivilegeInvestment=Project(account,world,activation.AtMs,now)};
+            return new GetHomeActivityDetailResponse {PrivilegeInvestment=Project(account,world,activation.AtMs,now,_extConfig)};
         });
     }
     public ExecuteActivityActionResponse Execute(ulong owner,ExecuteActivityActionRequest request)
@@ -42,7 +49,7 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
             var account=WorldService.RequireAccount(data,owner);var world=WorldService.ReadSavedWorld(account);
             ResourceRecovery.Settle(world,now);
             var result=ExecuteActivityActionResponse.Parser.ParseFrom(saved.Response);
-            rewards.Value.Reconcile(result.Grant,world);result.PrivilegeInvestment=Project(account,world,activation.AtMs,now);
+            rewards.Value.Reconcile(result.Grant,world);result.PrivilegeInvestment=Project(account,world,activation.AtMs,now,_extConfig);
             result.Replayed=true;return result;
         },data =>
         {
@@ -50,32 +57,37 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
             var account=WorldService.RequireAccount(data,owner);var world=WorldService.ReadSavedWorld(account);
             ResourceRecovery.Settle(world,now);
             var before=Clone(account);before.World=world.ToByteArray();
+            var isCustom = !_extConfig.IsDefaultPrivilegePolicy;
             var fact=new PrivilegeInvestmentTransaction(SourceSha256,activation.AtMs,JsonSerializer.SerializeToUtf8Bytes(before),
                 data.Guilds?.NextSequence??0,data.GuildEconomy?.NextSequence??0,data.GuildResearch?.NextSequence??0,data.GuildDungeon?.NextSequence??0,
                 data.GuildDungeonChapterRewards?.NextSequence??0,data.GuildDungeonTreasure?.NextSequence??0,
-                data.GuildBoss?.NextSequence??0,data.GuildBossRewards?.NextSequence??0,GuildWarIncome.Current(data));
-            var grant=Apply(account,world,request,activation.AtMs,now);
+                data.GuildBoss?.NextSequence??0,data.GuildBossRewards?.NextSequence??0,GuildWarIncome.Current(data),
+                isCustom ? _extConfig.Tier1Cost : null,
+                isCustom ? _extConfig.Tier2Cost : null,
+                isCustom && _extConfig.AllowCycleReset);
+            var grant=Apply(account,world,request,activation.AtMs,now,_extConfig);
             var result=new ExecuteActivityActionResponse {OpId=request.OpId,ActivityId=ActivityId,WindowId=WindowId,
                 ActionKind=request.ActionKind,ActionId=request.ActionId,TargetType=request.TargetType,ActionCount=1,
-                Grant=grant,PrivilegeInvestment=Project(account,world,activation.AtMs,now)};
+                Grant=grant,PrivilegeInvestment=Project(account,world,activation.AtMs,now,_extConfig)};
             var record=new OperationRecord {ReceiptFormat=Version,RequestSha256=hash,CommittedAtMs=now.ToUnixTimeMilliseconds(),
                 ResourceRuleVersion=BanxiaResourceCatalog.Version,ResourceSourceSha256=BanxiaResourceCatalog.ManifestSha256,
                 Response=result.ToByteArray(),PrivilegeInvestmentTransaction=fact};
             ValidateOperation(record,key,179);
-            RefreshHome(data,world,now);account.World=world.ToByteArray();data.Operations.Add(key,record);store.RegisterFinalReceipt(data,key,record);
+            RefreshHome(data,world,now,_extConfig);account.World=world.ToByteArray();data.Operations.Add(key,record);store.RegisterFinalReceipt(data,key,record);
             return result;
         });
     }
-    private ResourceGrantCommit Apply(AccountRecord account,EnterWorldResponse world,ExecuteActivityActionRequest request,long opening,DateTimeOffset now)
+    private ResourceGrantCommit Apply(AccountRecord account,EnterWorldResponse world,ExecuteActivityActionRequest request,long opening,DateTimeOffset now,SourceMinePrivilegeConfig? ext = null)
     {
-        Change(account,world,request,opening,now);
+        Change(account,world,request,opening,now,ext);
         var tier=account.PrivilegeInvestment!.Tiers.Single(row=>row.TierId==request.TargetType);
         var rows=request.ActionKind==ActivityActionKind.PrivilegeInvestmentActivate ? Array.Empty<ResourceRewardSummary>() :
             Catalog.Rewards(request.TargetType,request.ActionId,tier.Multiplier);
         rewards.Value.Validate(rows);return rewards.Value.Grant(account,world,now,rows);
     }
-    private static void Change(AccountRecord account,EnterWorldResponse world,ExecuteActivityActionRequest request,long opening,DateTimeOffset now)
+    private static void Change(AccountRecord account,EnterWorldResponse world,ExecuteActivityActionRequest request,long opening,DateTimeOffset now,SourceMinePrivilegeConfig? ext = null)
     {
+        var cfg = ext ?? SourceMinePrivilegeConfig.Embedded;
         var at=now.ToUnixTimeMilliseconds();
         if(at<opening) throw new InvalidDataException("Privilege investment clock predates explicit activation.");
         var state=account.PrivilegeInvestment;
@@ -84,12 +96,17 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
         var tier=state?.Tiers.SingleOrDefault(row=>row.TierId==request.TargetType);
         if(request.ActionKind==ActivityActionKind.PrivilegeInvestmentActivate)
         {
-            if(tier is not null) throw Reject(ResultCode.ActivityUnavailable,"该档特权投资终身只能激活一次。");
+            if(tier is not null)
+            {
+                if(!cfg.AllowCycleReset)
+                    throw Reject(ResultCode.ActivityUnavailable,"该档特权投资终身只能激活一次。");
+                if(tier.ClaimedDays.Count<7)
+                    throw Reject(ResultCode.ActivityUnavailable,"斗罗，投资进行中，不可重复激活。");
+            }
             if(world.Profile.Baseline.VipLevel<MinimumVip(request.TargetType)) throw Reject(ResultCode.ActivityUnavailable,"VIP等级不足。");
-            var stack=world.Inventory.Baseline.Items.SingleOrDefault(row=>row.ItemId==64077);
-            if(stack is null||stack.Quantity<1) throw Reject(ResultCode.ActivityUnavailable,"投资激活券不足。");
-            stack.Quantity--;if(stack.Quantity==0) world.Inventory.Baseline.Items.Remove(stack);
+            DebitActivationCost(world, cfg.CostForTier(request.TargetType));
             state??=new(SourceSha256,opening,[]);account.PrivilegeInvestment=state;
+            if(tier is not null) state.Tiers.Remove(tier);
             state.Tiers.Add(new(request.TargetType,at,Multiplier(opening,now),[]));state.Tiers.Sort((a,b)=>a.TierId.CompareTo(b.TierId));
         }
         else
@@ -99,18 +116,57 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
             tier.ClaimedDays.Add(request.ActionId);tier.ClaimedDays.Sort();
         }
     }
-    private static PrivilegeInvestmentDetail Project(AccountRecord account,EnterWorldResponse world,long opening,DateTimeOffset now)
+    private static ulong ActivationBalanceOf(EnterWorldResponse world, PrivilegeInvestmentCostSnapshot cost)
     {
+        if(cost.RewardType==4u)
+            return world.Inventory.Baseline.Items.SingleOrDefault(row=>row.ItemId==cost.DefinitionId)?.Quantity??0uL;
+        var walletId = AcquisitionRewards.WalletCurrencyId(cost.RewardType);
+        return walletId==0u ? 0uL : (world.Wallet.Baseline.Currencies.SingleOrDefault(row=>row.CurrencyId==walletId)?.Balance??0uL);
+    }
+    private static void DebitActivationCost(EnterWorldResponse world, PrivilegeInvestmentCostSnapshot cost)
+    {
+        if(cost.RewardType==4u)
+        {
+            var stack=world.Inventory.Baseline.Items.SingleOrDefault(row=>row.ItemId==cost.DefinitionId);
+            if(stack is null||stack.Quantity<cost.Quantity)
+                throw Reject(ResultCode.ActivityUnavailable, cost.DefinitionId==64077u ? "投资激活券不足。" : "投资激活消耗道具不足。");
+            stack.Quantity=checked(stack.Quantity-cost.Quantity);
+            if(stack.Quantity==0) world.Inventory.Baseline.Items.Remove(stack);
+            return;
+        }
+        var walletId = AcquisitionRewards.WalletCurrencyId(cost.RewardType);
+        if(walletId==0u) throw new InvalidDataException($"Unsupported privilege investment cost currency {cost.RewardType}.");
+        var bal = world.Wallet.Baseline.Currencies.SingleOrDefault(row=>row.CurrencyId==walletId);
+        if(bal is null||bal.Balance<cost.Quantity)
+            throw Reject(ResultCode.ActivityUnavailable,"投资激活消耗货币不足。");
+        bal.Balance=checked(bal.Balance-cost.Quantity);
+    }
+    private static PrivilegeInvestmentDetail Project(AccountRecord account,EnterWorldResponse world,long opening,DateTimeOffset now,SourceMinePrivilegeConfig? ext = null)
+    {
+        var cfg = ext ?? SourceMinePrivilegeConfig.Embedded;
+        var primaryCost = cfg.Tier1Cost;
         var result=new PrivilegeInvestmentDetail {ActivityId=ActivityId,WindowId=WindowId,StartsAtMs=checked((ulong)opening),
-            EndsAtMs=0,ActivationCost=new RechargeEventReward {RewardType=4,DefinitionId=64077,Quantity=1},
-            ActivationBalance=world.Inventory.Baseline.Items.SingleOrDefault(row=>row.ItemId==64077)?.Quantity??0,
+            EndsAtMs=0,ActivationCost=new RechargeEventReward {RewardType=primaryCost.RewardType,DefinitionId=primaryCost.DefinitionId,Quantity=primaryCost.Quantity},
+            ActivationBalance=ActivationBalanceOf(world,primaryCost),
             VipLevel=world.Profile.Baseline.VipLevel};
         for(uint id=1;id<=2;id++)
         {
             var state=account.PrivilegeInvestment?.Tiers.SingleOrDefault(row=>row.TierId==id);
             var current=state is null?0:CurrentDay(state.ActivatedAtMs,now);var multiplier=state?.Multiplier??Multiplier(opening,now);
+            var tierCost = cfg.CostForTier(id);
+            var tierBalance = ActivationBalanceOf(world, tierCost);
+            var canStart = state is null || (cfg.AllowCycleReset && state.ClaimedDays.Count>=7);
             var tier=new PrivilegeInvestmentTier {TierId=id,MinimumVip=MinimumVip(id),ActivatedAtMs=checked((ulong)(state?.ActivatedAtMs??0)),
-                CurrentDay=current,Doubled=multiplier==2,Activatable=state is null&&result.VipLevel>=MinimumVip(id)&&result.ActivationBalance>=1};
+                CurrentDay=current,Doubled=multiplier==2,Activatable=canStart&&result.VipLevel>=MinimumVip(id)&&tierBalance>=tierCost.Quantity};
+            if(tierCost!=primaryCost||!SourceMinePrivilegeConfig.IsDefaultCost(tierCost))
+            {
+                SourceMinePrivilegeWire.WriteTierActivationCost(tier, new RechargeEventReward
+                {
+                    RewardType = tierCost.RewardType,
+                    DefinitionId = tierCost.DefinitionId,
+                    Quantity = tierCost.Quantity
+                });
+            }
             for(uint day=1;day<=7;day++) tier.Days.Add(new PrivilegeInvestmentDay {Day=day,
                 Claimed=state?.ClaimedDays.Contains(day)==true,Claimable=current>=day&&state?.ClaimedDays.Contains(day)==false,
                 Rewards={Catalog.Rewards(id,day,multiplier).Select(PrivilegeInvestmentCatalog.Project)}});
@@ -118,12 +174,15 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
         }
         return result;
     }
-    public static void RefreshHome(SaveData data,EnterWorldResponse world,DateTimeOffset now)
+    public static void RefreshHome(SaveData data,EnterWorldResponse world,DateTimeOffset now) =>
+        RefreshHome(data,world,now,null);
+
+    public static void RefreshHome(SaveData data,EnterWorldResponse world,DateTimeOffset now,SourceMinePrivilegeConfig? ext)
     {
         if(data.FormationReceiptAudit?.NightMarketVouchers is null)return;
         var activation=Require(data,now);
         var account=WorldService.RequireAccount(data,world.Profile.Baseline.Role.PlayerId);
-        var detail=Project(account,world,activation.AtMs,now);
+        var detail=Project(account,world,activation.AtMs,now,ext);
         var home=world.Home.Baseline;
         var entry=home.Activities.SingleOrDefault(row=>row.DefinitionId==42);
         if(entry is not null&&entry.ActivityId!=ActivityId)throw new InvalidDataException("Home definition42 belongs to another activity.");
@@ -151,6 +210,16 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
     private static ExecuteActivityActionRequest Request(ByteString id,ActivityActionKind kind,uint day,uint tier)=>new()
         {OpId=id,ActivityId=ActivityId,WindowId=WindowId,ActionKind=kind,ActionId=day,TargetType=tier,Quantity=1};
     public static bool IsReceipt(OperationRecord record)=>record.ReceiptFormat==Version||record.PrivilegeInvestmentTransaction is not null;
+    private static SourceMinePrivilegeConfig ConfigFromReceipt(PrivilegeInvestmentTransaction fact) =>
+        fact.Tier1Cost is null && fact.Tier2Cost is null && !fact.AllowCycleReset
+            ? SourceMinePrivilegeConfig.Embedded
+            : new SourceMinePrivilegeConfig(
+                SourceMinePrivilegeConfig.Embedded.SourceSha256,
+                0u,
+                fact.AllowCycleReset,
+                fact.Tier1Cost ?? SourceMinePrivilegeConfig.DefaultActivationCost,
+                fact.Tier2Cost ?? SourceMinePrivilegeConfig.DefaultActivationCost);
+
     public static void ValidateOperation(OperationRecord record,string key,uint command)
     {
         if(!IsReceipt(record))return;
@@ -167,8 +236,9 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
             response.Replayed||response.ActivityId!=ActivityId||response.WindowId!=WindowId||response.RuleId.Length!=0||response.DrawSlot!=0||
             response.ActionCount!=1||response.Grant is null||response.DisplayReward is not null)
             throw new InvalidDataException($"Privilege investment receipt {key} changed its canonical request or response.");
-        try {Change(account,world,request,fact.OpeningAtMs,now);} catch(CommandRejectedException ex){throw new InvalidDataException("Investment receipt has an ineligible input.",ex);}
-        if(!Project(account,world,fact.OpeningAtMs,now).Equals(response.PrivilegeInvestment))
+        var receiptCfg = ConfigFromReceipt(fact);
+        try {Change(account,world,request,fact.OpeningAtMs,now,receiptCfg);} catch(CommandRejectedException ex){throw new InvalidDataException("Investment receipt has an ineligible input.",ex);}
+        if(!Project(account,world,fact.OpeningAtMs,now,receiptCfg).Equals(response.PrivilegeInvestment))
             throw new InvalidDataException($"Privilege investment receipt {key} changed its frozen entitlement projection.");
         var tier=account.PrivilegeInvestment!.Tiers.Single(row=>row.TierId==request.TargetType);
         var expected=request.ActionKind==ActivityActionKind.PrivilegeInvestmentActivate?Array.Empty<ResourceRewardSummary>():Catalog.Rewards(request.TargetType,request.ActionId,tier.Multiplier);
@@ -181,8 +251,9 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
         {
             ValidateOperation(record,key,179);var fact=record.PrivilegeInvestmentTransaction!;var account=Before(fact);var world=WorldService.ReadSavedWorld(account);
             var response=ExecuteActivityActionResponse.Parser.ParseFrom(record.Response);var now=DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs);
-            var grant=Apply(account,world,Request(response.OpId,response.ActionKind,response.ActionId,response.TargetType),fact.OpeningAtMs,now);
-            var expected=new ExecuteActivityActionResponse {OpId=response.OpId,ActivityId=ActivityId,WindowId=WindowId,ActionKind=response.ActionKind,ActionId=response.ActionId,TargetType=response.TargetType,ActionCount=1,Grant=grant,PrivilegeInvestment=Project(account,world,fact.OpeningAtMs,now)};
+            var receiptCfg = ConfigFromReceipt(fact);
+            var grant=Apply(account,world,Request(response.OpId,response.ActionKind,response.ActionId,response.TargetType),fact.OpeningAtMs,now,receiptCfg);
+            var expected=new ExecuteActivityActionResponse {OpId=response.OpId,ActivityId=ActivityId,WindowId=WindowId,ActionKind=response.ActionKind,ActionId=response.ActionId,TargetType=response.TargetType,ActionCount=1,Grant=grant,PrivilegeInvestment=Project(account,world,fact.OpeningAtMs,now,receiptCfg)};
             if(!expected.Equals(response))throw new InvalidDataException($"Investment receipt {key} cannot reconstruct its complete actual Grant.");
         }
     }
@@ -211,7 +282,7 @@ public sealed class PrivilegeInvestmentService(LocalStore store,TimeProvider clo
                 record.GuildWarIncomePrefix is {} warPrefix&&fact.WarNextSequence!=warPrefix.WarNextSequence)
                 throw new InvalidDataException("Investment protected history changed its owner, opening, time, preceding entitlement or income prefixes.");
             var response=ExecuteActivityActionResponse.Parser.ParseFrom(record.Response);
-            Change(account,WorldService.ReadSavedWorld(account),Request(response.OpId,response.ActionKind,response.ActionId,response.TargetType),opening,DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs));
+            Change(account,WorldService.ReadSavedWorld(account),Request(response.OpId,response.ActionKind,response.ActionId,response.TargetType),opening,DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs),ConfigFromReceipt(fact));
             states[entry.AccountId]=account.PrivilegeInvestment;times[entry.AccountId]=record.CommittedAtMs;
         }
         if(seen.Count!=operations.Count||data.Accounts.Any(account=>!Same(account.PrivilegeInvestment,states.GetValueOrDefault(account.AccountId))))

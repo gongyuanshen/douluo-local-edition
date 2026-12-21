@@ -39,7 +39,7 @@ public sealed partial class DungeonService
         if(context.Core is null||context.AccountId==0||context.Sequence!=context.Core.Sequence)throw new InvalidDataException("Core battle source account/generation context is incomplete.");SoulCoreService.ValidateContextHeader(context.Core);
         foreach(var actor in actors)
         {
-            var expected=actor.Position<=6?new SoulCoreBattleBase(SoulCoreBattleBase.CurrentVersion,SoulCoreCatalog.SourceSha256,context.AccountId,context.Sequence,context.Core.BattleBaseId,
+            var expected=actor.Position<=6?new SoulCoreBattleBase(SoulCoreBattleBase.CurrentVersion,context.Core.SourceSha256,context.AccountId,context.Sequence,context.Core.BattleBaseId,
                 SoulCoreCatalog.FrozenBattleBaseResource(context.Core.BattleBaseId)??throw new InvalidDataException("Core source base is unknown.")):null;
             expected?.Validate();if(actor.SoulCoreBase!=expected)throw new InvalidDataException("Frozen actor base differs from its actual account/Core generation context.");
         }

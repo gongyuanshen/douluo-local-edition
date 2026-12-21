@@ -66,16 +66,18 @@ public sealed partial class DragonTreasureService
             rows = ComputeLiveRows(homeZoneId, window.WindowId, request.Scope);
         }
 
+        var titleLookup = ResolveLiveRankingTitles(rows, homeZoneId, accountId, callerPoints > 0, now);
+
         var response = new ListDragonTreasureRankResponse { Scope = request.Scope };
         foreach (var row in rows)
-            response.Rows.Add(ToProtoRankRow(row, request.Scope));
+            response.Rows.Add(ToProtoRankRow(row, request.Scope, titleLookup.GetValueOrDefault(row.CrossPlayerId)));
 
         if (callerPoints > 0)
         {
             var rankedSelf = rows.SingleOrDefault(r => r.CrossPlayerId == accountId);
             if (rankedSelf is not null)
             {
-                response.Mine = ToProtoRankRow(rankedSelf, request.Scope);
+                response.Mine = ToProtoRankRow(rankedSelf, request.Scope, titleLookup.GetValueOrDefault(rankedSelf.CrossPlayerId));
             }
             else
             {
@@ -92,10 +94,54 @@ public sealed partial class DragonTreasureService
                     CombatPower = world.Formation.Baseline.CombatPower,
                     Score = callerPoints
                 };
+                RankingTitleProtocol.Bind(response.Mine, titleLookup.GetValueOrDefault(accountId));
             }
         }
 
         return response;
+    }
+
+    private Dictionary<ulong, uint> ResolveLiveRankingTitles(
+        DragonTreasureFrozenRow[] rows,
+        uint homeZoneId,
+        ulong callerAccountId,
+        bool includeCaller,
+        DateTimeOffset now)
+    {
+        var byZone = new Dictionary<uint, HashSet<ulong>>();
+        void AddTarget(uint zoneId, ulong playerId)
+        {
+            if (!byZone.TryGetValue(zoneId, out var ids))
+                byZone[zoneId] = ids = [];
+            ids.Add(playerId);
+        }
+        foreach (var row in rows)
+            AddTarget(row.ZoneId, row.CrossPlayerId);
+        if (includeCaller)
+            AddTarget(homeZoneId, callerAccountId);
+
+        var result = new Dictionary<ulong, uint>();
+        if (byZone.Count == 0) return result;
+        var registry = RequireZoneRegistry();
+        foreach (var (zoneId, ids) in byZone)
+        {
+            var zone = registry.RequireZone(zoneId);
+            var resolved = zone.Store.ReadUnsettledProjection(zData =>
+            {
+                var accounts = zData.Accounts.ToDictionary(a => a.AccountId);
+                var pairs = new List<(ulong PlayerId, uint TitleId)>(ids.Count);
+                foreach (var playerId in ids)
+                {
+                    if (!accounts.TryGetValue(playerId, out var acc))
+                        throw new InvalidDataException($"Dragon-treasure ranked role {playerId} is absent from zone {zoneId}.");
+                    pairs.Add((playerId, TitleService.RankingTitleId(zData, acc, now)));
+                }
+                return pairs;
+            });
+            foreach (var (playerId, titleId) in resolved)
+                result[playerId] = titleId;
+        }
+        return result;
     }
 
     public ClaimDragonTreasureRankResponse ClaimRank(ulong accountId, ParsedDragonTreasureRankClaimRequest request)
@@ -384,7 +430,7 @@ public sealed partial class DragonTreasureService
             {
                 var zCandidates = zone.Store.ReadUnsettledProjection(data => CollectZoneCandidates(data, zone.Entry.ZoneId, zone.Summary.Name, window.WindowId));
                 normalByZone[zone.Entry.ZoneId.ToString(CultureInfo.InvariantCulture)] = RankTop100(zCandidates);
-                allHighCandidates.AddRange(zCandidates.Where(c => c.Score >= DragonTreasureWireSchema.HighRankThreshold));
+                allHighCandidates.AddRange(zCandidates.Where(c => c.HighRankEligible));
             }
 
             var highRows = RankTop100(allHighCandidates);
@@ -440,7 +486,7 @@ public sealed partial class DragonTreasureService
         foreach (var z in registry.Zones.OrderBy(x => x.Entry.ZoneId))
         {
             var candidates = z.Store.ReadUnsettledProjection(data => CollectZoneCandidates(data, z.Entry.ZoneId, z.Summary.Name, windowId));
-            highCandidates.AddRange(candidates.Where(c => c.Score >= DragonTreasureWireSchema.HighRankThreshold));
+            highCandidates.AddRange(candidates.Where(c => c.HighRankEligible));
         }
         return RankTop100(highCandidates);
     }
@@ -464,11 +510,13 @@ public sealed partial class DragonTreasureService
         uint AvatarFrameId,
         ulong CombatPower,
         ulong Score,
-        long PointsReachedAtMs);
+        long PointsReachedAtMs,
+        bool HighRankEligible);
 
     private List<RankCandidate> CollectZoneCandidates(SaveData zoneData, uint zoneId, string zoneName, string windowId)
     {
         var list = new List<RankCandidate>();
+        var hallTop50 = EliteRankPowerGate.TopPowerAccounts(zoneData);
         ILookup<ulong, DragonTreasureReceipt>? legacyDraws = null;
         foreach (var account in zoneData.Accounts)
         {
@@ -482,6 +530,8 @@ public sealed partial class DragonTreasureService
                 continue;
 
             var reachedAt = wState.PointsReachedAtMs ?? LegacyDrawTimestamp(account.AccountId) ?? wState.LastUpdatedAtMs;
+            var highEligible = wState.Points >= DragonTreasureWireSchema.HighRankThreshold &&
+                (wState.HighRankEntered || hallTop50.Contains(account.AccountId));
 
             list.Add(new RankCandidate(
                 account.AccountId,
@@ -493,7 +543,8 @@ public sealed partial class DragonTreasureService
                 profile.VipLevel,
                 world.Formation.Baseline.CombatPower,
                 wState.Points,
-                reachedAt));
+                reachedAt,
+                highEligible));
         }
         return list;
 
@@ -526,7 +577,7 @@ public sealed partial class DragonTreasureService
                 c.PointsReachedAtMs))
             .ToArray();
 
-    private DragonTreasureRankRow ToProtoRankRow(DragonTreasureFrozenRow row, DragonTreasureRankScope scope)
+    private DragonTreasureRankRow ToProtoRankRow(DragonTreasureFrozenRow row, DragonTreasureRankScope scope, uint titleId)
     {
         var proto = new DragonTreasureRankRow
         {
@@ -546,6 +597,7 @@ public sealed partial class DragonTreasureService
             var rewards = scope == DragonTreasureRankScope.High ? tier.HighRewards : tier.NormalRewards;
             proto.Rewards.AddRange(rewards.Select(r => r.Clone()));
         }
+        RankingTitleProtocol.Bind(proto, titleId);
         return proto;
     }
 
@@ -577,15 +629,15 @@ public sealed partial class DragonTreasureService
         }).ToArray();
     }
 
-    private sealed record SavedWindowView(ulong Points, long? PointsReachedAtMs, long LastUpdatedAtMs);
+    private sealed record SavedWindowView(ulong Points, long? PointsReachedAtMs, long LastUpdatedAtMs, bool HighRankEntered);
 
     private static SavedWindowView? FindSavedWindow(DragonTreasureAccountState? state, string windowId)
     {
         if (state is null) return null;
         if (string.Equals(state.Current.WindowId, windowId, StringComparison.Ordinal))
-            return new SavedWindowView(state.Current.Points, state.Current.PointsReachedAtMs, state.Current.LastUpdatedAtMs);
+            return new SavedWindowView(state.Current.Points, state.Current.PointsReachedAtMs, state.Current.LastUpdatedAtMs, state.Current.HighRankEntered);
         var arch = state.ArchivedWindows.SingleOrDefault(a => string.Equals(a.WindowId, windowId, StringComparison.Ordinal));
-        return arch is null ? null : new SavedWindowView(arch.Points, arch.PointsReachedAtMs, arch.LastUpdatedAtMs);
+        return arch is null ? null : new SavedWindowView(arch.Points, arch.PointsReachedAtMs, arch.LastUpdatedAtMs, arch.HighRankEntered);
     }
 
     private static long? ResolveLegacyLastDrawTimestamp(IEnumerable<DragonTreasureReceipt> receipts)
@@ -823,7 +875,8 @@ public sealed partial class DragonTreasureService
                         out var replayedCost,
                         trackRankTimestamp: rankStamped,
                         normalRankClaimable: r195.ReturnedNormalRankClaimable,
-                        highRankClaimable: r195.ReturnedHighRankClaimable);
+                        highRankClaimable: r195.ReturnedHighRankClaimable,
+                        allowHighRankEntry: r195.HighRankEntryAllowed);
 
                     if (tapeIndex != r195.Samples.Length ||
                         replayedCost != r195.DiamondCost ||

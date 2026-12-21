@@ -18,7 +18,7 @@ public static class RecruitU06Migration
     {
         path=Path.GetFullPath(path);using var lease=LocalStore.AcquireWriterLease(path);var original=File.ReadAllBytes(path);var hash=FormationReceiptPolicy.Hash(original);
         if(!hash.Equals(expectedSha,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("U06 migration requires the exact selected current save hash.");
-        var store=LocalStore.Open(path);var data=store.Read();_=WorldPublicationPolicy.RequireActive(data);
+        var store=MigrationStoreLoader.OpenForMigration(path,clock);var data=store.Read();_=WorldPublicationPolicy.RequireActive(data);
         if(data.FormationReceiptAudit!.RecruitU06 is not null)return new(false,null,hash);
         foreach(var account in data.Accounts)
         {

@@ -47,7 +47,7 @@ public sealed partial class MonthCardService(LocalStore store,TimeProvider clock
             VipLevel=w.Profile.Baseline.VipLevel,ServerTimeMs=checked((ulong)now.ToUnixTimeMilliseconds())};
         if(data.FormationReceiptAudit?.NightMarketVouchers is null)return result;
         Require(data,a.AccountId,now);
-        var product=new RechargeProduct{ProductId=ProductId,Name="普通月卡",ServiceKey="month_card_50",ProductType=RechargeProductType.Card,DurationDays=30,VoucherPrice=VoucherPrice};
+        var product=new RechargeProduct{ProductId=ProductId,Name="普通月卡",ServiceKey="month_card_50",ProductType=RechargeProductType.Card,DurationDays=30,VoucherPrice=VoucherPrice,Renewable=true};
         product.ImmediateRewards.Add(PurchaseReward());
         product.DailyRewards.Add(Daily());result.Products.Add(product);
         if(a.MonthCard is not null)result.Cards.Add(Card(a.MonthCard,now));
@@ -93,9 +93,15 @@ public sealed partial class MonthCardService(LocalStore store,TimeProvider clock
     }
     private static MonthCardAccountState ActivateState(MonthCardAccountState? prior,DateTimeOffset now)
     {
-        if(prior is not null&&now.ToUnixTimeMilliseconds()<prior.ExpiresAtMs)throw Reject(ResultCode.ActivityUnavailable,"月卡有效期内不能续期。");
+        var nowMs=now.ToUnixTimeMilliseconds();
+        if(prior is not null&&nowMs<prior.ExpiresAtMs)
+        {
+            var priorEnd=DateTimeOffset.FromUnixTimeMilliseconds(prior.ExpiresAtMs).ToOffset(TimeSpan.FromHours(8));
+            var extendedEnd=new DateTimeOffset(priorEnd.Date.AddDays(30),TimeSpan.FromHours(8));
+            return prior with{ExpiresAtMs=extendedEnd.ToUnixTimeMilliseconds()};
+        }
         var end=new DateTimeOffset(now.ToOffset(TimeSpan.FromHours(8)).Date.AddDays(30),TimeSpan.FromHours(8));
-        return new(now.ToUnixTimeMilliseconds(),end.ToUnixTimeMilliseconds(),0);
+        return new(nowMs,end.ToUnixTimeMilliseconds(),0);
     }
     private static MonthCardAccountState ClaimState(MonthCardAccountState? prior,DateTimeOffset now)
     {

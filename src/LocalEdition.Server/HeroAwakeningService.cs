@@ -11,7 +11,7 @@ using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
-public sealed class HeroAwakeningService(LocalStore store, TimeProvider clock, HeroDevelopmentService heroes, HeroGrowth growth)
+public sealed partial class HeroAwakeningService(LocalStore store, TimeProvider clock, HeroDevelopmentService heroes, HeroGrowth growth)
 {
     public EquipHeroAwakeningSlotResponse Equip(ulong accountId, EquipHeroAwakeningSlotRequest request)
     {
@@ -99,25 +99,24 @@ public sealed class HeroAwakeningService(LocalStore store, TimeProvider clock, H
         {
             RequireNotMaxed(hero);
             var row = growth.Awakening.Level(hero.HeroDefinitionId, hero.AwakeningLevel + 1);
+            var statesById = PartnerDevelopmentService.IndexStatesById(partners.States);
+            var disposable = new PartnerDevelopmentService.DisposableIndex(world);
             var materials = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes)
                 .Where(candidate => candidate.HeroInstanceId != hero.HeroInstanceId && candidate.HeroDefinitionId == hero.HeroDefinitionId &&
-                    !PartnerDevelopmentService.InFormation(world, candidate.HeroInstanceId) &&
-                    !world.Equipment.Any(block => block.BaselineChunk.Equipment.Any(item => item.OwnerHeroInstanceId == candidate.HeroInstanceId)) &&
-                    !world.SoulBones.Any(block=>block.BaselineChunk.SoulBones.Any(item=>item.OwnerHeroInstanceId==candidate.HeroInstanceId)) &&
-                    !PartnerDevelopmentService.WearsSoulTool(world,candidate.HeroInstanceId) &&
-                    !PartnerDevelopmentService.WearsDivineWing(world,candidate.HeroInstanceId) &&
-                    !PartnerDevelopmentService.WearsSoulWeapon(world,candidate.HeroInstanceId) &&
+                    disposable.IsUnoccupiedInWorld(candidate.HeroInstanceId) &&
                     !ForbiddenPatrolService.IsPartnerOccupied(account,candidate.HeroInstanceId) &&
-                    PartnerDevelopmentService.Pristine(candidate, partners.States.Single(state => state.HeroInstanceId == candidate.HeroInstanceId), account))
+                    PartnerDevelopmentService.Pristine(candidate, PartnerDevelopmentService.GetSingleState(statesById, candidate.HeroInstanceId), account))
                 .OrderBy(candidate => candidate.HeroInstanceId.ToString(CultureInfo.InvariantCulture), StringComparer.Ordinal)
                 .Take(checked((int)row.SamePartnerCost)).Select(candidate => candidate.HeroInstanceId).ToArray();
             var installed = 0;
             for (var index = 0; index < 4; index++)
             {
                 if (hero.AwakeningItemIds[index] != 0 || Quantity(world, row.ItemIds[index]) == 0) continue;
-                DebitItem(world, row.ItemIds[index], 1);
-                hero.AwakeningItemIds[index] = row.ItemIds[index];
-                mutation.Items.Add(new ItemStack { ItemId = row.ItemIds[index] });
+                var slotItemId = row.ItemIds[index];
+                DebitItem(world, slotItemId, 1);
+                hero.AwakeningItemIds[index] = slotItemId;
+                if (!mutation.Items.Any(item => item.ItemId == slotItemId))
+                    mutation.Items.Add(new ItemStack { ItemId = slotItemId });
                 installed++;
             }
             ResultCode? failure = null;
@@ -216,7 +215,8 @@ public sealed class HeroAwakeningService(LocalStore store, TimeProvider clock, H
 
     private static void RequireNotMaxed(HeroSummary hero)
     {
-        if (hero.AwakeningLevel == 70) throw Reject(ResultCode.HeroAwakeningMaxed, "Awakening has reached the original maximum level 70.");
+        if (hero.AwakeningLevel == AwakeningCatalog.MaximumLevel)
+            throw Reject(ResultCode.HeroAwakeningMaxed, $"Awakening has reached the maximum level {AwakeningCatalog.MaximumLevel}.");
     }
     private static ulong Quantity(EnterWorldResponse world, uint id) =>
         world.Inventory.Baseline.Items.SingleOrDefault(item => item.ItemId == id)?.Quantity ?? 0;
@@ -289,21 +289,23 @@ public sealed class HeroAwakeningService(LocalStore store, TimeProvider clock, H
             throw new InvalidDataException("Committed awakening receipt is missing its target hero.");
         HeroDevelopmentService.ValidateFormationReceipt(value.Formation, hero);
         var minimumLevel = command is 111 or 115 ? 50u : 1u;
+        var formationHeroIds = new HashSet<ulong>(value.Formation.Heroes.Count);
+        foreach (var row in value.Formation.Heroes) formationHeroIds.Add(row.HeroInstanceId);
         if (hero.HeroInstanceId == 0 || hero.HeroDefinitionId == 0 ||
             hero.HeroInstanceId == 1 && (!DivinitySourceCatalog.IsProtagonistDefinition(hero.HeroDefinitionId) || value.RemovedHeroInstanceIds.Count != 0) ||
             hero.Level < minimumLevel || hero.Level > 180 ||
-            value.RemovedHeroInstanceIds.Any(id => value.Formation.Heroes.Any(row => row.HeroInstanceId == id)) ||
+            value.RemovedHeroInstanceIds.Any(formationHeroIds.Contains) ||
             value.RemovedHeroInstanceIds.Count > 0 && (hero.AwakeningLevel == 0 || hero.AwakeningItemIds.Any(id => id != 0)) ||
-            hero.AwakeningLevel > 70 || hero.AwakeningItemIds.Count != 4 ||
+            hero.AwakeningLevel > AwakeningCatalog.MaximumLevel || hero.AwakeningItemIds.Count != 4 ||
             hero.AwakeningItemIds.Any(id => id != 0 && !IsMaterial(id)) ||
-            hero.AwakeningLevel == 70 && hero.AwakeningItemIds.Any(id => id != 0) ||
+            hero.AwakeningLevel == AwakeningCatalog.MaximumLevel && hero.AwakeningItemIds.Any(id => id != 0) ||
             hero.Attack == 0 || hero.Health == 0 || hero.PhysicalDefense == 0 || hero.MagicDefense == 0 ||
             (command is 111 or 115 ? !value.Hero.Equals(hero) : value.Hero is not null))
             throw new InvalidDataException("Committed awakening receipt hero or lineup is invalid.");
         var validResources = command switch
         {
             111 => value.Items.Count == 1 && IsMaterial(value.Items[0].ItemId) && value.Currencies.Count == 0 &&
-                hero.AwakeningLevel < 70 && hero.AwakeningItemIds.Contains(value.Items[0].ItemId),
+                hero.AwakeningLevel < AwakeningCatalog.MaximumLevel && hero.AwakeningItemIds.Contains(value.Items[0].ItemId),
             112 => value.Items.Count >= 2 && value.Items.All(item => IsMaterial(item.ItemId)) &&
                 value.Currencies.Count == 1 && value.Currencies[0].CurrencyId == 2,
             113 => value.Items.Count == 1 && IsMaterial(value.Items[0].ItemId) && value.Currencies.Count == 1 && value.Currencies[0].CurrencyId == 58,
@@ -317,6 +319,8 @@ public sealed class HeroAwakeningService(LocalStore store, TimeProvider clock, H
             throw new InvalidDataException("Committed awakening resource or reward shape does not match its command.");
         return value;
     }
-    private static bool IsMaterial(uint id) => id / 100 is >= 491 and <= 498 && id % 100 >= 1 && id % 100 <= (id / 100 <= 492 ? 12u : 9u);
+    private static bool IsMaterial(uint id) =>
+        id == AwakeningCatalog.ExtensionItemId ||
+        id / 100 is >= 491 and <= 498 && id % 100 >= 1 && id % 100 <= (id / 100 <= 492 ? 12u : 9u);
     private static CommandRejectedException Reject(ResultCode code, string message) => new(code, message);
 }

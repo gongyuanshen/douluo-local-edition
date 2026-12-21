@@ -16,7 +16,7 @@ using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
-public sealed class CrossServerHegemonyService
+public sealed partial class CrossServerHegemonyService
 {
     private readonly P3cMultiZoneHost _host;
     private readonly CrossChampionNoticeService _notices;
@@ -120,7 +120,8 @@ public sealed class CrossServerHegemonyService
 
             // Each request still authorizes and builds its own cross projection before awaiting display work.
             var self = cached ?? views.Publish(flight!, views.Read(flight!, flight!.Display));
-            var json = PublishSelf(projection, self.Player);
+            var json = PublishSelf(projection, self.Player, self.TitleId);
+            AttachLiveRankingTitles(json, projection.TitleTargets, now);
             return new GetFeatureViewResponse { ProjectionJson = ByteString.CopyFromUtf8(json.ToJsonString()) };
         }
         finally
@@ -148,7 +149,7 @@ public sealed class CrossServerHegemonyService
         using var payloadDoc = ParseActionPayload(request.PayloadJson);
         var payloadRoot = payloadDoc.RootElement;
 
-        return _host.CommitCross([callerZoneId], (cross, zones) =>
+        var (resp, actionTitleTargets) = _host.CommitCross([callerZoneId], (cross, zones) =>
         {
             RequireActivated(cross);
             var zData = zones[callerZoneId];
@@ -174,7 +175,7 @@ public sealed class CrossServerHegemonyService
                 var self = ReadPublishedActionDisplay(zone, zData, ownerHash, now, homeKey)
                     ?? CaptureSelfView(zone, zData, account, world, now);
                 var projection = BuildProjection(cross, winNow, ActionDefaultView(request.Action), zone.ZoneId, account.AccountId, SelfInputs.From(world), now);
-                replayBody["projection"] = PublishSelf(projection, self.Player);
+                replayBody["projection"] = PublishSelf(projection, self.Player, self.TitleId);
                 replayResp.ResultJson = ByteString.CopyFrom(Encoding.UTF8.GetBytes(replayBody.ToJsonString()));
                 if (replayResp.Grant is not null)
                     _rewards.Reconcile(replayResp.Grant, world);
@@ -184,7 +185,7 @@ public sealed class CrossServerHegemonyService
                 // The weak entry becomes eligible only if this very draft is adopted by the durable batch.
                 _replaySelfViews.Add(zData, new(homeKey, sameOwner ? ownerHash : HashReplayOwner(account),
                     zData.Operations.Count, auditSignature, self));
-                return replayResp;
+                return (replayResp, projection.TitleTargets);
             }
 
             var window = CrossServerHegemonyCatalog.ResolveWindow(cross.CrossHegemonyActivation!.ActivatedAtMs, now);
@@ -217,6 +218,8 @@ public sealed class CrossServerHegemonyService
                         throw new CommandRejectedException(ResultCode.BadPayload, "阵营编号必须为1~4。");
                     if (weekRec.Participants.TryGetValue(callerCrossId, out var existing) && existing.CampId != 0)
                         throw new CommandRejectedException(ResultCode.RequestConflict, "本周阵营已选定，不可更换。");
+                    if (!EliteRankPowerGate.IsInHallOfFameTop50(zData, callerRoleAccountId))
+                        throw new CommandRejectedException(ResultCode.RequestConflict, EliteRankPowerGate.RejectMessage);
 
                     selfSnapshot = CaptureSelf();
                     var qp = new HegemonyQualifierPlayer
@@ -472,7 +475,7 @@ public sealed class CrossServerHegemonyService
             account.World = world.ToByteArray();
             // These four actions only change cross data or wallet balances after capturing the current party.
             var projectionNode = BuildActionProjection(cross, window, ActionDefaultView(request.Action), zone, zData, account, world, now,
-                selfSnapshot, purchaseDisplayOwner, out var purchaseDisplay);
+                selfSnapshot, purchaseDisplayOwner, out var purchaseDisplay, out var titleTargets);
 
             var resultObj = new JsonObject
             {
@@ -544,8 +547,18 @@ public sealed class CrossServerHegemonyService
             if (purchaseDisplay is not null)
                 _replaySelfViews.Add(zData, new(homeKey, Convert.FromHexString(afterAccountSha),
                     zData.Operations.Count, zData.FormationReceiptAudit?.Signature, purchaseDisplay));
-            return resp;
+            return (resp, titleTargets);
         });
+        if (actionTitleTargets.Count > 0)
+        {
+            var body = JsonNode.Parse(resp.ResultJson.Span)!.AsObject();
+            if (body["projection"] is JsonObject projObj)
+            {
+                AttachLiveRankingTitles(projObj, actionTitleTargets, now);
+                resp.ResultJson = ByteString.CopyFrom(Encoding.UTF8.GetBytes(body.ToJsonString()));
+            }
+        }
+        return resp;
     }
 
     public void AdvanceTimeline(DateTimeOffset now)
@@ -851,19 +864,21 @@ public sealed class CrossServerHegemonyService
 
     private JsonObject BuildActionProjection(CrossSaveData cross, HegemonyWindowInfo window, string view, P3cZoneEntry zone,
         SaveData zoneData, AccountRecord account, EnterWorldResponse world, DateTimeOffset now, P3cParticipantSnapshot? selfSnapshot,
-        byte[]? purchaseDisplayOwner, out SelfView? purchaseDisplay)
+        byte[]? purchaseDisplayOwner, out SelfView? purchaseDisplay, out Dictionary<ulong, (uint ZoneId, ulong RoleAccountId)> titleTargets)
     {
         purchaseDisplay = null;
         var projection = BuildProjection(cross, window, view, zone.ZoneId, account.AccountId, SelfInputs.From(world), now);
+        titleTargets = projection.TitleTargets;
         if (selfSnapshot is null)
         {
             if (purchaseDisplayOwner is null)
-                return PublishSelf(projection, _host.CaptureParticipantDisplay(zone, zoneData, account, world, now));
+                return PublishSelf(projection, _host.CaptureParticipantDisplay(zone, zoneData, account, world, now), TitleService.RankingTitleId(zoneData, account, now));
             purchaseDisplay = ReadPublishedActionDisplay(zone, zoneData, purchaseDisplayOwner, now)
                 ?? CaptureSelfView(zone, zoneData, account, world, now);
-            return PublishSelf(projection, purchaseDisplay.Player);
+            return PublishSelf(projection, purchaseDisplay.Player, purchaseDisplay.TitleId);
         }
-        projection.Json["player"] = BuildPlayerJson(selfSnapshot, projection.Rank, projection.Camp, projection.Score, 0, false);
+        projection.Json["player"] = BuildPlayerJson(selfSnapshot, projection.Rank, projection.Camp, projection.Score, 0, false,
+            TitleService.RankingTitleId(zoneData, account, now));
         return projection.Json;
     }
 
@@ -916,11 +931,21 @@ public sealed class CrossServerHegemonyService
                 }
             }
 
-            // The home store gate serializes acquisitions for this published root. Do not hold
-            // the bookkeeping gate while acquiring the detached snapshot or doing actor work.
+            // Concurrent lock-free home reads can miss on the same tick simultaneously. Do not hold
+            // the bookkeeping gate while constructing the flight; re-check _ready and _pending before inserting.
             var flight = create(key);
-            lock (_gate) _pending.Add(key, flight);
-            return (null, flight);
+            lock (_gate)
+            {
+                if (_ready.TryGetValue(owner, out var cached) && cached.Covers(now.ToUnixTimeMilliseconds()))
+                    return (cached, null);
+                if (_pending.TryGetValue(key, out var existing))
+                {
+                    existing.Users++;
+                    return (null, existing);
+                }
+                _pending.Add(key, flight);
+                return (null, flight);
+            }
         }
 
         internal T Read<T>(SelfFlight flight, Lazy<T> value)
@@ -955,7 +980,7 @@ public sealed class CrossServerHegemonyService
         }
     }
 
-    private sealed record SelfView(long AtMs, long UntilMs, SelfInputs Inputs, ArenaPlayer Player)
+    private sealed record SelfView(long AtMs, long UntilMs, SelfInputs Inputs, ArenaPlayer Player, uint TitleId)
     {
         public bool Covers(long at) => at >= AtMs && at < UntilMs;
     }
@@ -1011,10 +1036,52 @@ public sealed class CrossServerHegemonyService
 
         var inputs = SelfInputs.From(world);
         var player = _host.CaptureParticipantDisplay(zone, data, account, world, now);
-        return new SelfView(at, until, inputs, player);
+        var titleId = TitleService.RankingTitleId(data, account, now);
+        return new SelfView(at, until, inputs, player, titleId);
     }
 
-    private readonly record struct HegemonyProjection(JsonObject Json, int Rank, int Camp, int Score);
+    private readonly record struct HegemonyProjection(JsonObject Json, int Rank, int Camp, int Score,
+        Dictionary<ulong, (uint ZoneId, ulong RoleAccountId)> TitleTargets);
+
+    private void AttachLiveRankingTitles(JsonObject projectionJson, Dictionary<ulong, (uint ZoneId, ulong RoleAccountId)> targets, DateTimeOffset now)
+    {
+        if (targets.Count == 0) return;
+        var titlesByCrossId = new Dictionary<ulong, uint>(targets.Count);
+        foreach (var group in targets.GroupBy(pair => pair.Value.ZoneId))
+        {
+            var zone = _host.RequireZone(group.Key);
+            var resolved = zone.Store.ReadUnsettledProjection(zData =>
+            {
+                var lookup = zData.Accounts.ToDictionary(a => a.AccountId);
+                var result = new List<(ulong CrossId, uint TitleId)>();
+                foreach (var item in group)
+                {
+                    if (!lookup.TryGetValue(item.Value.RoleAccountId, out var acc))
+                        throw new InvalidDataException($"Cross hegemony ranked role {item.Value.RoleAccountId} is absent from zone {group.Key}.");
+                    result.Add((item.Key, TitleService.RankingTitleId(zData, acc, now)));
+                }
+                return result;
+            });
+            foreach (var (crossId, titleId) in resolved)
+                titlesByCrossId[crossId] = titleId;
+        }
+        if (projectionJson["rankings"] is JsonArray rankingRows)
+            ApplyTitlesToRows(rankingRows, titlesByCrossId);
+        if (projectionJson["cross_server"]?["champions"] is JsonArray championRows)
+            ApplyTitlesToRows(championRows, titlesByCrossId);
+    }
+
+    private static void ApplyTitlesToRows(JsonArray rows, Dictionary<ulong, uint> titlesByCrossId)
+    {
+        foreach (var node in rows)
+        {
+            if (node is not JsonObject row || row["id"]?.GetValue<string>() is not { } idText ||
+                !ulong.TryParse(idText, NumberStyles.None, CultureInfo.InvariantCulture, out var crossId))
+                continue;
+            if (titlesByCrossId.TryGetValue(crossId, out var titleId))
+                row["title_id"] = checked((int)titleId);
+        }
+    }
 
     private sealed class CommittedLadderRows
     {
@@ -1038,10 +1105,10 @@ public sealed class CrossServerHegemonyService
         return rows;
     }
 
-    private static JsonObject PublishSelf(HegemonyProjection projection, ArenaPlayer self)
+    private static JsonObject PublishSelf(HegemonyProjection projection, ArenaPlayer self, uint titleId)
     {
         projection.Json["player"] = BuildPlayerJson(self.PlayerId, self.Name, self.Level, self.AvatarId, self.CombatPower,
-            self.ModelId, self.Quality, self.Sex, self.ZoneId, self.ZoneName, projection.Rank, projection.Camp, projection.Score, 0, false);
+            self.ModelId, self.Quality, self.Sex, self.ZoneId, self.ZoneName, projection.Rank, projection.Camp, projection.Score, 0, false, titleId);
         return projection.Json;
     }
 
@@ -1137,6 +1204,7 @@ public sealed class CrossServerHegemonyService
         }
 
         // 4 camp #1 champions for JiFenSaiUI top showcase
+        var titleTargets = new Dictionary<ulong, (uint ZoneId, ulong RoleAccountId)>();
         var campChampionsArr = new JsonArray();
         if (weekRec is not null)
         {
@@ -1144,7 +1212,10 @@ public sealed class CrossServerHegemonyService
             {
                 var top1 = CampRanked(weekRec, c).FirstOrDefault();
                 if (top1 is not null)
+                {
                     campChampionsArr.Add(BuildPlayerJson(top1.Snapshot, 1, c, (int)top1.Score, 0, false));
+                    titleTargets[top1.CrossPlayerId] = (top1.ZoneId, top1.RoleAccountId);
+                }
             }
         }
 
@@ -1180,7 +1251,10 @@ public sealed class CrossServerHegemonyService
                 var rows = CampRanked(weekRec, rankCamp).Take(100).ToArray();
                 var qualification = new JsonArray();
                 for (int i = 0; i < rows.Length; i++)
+                {
                     qualification.Add(BuildPlayerJson(rows[i].Snapshot, i + 1, rankCamp, (int)rows[i].Score, 0, false));
+                    titleTargets[rows[i].CrossPlayerId] = (rows[i].ZoneId, rows[i].RoleAccountId);
+                }
                 rankings = qualification;
             }
             rankingRewardsArr = BuildRankTierRewardsJson(CrossServerHegemonyCatalog.QualifierRankTiers);
@@ -1194,6 +1268,12 @@ public sealed class CrossServerHegemonyService
                 rankings = fromPublishedRoot
                     ? JsonArray.Create(LadderRows.GetOrCreateValue(arenaRec).Read(arenaRec, full))
                     : ProjectArenaRows(arenaRec, full);
+                int limit = full ? arenaRec.LadderOrder.Count : Math.Min(100, arenaRec.LadderOrder.Count);
+                for (int i = 0; i < limit; i++)
+                {
+                    var fin = arenaRec.Finalists[arenaRec.LadderOrder[i]];
+                    titleTargets[fin.CrossPlayerId] = (fin.ZoneId, fin.RoleAccountId);
+                }
             }
             if (view == "arena-ranking")
                 rankingRewardsArr = BuildRankTierRewardsJson(CrossServerHegemonyCatalog.ArenaRankTiers);
@@ -1256,7 +1336,7 @@ public sealed class CrossServerHegemonyService
             ["rewards"] = rankingRewardsArr,
             ["cross_server"] = crossDto
         };
-        return new HegemonyProjection(json, isArenaMode ? myArenaRank : myCampRank, qp?.CampId ?? finalist?.CampId ?? 0, (int)(qp?.Score ?? 0u));
+        return new HegemonyProjection(json, isArenaMode ? myArenaRank : myCampRank, qp?.CampId ?? finalist?.CampId ?? 0, (int)(qp?.Score ?? 0u), titleTargets);
     }
 
     private static JsonObject BuildPlayerJson(
@@ -1265,12 +1345,13 @@ public sealed class CrossServerHegemonyService
         int campId,
         int points,
         int rewardPoints,
-        bool defeated) => BuildPlayerJson(snap.CrossPlayerId, snap.RoleName, snap.Level, snap.AvatarId, snap.CombatPower,
-        snap.ModelId, snap.Quality, snap.Sex, snap.ZoneId, snap.ZoneName, rank, campId, points, rewardPoints, defeated);
+        bool defeated,
+        uint titleId = 0) => BuildPlayerJson(snap.CrossPlayerId, snap.RoleName, snap.Level, snap.AvatarId, snap.CombatPower,
+        snap.ModelId, snap.Quality, snap.Sex, snap.ZoneId, snap.ZoneName, rank, campId, points, rewardPoints, defeated, titleId);
 
     private static JsonObject BuildPlayerJson(ulong id, string name, uint level, uint avatarId, ulong combatPower,
         uint modelId, uint quality, uint sex, uint zoneId, string zoneName, int rank, int campId,
-        int points, int rewardPoints, bool defeated) => new()
+        int points, int rewardPoints, bool defeated, uint titleId = 0) => new()
     {
         ["id"] = id.ToString(CultureInfo.InvariantCulture),
         ["name"] = name,
@@ -1287,7 +1368,8 @@ public sealed class CrossServerHegemonyService
         ["defeated"] = defeated,
         ["camp_id"] = campId,
         ["server_id"] = (long)zoneId,
-        ["server_name"] = zoneName
+        ["server_name"] = zoneName,
+        ["title_id"] = checked((int)titleId)
     };
 
     private static JsonArray BuildRankTierRewardsJson(IEnumerable<HegemonyRankRewardTier> tiers)

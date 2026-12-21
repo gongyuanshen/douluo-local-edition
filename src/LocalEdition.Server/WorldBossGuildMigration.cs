@@ -6,7 +6,7 @@ public static class WorldBossGuildMigration
     {
         path=Path.GetFullPath(path);using var lease=LocalStore.AcquireWriterLease(path);var bytes=File.ReadAllBytes(path);
         if(FormationReceiptPolicy.Hash(bytes)!=expectedSha256)throw new InvalidDataException("Guild-rank activation requires the exact current save SHA256.");
-        var store=LocalStore.Open(path);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
+        var store=MigrationStoreLoader.OpenForMigration(path,now);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
         if(before.WorldBossGuild is not null){WorldBossGuildService.Validate(before);return new(false,null);}
         var backup=SaveManagement.WriteExactBackup(bytes,Path.Combine(Path.GetDirectoryName(path)!,"backups","world-boss-guild"),now);store.CopyFormationAuthorityTo(backup);_=LocalStore.Open(backup);
         store.Commit(data=>{WorldBossGuildService.Activate(data,now.ToUnixTimeMilliseconds(),expectedSha256);WorldBossGuildService.Validate(data);return true;});

@@ -54,14 +54,16 @@ public sealed partial class PartnerRecoveryService
         var partnersAfter=ReadRecoveryPartners(receipt.PartnersAfter,key,afterSide);
         var created=receipt.Plan.CreatedHeroes.Select(bytes=>ReadRecoverySnapshot(HeroSummary.Parser,bytes,key,"created partner"))
             .Select(hero=>hero.HeroInstanceId).ToArray();
-        if(created.Any(id=>id<=1)||created.Distinct().Count()!=created.Length)
+        var createdSet=created.ToHashSet();
+        if(created.Any(id=>id<=1)||createdSet.Count!=created.Length)
             throw new InvalidDataException($"Partner recovery receipt {key} has invalid or duplicate restored partner IDs.");
-        var afterHeroes=after.Heroes.SelectMany(block=>block.BaselineChunk.Heroes);
+        var afterHeroIds=after.Heroes.SelectMany(block=>block.BaselineChunk.Heroes).Select(hero=>hero.HeroInstanceId).ToHashSet();
+        var afterStateIds=partnersAfter.States.Select(row=>row.HeroInstanceId).ToHashSet();
         foreach(var id in receipt.Plan.RemovedIds)
         {
             _=RequireTarget(before,id,key,beforeSide);
             _=RequireRow(partnersBefore.States.Where(row=>row.HeroInstanceId==id),key,$"{beforeSide} partner development {id}");
-            if(!created.Contains(id)&&(afterHeroes.Any(hero=>hero.HeroInstanceId==id)||partnersAfter.States.Any(row=>row.HeroInstanceId==id)))
+            if(!createdSet.Contains(id)&&(afterHeroIds.Contains(id)||afterStateIds.Contains(id)))
                 throw new InvalidDataException($"Partner recovery receipt {key} still has consumed partner {id} in an after recovery snapshot.");
         }
         foreach(var id in created)

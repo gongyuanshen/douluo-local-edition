@@ -33,14 +33,14 @@ public sealed class DungeonEnemyCatalog
         if (root.GetProperty("schemaVersion").GetUInt32() != 2 || root.GetProperty("ruleVersion").GetString() != RuleVersion)
             throw new InvalidDataException("Unsupported complete enemy catalog schema or rule version.");
         SourceProvenance = root.GetProperty("sources").GetRawText();
-        var monsters = root.GetProperty("monsters").EnumerateArray().ToDictionary(row => U(row, "monsterId"));
+        var monsters = root.GetProperty("monsters").EnumerateArray().Concat(NormalChapterExtension.Rows("monsters")).ToDictionary(row => U(row, "monsterId"));
         var skills = root.GetProperty("skills").EnumerateArray().ToDictionary(row => U(row, "skillId"));
         var results = root.GetProperty("skillResults").EnumerateArray().ToDictionary(row => U(row, "effectId"), row => row.GetProperty("rawFields"));
         var numericIds = root.GetProperty("numericSkillIds").EnumerateArray().Select(row => row.GetUInt32()).ToHashSet();
         var descriptions = root.GetProperty("compiledBindings").EnumerateArray().ToDictionary(row => U(row, "skillId"));
-        if (monsters.Count != 3997 || skills.Count != 320 || descriptions.Count != 279 || numericIds.Count != 41 || descriptions.Keys.Intersect(numericIds).Any() ||
+        if (monsters.Count != 4021 || skills.Count != 320 || descriptions.Count != 279 || numericIds.Count != 41 || descriptions.Keys.Intersect(numericIds).Any() ||
             !descriptions.Keys.Concat(numericIds).Order().SequenceEqual(skills.Keys.Order()))
-            throw new InvalidDataException("Complete source coverage requires3997monsters and320skills:279descriptions plus41numeric.");
+            throw new InvalidDataException("Complete source coverage requires 4021 monsters and 320 skills: 279 descriptions plus 41 numeric.");
         var definitions = new Dictionary<uint, BattleSkillDefinition>();
         foreach (var (id, source) in skills)
         {
@@ -59,12 +59,13 @@ public sealed class DungeonEnemyCatalog
         }
         Definitions = Array.AsReadOnly(definitions.Values.OrderBy(row => row.Id).ToArray());
         SourceMonsterCount = monsters.Count;
-        SourceStageCount = root.GetProperty("stages").GetArrayLength();
-        ChapterCount = root.GetProperty("stages").EnumerateArray().Select(row => U(row, "chapterId")).Distinct().Count();
+        var stages = root.GetProperty("stages").EnumerateArray().Concat(NormalChapterExtension.Rows("encounters")).ToArray();
+        SourceStageCount = stages.Length;
+        ChapterCount = stages.Select(row => U(row, "chapterId")).Distinct().Count();
         var seenMonsters = new HashSet<uint>();
         var sourceInstances = 0;
         var superMonsters = new HashSet<uint>();
-        foreach (var stage in root.GetProperty("stages").EnumerateArray())
+        foreach (var stage in stages)
         {
             var id = U(stage, "stageId");
             var forms = stage.GetProperty("formations").EnumerateArray().ToArray();
@@ -149,8 +150,8 @@ public sealed class DungeonEnemyCatalog
             }
             else _enemies.Add(id, actors.ToArray());
         }
-        if (SourceStageCount != 1725 || ChapterCount != 174 || _enemies.Count != 1724 || seenMonsters.Count != 3997 || superMonsters.Count != 60 || sourceInstances != 10213 || EnemyInstanceCount != 10210)
-            throw new InvalidDataException("Complete source closure requires174chapters/1725stages/3997monsters/10213source slots, with101separately approvedv3.");
+        if (SourceStageCount != 1985 || ChapterCount != 200 || _enemies.Count != 1984 || seenMonsters.Count != 4021 || superMonsters.Count != 62 || sourceInstances != 11773 || EnemyInstanceCount != 11770)
+            throw new InvalidDataException("Complete source closure requires 200 chapters/1985 stages/4021 monsters/11773 source slots, with 101 separately approved v3.");
     }
 
     public IReadOnlyList<BattleCombatant> Enemies(uint stageId) => _enemies[stageId].Select(actor => actor with { Hero = actor.Hero.Clone() }).ToArray();

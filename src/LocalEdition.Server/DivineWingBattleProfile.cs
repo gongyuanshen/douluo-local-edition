@@ -22,9 +22,11 @@ public sealed record DivineWingBattleProfile(string RuleVersion, string SourceVe
 
     public void Validate(ulong heroId, uint position)
     {
-        if (RuleVersion != Version || SourceVersion != DivineWingSourceCatalog.Version || SourceSha256 != DivineWingSourceCatalog.ManifestSha256 ||
+        if (RuleVersion != Version || SourceVersion != DivineWingSourceCatalog.Version ||
+            !DivineWingSourceCatalog.IsAcceptedManifestSha256(SourceSha256) ||
             InstanceId == 0 || OwnerHeroInstanceId == 0 || OwnerHeroInstanceId != heroId || position is < 1 or > 12 ||
-            !DivineWingSourceCatalog.Shared.ContainsDefinition(DefinitionId) || RefineLevel > 50)
+            !DivineWingSourceCatalog.Shared.ContainsDefinition(DefinitionId) ||
+            RefineLevel > DivineWingSourceCatalog.Shared.MaxRefineLevel(DivineWingSourceCatalog.Shared.Definition(DefinitionId).Quality))
             throw new InvalidDataException("Frozen divine-wing battle profile differs from its original source, legal refine cursor or owning player actor.");
     }
 

@@ -70,7 +70,7 @@ public sealed partial class DungeonService
                 at => PrepareCurrentBattlePlayersWithEquipmentKeys(data, account, world, at,
                     gearKeys ??= _store.ReadBattleEquipmentKeysInDraft(data, accountId), frozenTitle:titleContext), roundPrivilegeExperienceUp:true);
             var audit = new ForbiddenPrivilegeSweepAudit { Version = PrivilegeSweepFormat, SourceSha256 = ForbiddenCatalog.ManifestSha256,
-                DropSourceSha256 = NormalDropCatalog.ManifestSha256, SalePolicy = "source-white-net-coin-no-instances-v1", AccountId = accountId, Request = bytes,
+                DropSourceSha256 = NormalChapterExtension.DropSource(response), SalePolicy = "source-white-net-coin-no-instances-v1", AccountId = accountId, Request = bytes,
                 BeforeAccount = before, AfterAccount = SweepCopy(account), BeforeBeasts = beforeBeasts, AfterBeasts = SweepCopy(data.Beasts!),
                 Runs = audits, AttemptTimes = times, StopCause = stop,TitleContext=titleContext,RoundPrivilegeExperienceUp=true };
             var operation = new OperationRecord { ReceiptFormat = PrivilegeSweepFormat, PrivilegeSweepAudit = audit,
@@ -166,7 +166,7 @@ public sealed partial class DungeonService
             var expBonus = PrivilegeExperienceBonus(experience, rate, roundPrivilegeExperienceUp || titleIncome is not null);
             var coinBonus = titleIncome is null?checked(coins*(ulong)rate/100):checked((ulong)decimal.Ceiling(coins*(decimal)rate/100m));
             world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 2).Balance = checked(Balance(2) + coins + coinBonus);
-            PlayerProgression.AddExperience(world, partners, _catalog, _growth, checked(experience + expBonus), HeartMethodService.Context(account.HeartMethods,now,SoulCoreService.CombatContext(account.SoulCore),titleContext));
+            PlayerProgression.AddExperience(world, partners, _catalog, _growth, checked(experience + expBonus), HeartMethodService.Context(account.HeartMethods,now,SoulCoreService.CombatContext(account.SoulCore),titleContext), account);
             var drops = _catalog.NormalDrops.Roll(stage.StageId, true, plan.AutoSell, _dropDraw);
             var luckyDrawDrop = RollLuckyDrawStageDrop(data, stage, level, true, now.ToUnixTimeMilliseconds());
             // Approved revision: every AutoSell run uses the existing single-sweep
@@ -251,12 +251,14 @@ public sealed partial class DungeonService
         }
         var audit = operation.PrivilegeSweepAudit;
         if (command != (ushort)CommandId.AdvanceDungeonSweep || audit is null || audit.Version != PrivilegeSweepFormat || audit.SourceSha256 != ForbiddenCatalog.ManifestSha256 ||
-            audit.DropSourceSha256 != NormalDropCatalog.ManifestSha256 || audit.SalePolicy != "source-white-net-coin-no-instances-v1" || audit.AccountId == 0 || audit.BeforeAccount is null || audit.AfterAccount is null ||
+            audit.SalePolicy != "source-white-net-coin-no-instances-v1" || audit.AccountId == 0 || audit.BeforeAccount is null || audit.AfterAccount is null ||
             audit.BeforeBeasts is null || audit.AfterBeasts is null || audit.Runs is null || audit.AttemptTimes is null || audit.Runs.Length is < 1 or > 30 ||
             audit.BeforeAccount.AccountId != audit.AccountId || audit.AfterAccount.AccountId != audit.AccountId ||
             operation.RequestSha256 != Convert.ToHexString(SHA256.HashData(audit.Request)) || operation.BeastDiscovery is not null || operation.DropAudit is not null)
             throw new InvalidDataException("Privilege sweep has incomplete frozen source/owner/plan/actual run evidence.");
         var request = AdvanceDungeonSweepRequest.Parser.ParseFrom(audit.Request); var response = ReadPrivilegeResponse(operation);
+        if (audit.DropSourceSha256 != NormalChapterExtension.DropSource(response))
+            throw new InvalidDataException("Privilege sweep source hash does not match the applied stages.");
         var projection = ForbiddenProtocol.SweepProjection(response); var after = EnterWorldResponse.Parser.ParseFrom(audit.AfterAccount.World);
         var wallet = ForbiddenProtocol.WalletProjection(response.Commit);
         if (projection.AccountId != audit.AccountId || projection.StopCause != audit.StopCause || wallet.ServerTimeMs != after.Ready.ServerTimeMs || !wallet.Wallet.Equals(after.Wallet.Baseline))

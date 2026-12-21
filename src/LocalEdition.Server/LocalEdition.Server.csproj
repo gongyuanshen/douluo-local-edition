@@ -1,5 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
+    <EmbeddedResource Include="../../vendor/normal-chapters-175-200-v1/SourceRules.json" LogicalName="NormalChapters.extension.json" />
+    <EmbeddedResource Include="../../vendor/elite-chapters-85-128-v1/SourceRules.json" LogicalName="EliteChapters.extension.json" />
+    <EmbeddedResource Include="../../vendor/sea-trial-chapter9-v1/SourceRules.json" LogicalName="SeaTrialChapter9.source.json" />
+    <EmbeddedResource Include="../../vendor/forbidden-assist-rules-v1/SourceRules.json" LogicalName="ForbiddenAssist.source.json" />
+    <EmbeddedResource Include="../../vendor/soul-levels-v2/Levels.json" LogicalName="SoulLevels.v2.json" />
+    <EmbeddedResource Include="../../vendor/awakening-extension-71-140-v1/SourceRules.json" LogicalName="AwakeningExtension.source.json" />
+    <EmbeddedResource Include="../../vendor/divine-blessing-v1/Rules.json" LogicalName="DivineBlessing.source.json" />
+    <EmbeddedResource Include="../../vendor/medal-shop-v1/SourceRules.json" LogicalName="MedalShop.source.json" />
+    <EmbeddedResource Include="../../vendor/shrek-academy-v1/SourceRules.json" LogicalName="ShrekAcademy.source.json" />
+    <EmbeddedResource Include="../../vendor/shrek-academy-v1/ExecutionPolicy.json" LogicalName="ShrekAcademy.policy.json" />
+    <EmbeddedResource Include="../../vendor/role-profile-v1/SourceRules.json" LogicalName="RoleProfile.source.json" />
+    <EmbeddedResource Include="../../vendor/scoped-purchase-limits-v1/SourceRules.json" LogicalName="ScopedPurchaseLimits.source.json" />
+    <Compile Include="../../client/quality-of-life/ScopedPurchaseLimitsCore.cs" Link="Imported/ScopedPurchaseLimitsCore.cs" />
+    <EmbeddedResource Include="../../vendor/source-mine-privilege-v1/SourceRules.json" LogicalName="SourceMinePrivilege.source.json" />
+    <Compile Include="../../client/quality-of-life/SourceMinePrivilegeCore.cs" Link="Imported/SourceMinePrivilegeCore.cs" />
     <EmbeddedResource Include="Admin/OperatorMail.html" LogicalName="OperatorMail.admin.html" />
   </ItemGroup>
 
@@ -7,6 +22,7 @@
     <EmbeddedResource Include="../../vendor/dragon-treasure-v1/SourceRules.json" LogicalName="DragonTreasure.source.json" />
     <EmbeddedResource Include="../../vendor/timed-dress-v1/SourceRules.json" LogicalName="TimedDress.source.json" />
     <EmbeddedResource Include="../../vendor/lucky-draw-v1/SourceRules.json" LogicalName="LuckyDraw.source.json" />
+    <EmbeddedResource Include="../../vendor/lucky-carnival-v1/SourceRules.json" LogicalName="LuckyCarnival.source.json" />
     <EmbeddedResource Include="../../vendor/festival-player-send-v1/SourceRules.json" LogicalName="FestivalPlayerSend.source.json" />
     <EmbeddedResource Include="../../vendor/temporary-vip-v1/SourceRules.json" LogicalName="TemporaryVip.source.json" />
     <EmbeddedResource Include="../../vendor/temporary-vip-supply-v1/SourceRules.json" LogicalName="TemporaryVipSupply.source.json" />
@@ -33,6 +49,8 @@
     <EmbeddedResource Include="../../vendor/horse-racing-v1/SourceRules.json" LogicalName="HorseRacing.source.json" />
 
     <EmbeddedResource Include="../../vendor/horse-racing-v2/SourceProof.json" LogicalName="HorseRacing.phase2.json" />
+    <EmbeddedResource Include="../../vendor/tianma-racing-v1/SourceRules.json" LogicalName="TianMaRacing.source.json" />
+    <Compile Include="../../client/quality-of-life/TianMaRacingWire.cs" Link="Imported/TianMaRacingWire.cs" />
 
     <EmbeddedResource Include="../../vendor/fun-answer-v1/SourceRules.json" LogicalName="FunAnswer.source.json" />
 
@@ -139,8 +157,19 @@
 
     <EmbeddedResource Include="../../vendor/divinity-source-v1/DivinityCatalog.bytes" LogicalName="Divinity.original.bytes" />
 
+    <EmbeddedResource Include="../../vendor/divinity-source-v1/ProtagonistQuality8AndAuras.json" LogicalName="Divinity.rainbow-auras.json" />
+
     <EmbeddedResource Include="../../vendor/banxia-random-boxes/RandomBoxRules.json" LogicalName="RandomBox.original.json" />
 
+    <Compile Include="../../client/quality-of-life/ArenaGearWire.cs" Link="Imported/ArenaGearWire.cs" />
+    <Compile Include="../../client/quality-of-life/HorseRacingWire.cs" Link="Imported/HorseRacingWire.cs" />
+    <Compile Include="../../client/quality-of-life/NoticePagination.cs" Link="Imported/NoticePagination.cs" />
+    <Compile Include="../../client/quality-of-life/SeaTrialObjectiveRewardWire.cs" Link="Imported/SeaTrialObjectiveRewardWire.cs" />
+    <Compile Include="../../client/quality-of-life/SeaTrialTeamWire.cs" Link="Imported/SeaTrialTeamWire.cs" />
+    <Compile Include="../../client/quality-of-life/PeakArenaWire.cs" Link="Imported/PeakArenaWire.cs" />
+    <Compile Include="../../client/quality-of-life/MailboxWire.cs" Link="Imported/MailboxWire.cs" />
+    <Compile Include="../../client/quality-of-life/ForbiddenAssistWire.cs" Link="Imported/ForbiddenAssistWire.cs" />
+    <Compile Include="../../client/quality-of-life/VipTitleShareRules.cs" Link="Imported/VipTitleShareRules.cs" />
     <Compile Include="../../vendor/FrameCodec.cs" Link="Imported/FrameCodec.cs" />
 
     <Compile Include="../../vendor/FrameHeader.cs" Link="Imported/FrameHeader.cs" />
@@ -192,5 +221,10 @@
     <EmbeddedResource Include="../../vendor/wonderland-protection-items-v1/ProtectionItemDefinitions.json" LogicalName="Wonderland.protection-items.json" />
   </ItemGroup>
   <ItemGroup><EmbeddedResource Include="../../vendor/f25-reward-source.json" LogicalName="VoucherVip.half-source.json" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="../../vendor/banxia-inventory/drop-compliance-replacements.json" LogicalName="DropCompliance.rules.json" /></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../vendor/week-target-v1/SourceRules.json" LogicalName="WeekTarget.source.json" />
+    <EmbeddedResource Include="../../vendor/week-target-v1/ExecutionPolicy.json" LogicalName="WeekTarget.policy.json" />
+  </ItemGroup>
 </Project>
 

@@ -150,6 +150,8 @@ public sealed record DungeonBattleRun(BattleFrozenScript Script,
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DungeonMultiwaveAudit? MultiwaveAudit { get; init; }
     public IReadOnlyDictionary<uint, ulong> FinalHealthByPosition { get; init; } = new Dictionary<uint, ulong>();
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<uint, uint> EnemyStunnedRoundsByPosition { get; init; } = new Dictionary<uint, uint>();
 }
 public sealed record DungeonBattleDraw(uint Round, ulong ActionId, ulong SourceActorId,
     ulong TargetActorId, int Value, bool Stunned)
@@ -479,6 +481,7 @@ public static partial class DungeonBattleSimulation
             {
                 started.Actors.Add(Baseline(actor));
             }
+            SeaTrialChapter9Open(started);
             _script.Events.Add(new BattleEvent { Started = started });
             RainbowOpen();
         }
@@ -489,6 +492,7 @@ public static partial class DungeonBattleSimulation
             {
                 _totalRounds++;
                 _script.Events.Add(new BattleEvent { RoundStarted = new BattleRoundStarted { Round = _round } });
+                SeaTrialChapter9RoundStart();
                 if (_round > 1)
                     foreach (var actor in _order.Where(actor => actor.Hp > 0 && (actor.Input.RoundRage > 0 || actor.Input.Title?.RoundAngerPartsPerMillion > 0)))
                     {
@@ -505,6 +509,7 @@ public static partial class DungeonBattleSimulation
                         if (actor.Hp > 0 && actor.Statuses.Contains(status) && IsTick(status.Effect.Kind)) Tick(actor, status);
                     FlushRainbowUltimates();
                     if (actor.Hp > 0 && !actor.Has(BattleSkillEffectKind.Stun)) Act(actor);
+                    else RecordSeaTrialStunnedTurn(actor);
                     foreach (var status in atStart)
                         if (actor.Statuses.Contains(status) && --status.Remaining == 0) Remove(actor, status);
                     if (_actors.Where(value => value.Friend && !value.Weapon).All(value => value.Hp == 0)) return Finish(BattleCompletionReason.Defeat);
@@ -703,9 +708,7 @@ public static partial class DungeonBattleSimulation
                         }
                         var critical = equipmentLethal is null && effect.Kind is not (BattleSkillEffectKind.RepeatDamage or BattleSkillEffectKind.FixedDamage or BattleSkillEffectKind.Lethal) && landed &&
                             (skill.GuaranteedCritical || AttributeRoll(actor, target, "critical",
-                                (long)actor.Hero.CriticalChancePartsPerMillion - target.Hero.AntiCriticalChancePartsPerMillion +
-                                (actor.Modifier(BattleSkillAttribute.Critical) + skill.CriticalBonusPercent -
-                                    target.Modifier(BattleSkillAttribute.AntiCritical)) * 10_000L));
+                                SeaTrialChapter9CriticalChancePpm(actor, target, skill)));
                         var defense = effect.Kind is BattleSkillEffectKind.FixedDamage or BattleSkillEffectKind.Lethal ? 0m : target.Defense(actor.CurrentPhysicalDamage);
                         if (landed && !target.Has(BattleSkillEffectKind.Invincible) && effect.Kind is not (BattleSkillEffectKind.RepeatDamage or BattleSkillEffectKind.FixedDamage or BattleSkillEffectKind.Lethal))
                         {
@@ -762,6 +765,7 @@ public static partial class DungeonBattleSimulation
                         if (!landed) continue;
                     }
                     if (Negative(effect) && (target.Has(BattleSkillEffectKind.Invincible) || target.Has(BattleSkillEffectKind.Immunity) ||
+                        SeaTrialChapter9NegativeImmune(target, effect) ||
                         effect.Kind == BattleSkillEffectKind.Stun && target.Input.EffectImmunities.Contains(BattleEffectType.Stun) ||
                         effect.Kind == BattleSkillEffectKind.Anger && effect.AngerDelta < 0 && target.Input.EffectImmunities.Contains(BattleEffectType.DecreaseAnger)))
                     {
@@ -953,7 +957,7 @@ public static partial class DungeonBattleSimulation
 
         private ulong Damage(Fighter source, Fighter target, int percent, long flat, bool critical, decimal defense)
         {
-            var amount = Math.Max(0m, source.Attack * percent / 100m + flat - defense) * DamageFactor(source, target) * (critical ? 1.5m : 1m);
+            var amount = Math.Max(0m, source.Attack * percent / 100m + flat - defense) * DamageFactor(source, target) * SeaTrialChapter9CriticalMultiplier(critical);
             if (source.Input.HiddenWeapon is null && target.Input.HiddenWeapon is null)
             {
                 var add = (source.Input.DragonLegendTitle?.DamageAddPpm ?? 0) + (source.Input.GroupDupTitle?.DamageAddPpm ?? 0);
@@ -969,7 +973,7 @@ public static partial class DungeonBattleSimulation
         {
             var before = target.Hp;
             var immune = kind != BattleSkillEffectKind.FixedDamage && target.Has(BattleSkillEffectKind.Invincible);
-            var loss = immune ? 0 : Math.Min(before, WorldBossDamage(source, target, theory));
+            var loss = immune ? 0 : Math.Min(before, SeaTrialChapter9ClampDamage(WorldBossDamage(source, target, theory)));
             loss=RainbowProtect(target,loss);
             var type = kind switch
             {
@@ -1051,14 +1055,14 @@ public static partial class DungeonBattleSimulation
         }
 
         private void Heal(Fighter source, Fighter target, uint skillId, BattleSkillEffectKind kind, ulong theory, bool critical = false,
-            string? auditKind = null,BattleEffectType? effectType=null)
+            string? auditKind = null,BattleEffectType? effectType=null,bool reactive=false)
         {
             var before = target.Hp;
             if(kind!=BattleSkillEffectKind.Lifesteal)theory=BeltHealing(target,theory);
             var amount = Math.Min(target.Hero.Health - before, theory);
             var type = effectType??(kind == BattleSkillEffectKind.Lifesteal ? BattleEffectType.LifeSteal :
                 kind == BattleSkillEffectKind.ExtraHealing ? BattleEffectType.AdditionalHealing : BattleEffectType.RecoverHp);
-            Impact(source, target, type, checked((long)amount), critical, false, false, false);
+            Impact(source, target, type, checked((long)amount), critical, false, false, reactive);
             Audit(source, target, skillId, auditKind ?? kind.ToString(), theory, checked((long)amount), before, target.Anger, 0);
         }
 
@@ -1129,8 +1133,9 @@ public static partial class DungeonBattleSimulation
         {
             var before = target.Hp;
             var healing = status.Effect.Kind == BattleSkillEffectKind.HealOverTime;
-            var amount = healing ? Math.Min(target.Hero.Health - before, BeltHealing(target,status.Magnitude))
-                : target.Has(BattleSkillEffectKind.Invincible) ? 0 : Math.Min(before, WorldBossDamage(status.Source, target, status.Magnitude));
+            var tickMagnitude = healing ? status.Magnitude : SeaTrialChapter9DotMagnitude(status);
+            var amount = healing ? Math.Min(target.Hero.Health - before, BeltHealing(target,tickMagnitude))
+                : target.Has(BattleSkillEffectKind.Invincible) ? 0 : Math.Min(before, SeaTrialChapter9ClampDamage(WorldBossDamage(status.Source, target, tickMagnitude)));
             if(!healing)amount=RainbowProtect(target,amount);
             var delta = healing ? checked((long)amount) : -checked((long)amount);
             target.Hp = checked((ulong)(checked((long)before) + delta));
@@ -1185,7 +1190,7 @@ public static partial class DungeonBattleSimulation
             var deaths = _actors.Count(actor => actor.Friend && !actor.Weapon && actor.Hp == 0);
             _script.PassedStarMask = _scenario.BattleType is 8 or 10 or 11 or FoeInvasionBattleCatalog.BattleType or PeakRoadRules.BattleType or 19 or GroupDupBattleRules.BattleType or 23 or 24 || completion != BattleCompletionReason.Victory ? 0u : deaths == 0 ? 7u : deaths == 1 ? 3u : 1u;
             if (_scenario.BattleType == 7 && completion == BattleCompletionReason.Victory)
-                _script.PassedStarMask = 1u | (_round <= 5 ? 2u : 0u) | (deaths == 0 ? 4u : 0u);
+                _script.PassedStarMask = ComputeSeaTrialStarMask(deaths);
             _script.Events.Add(new BattleEvent { Completed = new BattleCompleted
             {
                 Reason = completion, RoundsUsed = _round,
@@ -1200,6 +1205,7 @@ public static partial class DungeonBattleSimulation
                     _enemyWaves.Select(wave => (IReadOnlyList<DungeonBattleActorSnapshot>)wave.Select(Snapshot).ToArray()).ToArray(),
                     _waves.AsReadOnly(), _totalRounds, _wave),
                 FinalHealthByPosition = _actors.ToDictionary(actor => actor.Position, actor => actor.Hp),
+                EnemyStunnedRoundsByPosition = _enemyStunnedRounds.ToDictionary(pair => pair.Key, pair => pair.Value),
                 RandomDraws = _random.AsReadOnly(), Targets = _targets.AsReadOnly(), Effects = _effects.AsReadOnly()
             };
         }

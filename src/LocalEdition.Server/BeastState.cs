@@ -52,3 +52,9 @@ public sealed class BeastParticipation
     public required ulong MeritReachedSequence { get; set; }
     public required ulong DamageReachedSequence { get; set; }
 }
+
+public sealed class BeastAutoSettingsState
+{
+    public required int[] Strength { get; set; }
+    public bool AutoUseTokens { get; set; }
+}

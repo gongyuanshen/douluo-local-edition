@@ -55,7 +55,12 @@ public sealed partial class ArenaService
             var period = LatestRuler(data.Ruler!);
             if (period is not null)
             {
-                result.Rankings.Add(RulerRanked(period).Select((p, i) => new ArenaRulerRanking { Player = ArenaPlayer.Parser.ParseFrom(p.Player), Damage = p.Damage, Rank = checked((uint)i + 1), Lucky = period.LuckySample is { } pick && period.LuckyCandidates[pick] == p.AccountId }));
+                result.Rankings.Add(RulerRanked(period).Select((p, i) => new ArenaRulerRanking
+                {
+                    Player = WithLiveRankingTitle(data, ArenaPlayer.Parser.ParseFrom(p.Player), now),
+                    Damage = p.Damage, Rank = checked((uint)i + 1),
+                    Lucky = period.LuckySample is { } pick && period.LuckyCandidates[pick] == p.AccountId
+                }));
                 result.LuckyRankings.Add(result.Rankings.Where(x => x.Lucky).Select(x => x.Clone()));
             }
             result.DefeatedRewards.Add(RulerCatalog.RewardBands.Select(x => new ArenaRankReward { StartRank = x.MinimumRank, EndRank = x.MaximumRank, Rewards = { x.Defeated.Select(RulerReward) } }));

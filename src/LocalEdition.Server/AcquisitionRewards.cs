@@ -99,7 +99,7 @@ public sealed class AcquisitionRewards
     {
         52 => 2,
         95 => 3,
-        5 or 8 or 57 or 58 or 59 or 60 or 61 or 62 or 65 or 72 or 75 or 83 or 84 or 85 or 86 or 87 or 89 or 91 or 93 or 1095 or 1096 or 1097 => rewardType,
+        5 or 8 or 57 or 58 or 59 or 60 or 61 or 62 or 65 or 72 or 75 or 83 or 84 or 85 or 86 or 87 or 89 or 91 or 93 or 94 or 1095 or 1096 or 1097 => rewardType,
         _ => 0
     };
 

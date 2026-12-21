@@ -14,6 +14,8 @@ public sealed record DestinyCultivationRow(uint Level, uint ItemId, ulong ItemCo
 
 public sealed class CultivationCatalog
 {
+    internal const uint MaximumLevel = 7, LegacyMaximumLevel = 5, GridCount = 5;
+    internal const string LevelSource = "D08968F36F659C9B7C3EA606D040D9BD54702430DFC620AF9456FA6A9A014627";
     private readonly Dictionary<(uint Position, uint Level), SoulCultivationRow> _stars;
     private readonly Dictionary<(uint Type, uint Level), SoulCultivationRow> _grids;
     private readonly Dictionary<uint, DestinyCultivationRow> _destiny;
@@ -22,11 +24,23 @@ public sealed class CultivationCatalog
     // The only caller supplies the development document after HeroGrowth verifies its exact source hash.
     internal CultivationCatalog(JsonElement development)
     {
+        // The base catalog stays byte-for-byte intact for existing receipts and other growth systems.
+        using var stream = typeof(CultivationCatalog).Assembly.GetManifestResourceStream("SoulLevels.v2.json")
+            ?? throw new InvalidDataException("Missing soul level 6-7 source.");
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        if (FormationReceiptPolicy.Hash(bytes) != LevelSource)
+            throw new InvalidDataException("Soul level 6-7 source hash mismatch.");
+        using var extension = JsonDocument.Parse(bytes);
         _stars = development.GetProperty("soulStarLevels").EnumerateArray()
+            .Concat(extension.RootElement.GetProperty("soulStarLevels").EnumerateArray())
             .Select(row => SoulRow(row, randomWeight: 0)).ToDictionary(row => (row.Position, row.Level));
         _grids = development.GetProperty("soulGridLevels").EnumerateArray()
+            .Concat(extension.RootElement.GetProperty("soulGridLevels").EnumerateArray())
             .Select(row => SoulRow(row, row.GetProperty("randomWeight").GetInt32()))
             .ToDictionary(row => (row.Position, row.Level));
+        if (_stars.Count != 7 * MaximumLevel || _grids.Count != 20 * MaximumLevel)
+            throw new InvalidDataException("Soul cultivation requires 49 star rows and 140 grid rows.");
         SoulGridTypeWeights = _grids.Values.Where(row => row.Level == 1).OrderBy(row => row.Position)
             .Select(row => (row.Position, row.RandomWeight)).ToArray();
         _destiny = development.GetProperty("destinyLevels").EnumerateArray()
@@ -49,15 +63,15 @@ public sealed class CultivationCatalog
         if (hero.DestinyLevel < 18 && hero.DestinyProgress >= Destiny(hero.DestinyLevel).MaxExperience)
             throw new InvalidDataException("Saved destiny progress is outside its current source-table level.");
         foreach (var star in state.SoulStars)
-            if (star.Level < 5 && star.Experience >= SoulStar(star.Position, star.Level + 1).MaxExperience)
+            if (star.Level < MaximumLevel && star.Experience >= SoulStar(star.Position, star.Level + 1).MaxExperience)
                 throw new InvalidDataException($"Saved soul-star EXP cursor is outside its next source-table level at position {star.Position}.");
         foreach (var grid in state.SoulGrids)
-            if (grid.Level < 5 && grid.Experience >= SoulGrid(grid.Type, grid.Level + 1).MaxExperience)
+            if (grid.Level < MaximumLevel && grid.Experience >= SoulGrid(grid.Type, grid.Level + 1).MaxExperience)
                 throw new InvalidDataException($"Saved soul-grid EXP cursor is outside its next source-table level at position {grid.Position}.");
     }
 
     // Snapshot parsing has no filesystem/catalog dependency. The same structural contract is reused at service entry.
-    internal static void ValidateShape(PartnerDevelopmentState state, HeroSummary hero)
+    internal static void ValidateShape(PartnerDevelopmentState state, HeroSummary hero, uint maximum = MaximumLevel)
     {
         if (state.HeroInstanceId != hero.HeroInstanceId)
             throw new InvalidDataException("Saved cultivation state belongs to another hero.");
@@ -74,19 +88,20 @@ public sealed class CultivationCatalog
             throw new InvalidDataException("Saved soul stars must contain each position 1 through 7 exactly once.");
         foreach (var star in state.SoulStars)
         {
-            if (star.Level > 5 || star.Level == 5 && star.Experience != 0)
+            if (star.Level > maximum || star.Level == maximum && star.Experience != 0)
                 throw new InvalidDataException($"Saved soul-star level or EXP cursor is invalid at position {star.Position}.");
         }
         var minimum = state.SoulStars.Min(star => star.Level);
         if (state.SoulStars.Max(star => star.Level) > minimum + 1)
             throw new InvalidDataException("Saved soul-star levels violate the sequential seven-star advancement rule.");
         // EXP carried over by an approved upgrade remains valid even while this star is above the minimum.
-        if (state.SoulGrids.Count != minimum || state.SoulGrids.Any(grid => grid.Position < 1 || grid.Position > minimum) ||
+        var unlocked = Math.Min(minimum, GridCount);
+        if (state.SoulGrids.Count != unlocked || state.SoulGrids.Any(grid => grid.Position < 1 || grid.Position > unlocked) ||
             state.SoulGrids.Select(grid => grid.Position).Distinct().Count() != state.SoulGrids.Count)
             throw new InvalidDataException("Saved soul grids do not match the contiguous positions unlocked by all seven stars.");
         foreach (var grid in state.SoulGrids)
         {
-            if (grid.Type is < 1 or > 20 || grid.Level > 5 || grid.Level == 5 && grid.Experience != 0)
+            if (grid.Type is < 1 or > 20 || grid.Level > maximum || grid.Level == maximum && grid.Experience != 0)
                 throw new InvalidDataException($"Saved soul-grid type, level or EXP cursor is invalid at position {grid.Position}.");
         }
     }

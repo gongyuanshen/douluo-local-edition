@@ -11,13 +11,16 @@ public sealed partial class WonderlandCheckpointService
 {
     public static bool IsReceipt(OperationRecord record) => record.ReceiptFormat is Version or ExpansionVersion or ContinuationVersion or RegionCompletionVersion or ExplorationVersion or RegionsVersion or ExpandedExplorationVersion or GatheringVersion || record.WonderlandCheckpointTransaction is not null;
 
-    public static void ValidateOperation(OperationRecord record, string key, ushort command)
+    public static void ValidateOperation(OperationRecord record, string key, ushort command) =>
+        _ = ValidateOperationCore(record, key, command);
+
+    private static WonderlandCheckpointRole? ValidateOperationCore(OperationRecord record, string key, ushort command)
     {
         try
         {
-            if (IsGatheringReceipt(record)) { ValidateGatheringOperation(record, key, command); return; }
-            if (IsRegionalReceipt(record)) { ValidateRegionalOperation(record, key, command); return; }
-            if (IsExplorationReceipt(record)) { ValidateExplorationOperation(record, key, command); return; }
+            if (IsGatheringReceipt(record)) { ValidateGatheringOperation(record, key, command); return null; }
+            if (IsRegionalReceipt(record)) { ValidateRegionalOperation(record, key, command); return null; }
+            if (IsExplorationReceipt(record)) return ValidateExplorationOperation(record, key, command);
             var fact = record.WonderlandCheckpointTransaction ?? throw new InvalidDataException("Wonderland receipt lost its complete source transaction.");
             var version = VersionForSource(fact.SourceSha256);
             var legacy = version == Version;
@@ -76,6 +79,7 @@ public sealed partial class WonderlandCheckpointService
                     result.Settlement.Rewards.Count != 0 || !result.StateOps.IsEmpty)
                     throw new InvalidDataException("Wonderland frozen Type28 script and original BattleResult disagree.");
             }
+            return null;
         }
         catch (Exception error) when (error is InvalidProtocolBufferException or JsonException or CommandRejectedException)
         {
@@ -116,51 +120,64 @@ public sealed partial class WonderlandCheckpointService
         var expected = state.Roles.ToDictionary(row => row.AccountId, row => row with { Completed = 0, Box2Claimed = false, Box4Claimed = false, Box8Claimed = false, Box10Claimed = false, Exploration = null, Regions = null });
         WonderlandGatheringState? expectedGathering = null;
         var audit = data.FormationReceiptAudit!;
+        var currentKeys = new HashSet<string>(audit.CurrentReceipts.Length, StringComparer.Ordinal);
+        using var prefixBuffer = new MemoryStream();
+        prefixBuffer.WriteByte((byte)'[');
+        string PrefixHash()
+        {
+            var length = checked((int)prefixBuffer.Length);
+            prefixBuffer.WriteByte((byte)']');
+            var hex = Convert.ToHexString(SHA256.HashData(prefixBuffer.GetBuffer().AsSpan(0, length + 1)));
+            prefixBuffer.SetLength(length);
+            return hex;
+        }
         for (var index = 0; index < audit.CurrentReceipts.Length; index++)
         {
             var entry = audit.CurrentReceipts[index];
+            currentKeys.Add(entry.OperationKey);
             if (!data.Operations.TryGetValue(entry.OperationKey, out var record))
                 throw new InvalidDataException($"Wonderland authenticated receipt {entry.OperationKey} was deleted.");
-            if (!IsReceipt(record)) continue;
-            ValidateOperation(record, entry.OperationKey, entry.Command);
-            var fact = record.WonderlandCheckpointTransaction!;
-            if (record.CommittedAtMs < state.ActivatedAtMs || fact.BeforeReceiptCount != index ||
-                fact.BeforeReceiptSha256 != FormationReceiptPolicy.RegistryHash(audit.CurrentReceipts[..index]) ||
-                !expected.TryGetValue(fact.AccountId, out var previous) || !ProgressEqual(previous, fact.BeforeProgress))
-                throw new InvalidDataException("Wonderland progress differs from its exact authenticated append prefix.");
-            var request = ExecuteFeatureActionRequest.Parser.ParseFrom(fact.Request);
-            if (IsGatheringReceipt(record))
+            if (IsReceipt(record))
             {
-                expectedGathering = ReplayGatheringRegistry(fact, request, record.CommittedAtMs, expectedGathering, expected);
-                continue;
+                var explorationAfter = ValidateOperationCore(record, entry.OperationKey, entry.Command);
+                var fact = record.WonderlandCheckpointTransaction!;
+                if (record.CommittedAtMs < state.ActivatedAtMs || fact.BeforeReceiptCount != index ||
+                    fact.BeforeReceiptSha256 != PrefixHash() ||
+                    !expected.TryGetValue(fact.AccountId, out var previous) || !ProgressEqual(previous, fact.BeforeProgress))
+                    throw new InvalidDataException("Wonderland progress differs from its exact authenticated append prefix.");
+                var request = ExecuteFeatureActionRequest.Parser.ParseFrom(fact.Request);
+                if (IsGatheringReceipt(record))
+                {
+                    expectedGathering = ReplayGatheringRegistry(fact, request, record.CommittedAtMs, expectedGathering, expected);
+                }
+                else if (IsRegionalReceipt(record))
+                {
+                    var regionalAction = ParseRegionalRequest(request);
+                    expected[fact.AccountId] = RegionalAfter(previous, regionalAction, fact.Battle is not null && BattleWon(fact.Battle));
+                }
+                else if (IsExplorationReceipt(record))
+                {
+                    if (!GatheringEqual(fact.Exploration!.GatheringBefore, expectedGathering))
+                        throw new InvalidDataException("Exploration expert reservations use a different authenticated gathering prefix.");
+                    expected[fact.AccountId] = explorationAfter!;
+                }
+                else
+                {
+                    var action = ParseRequest(request, VersionForSource(fact.SourceSha256));
+                    expected[fact.AccountId] = action.Action == "claim-box"
+                        ? ClaimBoxProgress(previous, action.BoxId) :
+                        BattleWon(fact.Battle!) ? previous with { Completed = action.CheckpointId } : previous;
+                }
             }
-            if (IsRegionalReceipt(record))
-            {
-                var regionalAction = ParseRegionalRequest(request);
-                expected[fact.AccountId] = RegionalAfter(previous, regionalAction, fact.Battle is not null && BattleWon(fact.Battle));
-                continue;
-            }
-            if (IsExplorationReceipt(record))
-            {
-                if (!GatheringEqual(fact.Exploration!.GatheringBefore, expectedGathering))
-                    throw new InvalidDataException("Exploration expert reservations use a different authenticated gathering prefix.");
-                var beforeAccount = JsonSerializer.Deserialize<AccountRecord>(fact.BeforeAccount)!;
-                var beforeWorld = WorldService.ReadSavedWorld(beforeAccount);
-                expected[fact.AccountId] = ReplayExplorationForVersion(record, ParseExplorationRequest(request), beforeWorld, previous,
-                    request.OperationId, DateTimeOffset.FromUnixTimeMilliseconds(record.CommittedAtMs), fact.Exploration!).After;
-                continue;
-            }
-            var action = ParseRequest(request, VersionForSource(fact.SourceSha256));
-            expected[fact.AccountId] = action.Action == "claim-box"
-                ? ClaimBoxProgress(previous, action.BoxId) :
-                BattleWon(fact.Battle!) ? previous with { Completed = action.CheckpointId } : previous;
+            if (index > 0) prefixBuffer.WriteByte((byte)',');
+            JsonSerializer.Serialize(prefixBuffer, entry);
         }
         ValidateGatheringCoverage(state.Gathering, expected);
         if (!GatheringEqual(state.Gathering, expectedGathering))
             throw new InvalidDataException("Gathering shared state differs from the complete authenticated operation history.");
         if (state.Roles.Any(row => !ProgressEqual(row, expected[row.AccountId])))
             throw new InvalidDataException("Wonderland persisted progress or box flags have no exact committed history.");
-        if (data.Operations.Where(row => IsReceipt(row.Value)).Any(row => !audit.CurrentReceipts.Any(entry => entry.OperationKey == row.Key)))
+        if (data.Operations.Where(row => IsReceipt(row.Value)).Any(row => !currentKeys.Contains(row.Key)))
             throw new InvalidDataException("Wonderland operation is outside the protected receipt registry.");
     }
 

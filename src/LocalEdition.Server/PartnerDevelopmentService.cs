@@ -19,6 +19,7 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
     public const string MaterialRuleVersion = "personal-partner-experience-cultivation-v2";
     public const string RefundRuleVersion = FormationReceiptPolicy.PartnerRefundFormat;
     public const string SalePreviewFeature="partner-disposal";
+    public const PartnerDevelopmentAction SelectProtagonistAuraAction = (PartnerDevelopmentAction)26;
     private static readonly JsonSerializerOptions SaleJson=new(){UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow};
 
     public ExecuteFeatureActionResponse PreviewSale(ulong accountId,ExecuteFeatureActionRequest request)
@@ -31,7 +32,8 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
         var selection=new ExecutePartnerDevelopmentRequest{OperationId=request.OperationId,Action=PartnerDevelopmentAction.Sell};
         selection.TargetHeroInstanceIds.Add(selectors.hero_ids??[]);ValidateSaleSelectors(selection);
         var data=store.Read();var (account,world,_,partners,_)=heroes.ReadRole(data,accountId);
-        var sold=selection.TargetHeroInstanceIds.Select(id=>SellTarget(account,world,id)).ToArray();
+        var heroesById=IndexHeroesById(world);var disposable=new DisposableIndex(world);
+        var sold=selection.TargetHeroInstanceIds.Select(id=>SellTarget(account,heroesById,disposable,id)).ToArray();
         var plan=PartnerInvestmentLedger.Prepare(data,account,world,partners,selection.TargetHeroInstanceIds);
         var price=SalePrice(sold);var preview=new SalePreview(SalePreviewVersion,accountId,selection.TargetHeroInstanceIds.ToArray(),
             clock.GetUtcNow().AddMinutes(5).ToUnixTimeMilliseconds(),SaleFingerprint(data,account,world,partners,sold,plan,price,SalePreviewVersion));
@@ -83,13 +85,16 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
                 }
                 case PartnerDevelopmentAction.Upgrade:
                 {
-                    target = Target(world, request.HeroInstanceId, material: true);
+                    var heroesById = IndexHeroesById(world);
+                    var statesById = IndexStatesById(partners.States);
+                    var disposable = new DisposableIndex(world);
+                    target = Target(heroesById, request.HeroInstanceId, material: true);
                     var playerLevel = world.Profile.Baseline.Role.Level;
                     if (PartnerCatalog.IsExperienceMaterialDefinition(target.HeroDefinitionId) && playerLevel < 4)
                         throw Reject(ResultCode.UnsupportedCommand, "The source experience-material upgrade entry requires player level4.");
                     if (target.Level >= playerLevel)
                         throw Reject(ResultCode.UnsupportedCommand, "The ordinary partner is already at the player's level cap.");
-                    var materials = request.MaterialHeroInstanceIds.Select(id => Material(account, world, partners, id)).ToArray();
+                    var materials = request.MaterialHeroInstanceIds.Select(id => Material(account, heroesById, statesById, disposable, id)).ToArray();
                     ulong experience = 0;
                     foreach (var material in materials)
                     {
@@ -124,7 +129,8 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
                 }
                 case PartnerDevelopmentAction.Sell:
                 {
-                    var sold=request.TargetHeroInstanceIds.Select(id=>SellTarget(account,world,id)).ToArray();
+                    var heroesById=IndexHeroesById(world);var disposable=new DisposableIndex(world);
+                    var sold=request.TargetHeroInstanceIds.Select(id=>SellTarget(account,heroesById,disposable,id)).ToArray();
                     target=sold[0];
                     investmentCapture=PartnerInvestmentLedger.Capture(account,target.HeroInstanceId,world,partners);
                     refundPlan=PartnerInvestmentLedger.Prepare(data,account,world,partners,request.TargetHeroInstanceIds);
@@ -164,6 +170,17 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
                     response.QualityUpgrade = definition.Color == 5 && target.AscensionLevel == 12;
                     response.ItemStacks.Add(new ItemStack { ItemId = row.ItemId });
                     response.ItemStacks.Add(new ItemStack { ItemId = definition.FragmentId });
+                    break;
+                }
+                case SelectProtagonistAuraAction:
+                {
+                    var protagonist = FindSingleHeroOrDefault(world, 1)
+                        ?? throw Reject(ResultCode.InvalidRoleSelection, "Protagonist hero instance 1 is absent.");
+                    if (!DivinitySourceCatalog.IsRainbowProtagonistDefinition(protagonist.HeroDefinitionId))
+                        throw Reject(ResultCode.UnsupportedCommand, "仅升彩主角可切换攻防光环。");
+                    var offensive = request.Method == 2u;
+                    account.ProtagonistOffensiveAura = offensive;
+                    target = DivinityWireProtocol.SetProtagonistOffensiveAura(world, offensive);
                     break;
                 }
             }
@@ -207,15 +224,13 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
             var row = growth.Partners.Breakthrough(target.HeroDefinitionId, target.BreakthroughLevel + 1);
             if (world.Profile.Baseline.Role.Level < 5 || target.Level < row.MinimumLevel)
                 throw Reject(ResultCode.HeroBreakthroughLevelNotEnough, $"Breakthrough +{row.Level} requires player level 5 and partner level {row.MinimumLevel}.");
-            var material = All(world).Where(hero => hero.HeroInstanceId != target.HeroInstanceId &&
-                hero.HeroDefinitionId == target.HeroDefinitionId && !InFormation(world, hero.HeroInstanceId) &&
-                !WearsEquipment(world, hero.HeroInstanceId) &&
-                !WearsSoulBone(world, hero.HeroInstanceId) &&
-                !WearsSoulTool(world, hero.HeroInstanceId) &&
-                !WearsDivineWing(world, hero.HeroInstanceId) &&
-                !WearsSoulWeapon(world, hero.HeroInstanceId) &&
+            var statesById = IndexStatesById(partners.States);
+            var disposable = new DisposableIndex(world);
+            var material = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).Where(hero => hero.HeroInstanceId != target.HeroInstanceId &&
+                hero.HeroDefinitionId == target.HeroDefinitionId &&
+                disposable.IsUnoccupiedInWorld(hero.HeroInstanceId) &&
                 !ForbiddenPatrolService.IsPartnerOccupied(account, hero.HeroInstanceId) &&
-                Pristine(hero, partners.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId), account))
+                Pristine(hero, GetSingleState(statesById, hero.HeroInstanceId), account))
                 .OrderBy(hero => hero.HeroInstanceId.ToString(CultureInfo.InvariantCulture), StringComparer.Ordinal)
                 .Take(checked((int)row.PartnerCost)).Select(hero => hero.HeroInstanceId).ToArray();
             if (material.Length != row.PartnerCost)
@@ -243,8 +258,17 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
 
     private static void ValidateRequest(ExecutePartnerDevelopmentRequest request)
     {
-        if (request.Action is not (PartnerDevelopmentAction.FragmentCompose or PartnerDevelopmentAction.Upgrade or PartnerDevelopmentAction.FengshenUpgrade or PartnerDevelopmentAction.Sell))
+        if (request.Action is not (PartnerDevelopmentAction.FragmentCompose or PartnerDevelopmentAction.Upgrade or PartnerDevelopmentAction.FengshenUpgrade or PartnerDevelopmentAction.Sell or SelectProtagonistAuraAction))
             throw Reject(ResultCode.UnsupportedCommand, "This ordinary partner action is not implemented.");
+        if (request.Action == SelectProtagonistAuraAction)
+        {
+            if (request.OperationId.Length != 16 || request.HeroInstanceId != 1 || request.Method is not (1u or 2u) ||
+                request.Position != 0 || request.Times != 0 || request.DefinitionId != 0 || request.Quantity != 0 ||
+                request.MaterialHeroInstanceIds.Count != 0 || request.RetainedPositions.Count != 0 ||
+                request.TargetHeroInstanceIds.Count != 0 || request.ResetPreviewToken.Length != 0)
+                throw Reject(ResultCode.BadPayload, "SelectProtagonistAura requires 16-byte OperationId, HeroInstanceId=1 and Method=1 (Defense) or Method=2 (Attack).");
+            return;
+        }
         if (request.OperationId.Length != 16 || request.Position != 0 || request.Method != 0 || request.Times != 0 ||
             request.RetainedPositions.Count != 0 || request.Action!=PartnerDevelopmentAction.Sell && (request.TargetHeroInstanceIds.Count != 0 || request.ResetPreviewToken.Length != 0))
             throw Reject(ResultCode.BadPayload, "Ordinary partner request contains missing identity or unrelated action parameters.");
@@ -268,8 +292,18 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
 
     private HeroSummary Target(EnterWorldResponse world, ulong id, bool material = false)
     {
-        var hero = All(world).SingleOrDefault(row => row.HeroInstanceId == id)
+        var hero = FindSingleHeroOrDefault(world, id)
             ?? throw Reject(ResultCode.InvalidRoleSelection, $"Partner instance {id} is not currently owned.");
+        return ValidateTargetHero(hero, id, material);
+    }
+    private HeroSummary Target(Dictionary<ulong, HeroSummary> heroesById, ulong id, bool material = false)
+    {
+        if (!heroesById.TryGetValue(id, out var hero))
+            throw Reject(ResultCode.InvalidRoleSelection, $"Partner instance {id} is not currently owned.");
+        return ValidateTargetHero(hero, id, material);
+    }
+    private HeroSummary ValidateTargetHero(HeroSummary hero, ulong id, bool material)
+    {
         if (id == 1)
             throw Reject(ResultCode.UnsupportedCommand, "This cultivation path requires an ordinary partner.");
         if (!material && PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId))
@@ -277,21 +311,22 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
         growth.Partners.ByDefinition(hero.HeroDefinitionId);
         return hero;
     }
-    private HeroSummary Material(AccountRecord account, EnterWorldResponse world, GetPartnerDevelopmentStateResponse partners, ulong id)
+    private HeroSummary Material(AccountRecord account, Dictionary<ulong, HeroSummary> heroesById,
+        Dictionary<ulong, PartnerDevelopmentState> statesById, DisposableIndex disposable, ulong id)
     {
-        var hero = Target(world, id, material: true);
-        RequireDisposable(account,world,id);
-        var state = partners.States.Single(row => row.HeroInstanceId == id);
+        var hero = Target(heroesById, id, material: true);
+        disposable.RequireDisposable(account, id);
+        var state = GetSingleState(statesById, id);
         if (!PartnerCatalog.IsExperienceMaterialDefinition(hero.HeroDefinitionId) && !Pristine(hero, state, account))
             throw Reject(ResultCode.UnsupportedCommand, $"Partner instance {id} has cultivation and cannot be consumed as material.");
         return hero;
     }
-    private HeroSummary SellTarget(AccountRecord account,EnterWorldResponse world,ulong id)
+    private HeroSummary SellTarget(AccountRecord account, Dictionary<ulong, HeroSummary> heroesById, DisposableIndex disposable, ulong id)
     {
-        var hero=Target(world,id,material:true);
+        var hero=Target(heroesById,id,material:true);
         if(growth.Partners.ByDefinition(hero.HeroDefinitionId).Color>=5 || hero.GoldAdvanced)
             throw Reject(ResultCode.UnsupportedCommand,"The original partner sale entry permits white/green/blue/purple only; orange and higher use their separate lifecycle systems.");
-        RequireDisposable(account,world,id);
+        disposable.RequireDisposable(account,id);
         return hero;
     }
     private static void ValidateSaleSelectors(ExecutePartnerDevelopmentRequest request)
@@ -318,14 +353,18 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
     }
 
     private static string LegacySaleFingerprint(SaveData data,AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,
-        HeroSummary[] sold,PartnerRefundPlan plan,ulong price)=>Hash(JsonSerializer.SerializeToUtf8Bytes(new{
+        HeroSummary[] sold,PartnerRefundPlan plan,ulong price)
+    {
+        var statesById=IndexStatesById(partners.States);
+        return Hash(JsonSerializer.SerializeToUtf8Bytes(new{
             Level=world.Profile.Baseline.Role.Level,Heroes=sold.Select(x=>x.ToByteArray()).ToArray(),
-            Partners=sold.Select(x=>partners.States.Single(y=>y.HeroInstanceId==x.HeroInstanceId).ToByteArray()).ToArray(),
+            Partners=sold.Select(x=>GetSingleState(statesById,x.HeroInstanceId).ToByteArray()).ToArray(),
             Formation=world.Formation.ToByteArray(),Equipment=world.Equipment.Select(x=>x.ToByteArray()).ToArray(),
             Bones=world.SoulBones.Select(x=>x.ToByteArray()).ToArray(),Tools=world.SoulTools.Select(x=>x.ToByteArray()).ToArray(),
             OwnedIds=All(world).Select(x=>x.HeroInstanceId).Order().ToArray(),Plan=plan,Price=price,
             // Existing operation identities detect real equip/unequip ABA without a second revision store.
             ExistingOperationKeys=data.Operations.Keys.Where(key=>key.StartsWith(account.AccountId.ToString(CultureInfo.InvariantCulture)+"/",StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray()}));
+    }
     private void ValidateSalePreview(SaveData data,AccountRecord account,EnterWorldResponse world,GetPartnerDevelopmentStateResponse partners,
         HeroSummary[] sold,PartnerRefundPlan plan,ulong price,ExecutePartnerDevelopmentRequest request)
     {
@@ -382,14 +421,150 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
     internal static bool WearsDivineWing(EnterWorldResponse world, ulong id) => world.DivineWings.Any(block=>block.BaselineChunk.DivineWings.Any(item=>item.OwnerHeroInstanceId==id));
     internal static bool WearsSoulWeapon(EnterWorldResponse world, ulong id) => world.SoulWeapons.Any(block=>block.BaselineChunk.SoulWeapons.Any(item=>item.OwnerHeroInstanceId==id));
     private static HeroSummary[] All(EnterWorldResponse world) => world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).ToArray();
+    private static HeroSummary? FindSingleHeroOrDefault(EnterWorldResponse world, ulong id)
+    {
+        HeroSummary? match = null;
+        foreach (var block in world.Heroes)
+            foreach (var hero in block.BaselineChunk.Heroes)
+                if (hero.HeroInstanceId == id)
+                {
+                    if (match is not null) throw new InvalidOperationException($"Duplicate hero instance {id}.");
+                    match = hero;
+                }
+        return match;
+    }
+    internal static Dictionary<ulong, HeroSummary> IndexHeroesById(EnterWorldResponse world)
+    {
+        var count = 0;
+        foreach (var block in world.Heroes) count += block.BaselineChunk.Heroes.Count;
+        var map = new Dictionary<ulong, HeroSummary>(count);
+        foreach (var block in world.Heroes)
+            foreach (var hero in block.BaselineChunk.Heroes)
+                if (!map.TryAdd(hero.HeroInstanceId, hero))
+                    throw new InvalidOperationException($"Duplicate hero instance {hero.HeroInstanceId}.");
+        return map;
+    }
+    internal static HeroSummary GetSingleHero(Dictionary<ulong, HeroSummary> map, ulong id) =>
+        map.TryGetValue(id, out var hero) ? hero : throw new InvalidOperationException($"Missing hero instance {id}.");
+    internal static Dictionary<ulong, PartnerDevelopmentState> IndexStatesById(ICollection<PartnerDevelopmentState> states)
+    {
+        var map = new Dictionary<ulong, PartnerDevelopmentState>(states.Count);
+        foreach (var state in states)
+            if (!map.TryAdd(state.HeroInstanceId, state))
+                throw new InvalidOperationException($"Duplicate partner development state {state.HeroInstanceId}.");
+        return map;
+    }
+    internal static PartnerDevelopmentState GetSingleState(Dictionary<ulong, PartnerDevelopmentState> map, ulong id) =>
+        map.TryGetValue(id, out var state) ? state : throw new InvalidOperationException($"Missing partner development state {id}.");
+    internal readonly struct DisposableIndex
+    {
+        private readonly HashSet<ulong> _inFormation;
+        private readonly HashSet<ulong> _equipped;
+        private readonly HashSet<ulong> _bones;
+        private readonly HashSet<ulong> _tools;
+        private readonly HashSet<ulong> _wings;
+        private readonly HashSet<ulong> _weapons;
+        public DisposableIndex(EnterWorldResponse world)
+        {
+            _inFormation = [];
+            foreach (var lineup in world.Formation.Baseline.Formations)
+            {
+                foreach (var id in lineup.MainHeroInstanceIds) if (id != 0) _inFormation.Add(id);
+                foreach (var id in lineup.ReinforcementHeroInstanceIds) if (id != 0) _inFormation.Add(id);
+            }
+            _equipped = [];
+            foreach (var block in world.Equipment)
+                foreach (var item in block.BaselineChunk.Equipment)
+                    if (item.OwnerHeroInstanceId != 0) _equipped.Add(item.OwnerHeroInstanceId);
+            _bones = [];
+            foreach (var block in world.SoulBones)
+                foreach (var item in block.BaselineChunk.SoulBones)
+                    if (item.OwnerHeroInstanceId != 0) _bones.Add(item.OwnerHeroInstanceId);
+            _tools = [];
+            foreach (var block in world.SoulTools)
+                foreach (var item in block.Placements)
+                    if (item.HeroInstanceId != 0) _tools.Add(item.HeroInstanceId);
+            _wings = [];
+            foreach (var block in world.DivineWings)
+                foreach (var item in block.BaselineChunk.DivineWings)
+                    if (item.OwnerHeroInstanceId != 0) _wings.Add(item.OwnerHeroInstanceId);
+            _weapons = [];
+            foreach (var block in world.SoulWeapons)
+                foreach (var item in block.BaselineChunk.SoulWeapons)
+                    if (item.OwnerHeroInstanceId != 0) _weapons.Add(item.OwnerHeroInstanceId);
+        }
+        public bool IsUnoccupiedInWorld(ulong id) =>
+            !_inFormation.Contains(id) && !_equipped.Contains(id) && !_bones.Contains(id) &&
+            !_tools.Contains(id) && !_wings.Contains(id) && !_weapons.Contains(id);
+        public void RequireDisposable(AccountRecord account, ulong id)
+        {
+            if (id == 1) throw Reject(ResultCode.UnsupportedCommand, "The protagonist cannot be consumed or sold.");
+            ForbiddenPatrolService.RequirePartnerUnoccupied(account, id);
+            if (_inFormation.Contains(id))
+                throw Reject(ResultCode.UnsupportedCommand, $"Partner instance {id} is assigned to a main or reinforcement slot and cannot be consumed.");
+            if (_equipped.Contains(id))
+                throw Reject(ResultCode.EquipmentWorn, $"Partner instance {id} wears equipment and cannot be consumed; unequip it first.");
+            if (_bones.Contains(id))
+                throw Reject(ResultCode.SoulBoneWorn, $"Partner instance {id} wears a soul-bone and cannot be consumed; unequip it first.");
+            if (_tools.Contains(id))
+                throw Reject(ResultCode.SoulToolWorn, $"Partner instance {id} wears a soul tool and cannot be consumed; unequip it first.");
+            if (_wings.Contains(id))
+                throw Reject(ResultCode.DivineWingLoadoutInvalid, $"Partner instance {id} wears a divine wing and cannot be consumed; unequip it first.");
+            if (_weapons.Contains(id))
+                throw Reject(ResultCode.UnsupportedCommand, $"Partner instance {id} wears a soul weapon and cannot be consumed; unequip it first.");
+        }
+    }
     internal static void Remove(EnterWorldResponse world, GetPartnerDevelopmentStateResponse partners, IEnumerable<ulong> ids)
     {
+        var removeSet = new HashSet<ulong>();
         foreach (var id in ids)
+            if (!removeSet.Add(id))
+                throw new InvalidOperationException($"Duplicate partner removal target {id}.");
+        if (removeSet.Count == 0) return;
+        var foundHeroes = new HashSet<ulong>(removeSet.Count);
+        foreach (var chunk in world.Heroes)
         {
-            var block = world.Heroes.Single(chunk => chunk.BaselineChunk.Heroes.Any(hero => hero.HeroInstanceId == id));
-            block.BaselineChunk.Heroes.Remove(block.BaselineChunk.Heroes.Single(hero => hero.HeroInstanceId == id));
-            partners.States.Remove(partners.States.Single(state => state.HeroInstanceId == id));
+            var list = chunk.BaselineChunk.Heroes;
+            var hasRemoved = false;
+            for (var i = 0; i < list.Count; i++)
+            {
+                var id = list[i].HeroInstanceId;
+                if (!removeSet.Contains(id)) continue;
+                if (!foundHeroes.Add(id))
+                    throw new InvalidOperationException($"Duplicate hero instance {id} during removal.");
+                hasRemoved = true;
+            }
+            if (!hasRemoved) continue;
+            var kept = new List<HeroSummary>(list.Count);
+            for (var i = 0; i < list.Count; i++)
+                if (!removeSet.Contains(list[i].HeroInstanceId))
+                    kept.Add(list[i]);
+            list.Clear();
+            list.Add(kept);
         }
+        if (foundHeroes.Count != removeSet.Count)
+            throw new InvalidOperationException("Cannot remove a non-existent hero instance.");
+
+        var foundStates = new HashSet<ulong>(removeSet.Count);
+        var stateList = partners.States;
+        var keptStates = new List<PartnerDevelopmentState>(stateList.Count - removeSet.Count);
+        for (var i = 0; i < stateList.Count; i++)
+        {
+            var state = stateList[i];
+            if (removeSet.Contains(state.HeroInstanceId))
+            {
+                if (!foundStates.Add(state.HeroInstanceId))
+                    throw new InvalidOperationException($"Duplicate partner state {state.HeroInstanceId} during removal.");
+            }
+            else
+            {
+                keptStates.Add(state);
+            }
+        }
+        if (foundStates.Count != removeSet.Count)
+            throw new InvalidOperationException("Cannot remove a non-existent partner development state.");
+        stateList.Clear();
+        stateList.Add(keptStates);
     }
     private static ulong Quantity(EnterWorldResponse world, uint id) => world.Inventory.Baseline.Items.SingleOrDefault(item => item.ItemId == id)?.Quantity ?? 0;
     private static void RequireItem(EnterWorldResponse world, uint id, ulong quantity, ResultCode code)
@@ -429,8 +604,17 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
     {
         uint[] talents = target is null ? [] : growth.Partners.ActiveTalentIds(target).ToArray();
         var formation = command == 73 ? ((BreakthroughHeroResponse)response).Formation : ((ExecutePartnerDevelopmentResponse)response).Formation;
-        var materialStates = formation.Heroes.Where(hero => PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId))
-            .Select(hero => partners.States.Single(state => state.HeroInstanceId == hero.HeroInstanceId).ToByteArray()).ToArray();
+        byte[][] materialStates;
+        if (formation.Heroes.Any(hero => PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId)))
+        {
+            var statesById = IndexStatesById(partners.States);
+            materialStates = formation.Heroes.Where(hero => PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId))
+                .Select(hero => GetSingleState(statesById, hero.HeroInstanceId).ToByteArray()).ToArray();
+        }
+        else
+        {
+            materialStates = [];
+        }
         var receiptVersion=command==228 && ((ExecutePartnerDevelopmentRequest)request).Action is PartnerDevelopmentAction.Upgrade or PartnerDevelopmentAction.Sell ? RefundRuleVersion : MaterialRuleVersion;
         var audit = new PartnerReceipt(receiptVersion, command, request.ToByteArray(), response.ToByteArray(), created.ToArray(), consumed.ToArray(),
             talents, JsonSerializer.SerializeToElement(growth.Partners.Talents.Effects(talents)), materialStates);
@@ -449,10 +633,18 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
         if (record.ReceiptFormat != audit.RuleVersion) throw new InvalidDataException("Partner operation receipt format differs from its frozen source version.");
         ValidateMaterialSource(audit);
         if (!audit.Request.SequenceEqual(request.ToByteArray())) throw new InvalidDataException("Partner receipt request differs from its hashed request.");
-        HeroSummary? target = command == 73 ? BreakthroughHeroResponse.Parser.ParseFrom(audit.Response).Hero :
-            ExecutePartnerDevelopmentRequest.Parser.ParseFrom(audit.Request).Action is PartnerDevelopmentAction.FragmentCompose or PartnerDevelopmentAction.Sell ? null :
-            ExecutePartnerDevelopmentResponse.Parser.ParseFrom(audit.Response).HeroUpserts.Single(hero =>
-                hero.HeroInstanceId == ExecutePartnerDevelopmentRequest.Parser.ParseFrom(audit.Request).HeroInstanceId);
+        HeroSummary? target;
+        if (command == 73)
+        {
+            target = BreakthroughHeroResponse.Parser.ParseFrom(audit.Response).Hero;
+        }
+        else
+        {
+            var parsedRequest = ExecutePartnerDevelopmentRequest.Parser.ParseFrom(audit.Request);
+            target = parsedRequest.Action is PartnerDevelopmentAction.FragmentCompose or PartnerDevelopmentAction.Sell ? null :
+                ExecutePartnerDevelopmentResponse.Parser.ParseFrom(audit.Response).HeroUpserts.Single(hero =>
+                    hero.HeroInstanceId == parsedRequest.HeroInstanceId);
+        }
         uint[] talents = target is null ? [] : growth.Partners.ActiveTalentIds(target).ToArray();
         if (!audit.ActiveTalentIds.SequenceEqual(talents) || audit.TalentEffects.GetRawText() !=
             JsonSerializer.SerializeToElement(growth.Partners.Talents.Effects(talents)).GetRawText())
@@ -528,22 +720,28 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
                     response.CurrencyBalances.Count(currency => currency.CurrencyId == 2) != 1 || audit.RuleVersion!=RefundRuleVersion && response.Rewards.Count != 0 ||
                     response.ResetPreviewToken.Length != 0 || response.ResetCosts.Count != 0 || audit.RuleVersion!=RefundRuleVersion && response.ResetRefunds.Count != 0)
                     throw new InvalidDataException("Partner receipt action, currency or material shape is invalid.");
-                ValidateFormation(response.Formation, audit);
-                if (!response.HeroUpserts.SequenceEqual(response.Formation.Heroes) ||
-                    !response.States.Select(state => state.HeroInstanceId).Order().SequenceEqual(response.HeroUpserts.Select(hero => hero.HeroInstanceId).Order()))
+                var materialStatesById = ValidateFormation(response.Formation, audit);
+                if (!response.HeroUpserts.SequenceEqual(response.Formation.Heroes) || response.States.Count != response.HeroUpserts.Count)
                     throw new InvalidDataException("Partner receipt lacks the complete matching hero and development state collection.");
+                var responseStatesById = new Dictionary<ulong, PartnerDevelopmentState>(response.States.Count);
+                foreach (var stateRow in response.States)
+                    if (!responseStatesById.TryAdd(stateRow.HeroInstanceId, stateRow))
+                        throw new InvalidDataException("Partner receipt lacks the complete matching hero and development state collection.");
+                foreach (var hero in response.HeroUpserts)
+                    if (!responseStatesById.ContainsKey(hero.HeroInstanceId))
+                        throw new InvalidDataException("Partner receipt lacks the complete matching hero and development state collection.");
                 foreach (var hero in response.HeroUpserts)
                 {
-                    var state = response.States.Single(value => value.HeroInstanceId == hero.HeroInstanceId);
+                    var state = responseStatesById[hero.HeroInstanceId];
                     CultivationCatalog.ValidateShape(state, hero);
                     PartnerCatalog.ValidateMaterialShape(hero, state);
                     if (audit.RuleVersion == RuleVersion && PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId) && !Pristine(hero, state))
                         throw new InvalidDataException("Legacy partner receipt material contains non-pristine actual frozen development state.");
                     if (audit.RuleVersion is MaterialRuleVersion or RefundRuleVersion && PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId) &&
-                        !state.Equals(audit.MaterialStates!.Select(PartnerDevelopmentState.Parser.ParseFrom).Single(value => value.HeroInstanceId == hero.HeroInstanceId)))
+                        !state.Equals(GetSingleState(materialStatesById!, hero.HeroInstanceId)))
                         throw new InvalidDataException("Partner receipt material state differs from its frozen response.");
                 }
-                var target = response.HeroUpserts.SingleOrDefault(hero => hero.HeroInstanceId == request.HeroInstanceId);
+                var target = request.HeroInstanceId == 0 ? null : response.HeroUpserts.SingleOrDefault(hero => hero.HeroInstanceId == request.HeroInstanceId);
                 var valid = request.Action switch
                 {
                     PartnerDevelopmentAction.FragmentCompose => audit.CreatedHeroIds.Length == request.Quantity && audit.ConsumedHeroIds.Length == 0 &&
@@ -562,6 +760,13 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
                         response.PreviousLevel < 24 && response.Level == response.PreviousLevel + 1 && response.Level == target.AscensionLevel &&
                         response.Upgraded && response.ExperienceGained == 0 && response.Milestone == (response.Level % 4 == 0) &&
                         (!response.QualityUpgrade || response.Level == 12),
+                    SelectProtagonistAuraAction => target is not null && target.HeroInstanceId == 1 &&
+                        DivinitySourceCatalog.IsRainbowProtagonistDefinition(target.HeroDefinitionId) &&
+                        DivinityWireProtocol.IsOffensiveAura(target) == (request.Method == 2u) &&
+                        audit.CreatedHeroIds.Length == 0 && audit.ConsumedHeroIds.Length == 0 &&
+                        response.ItemStacks.Count == 0 && !response.Upgraded &&
+                        response.PreviousLevel == 0 && response.Level == 0 && response.ExperienceGained == 0 &&
+                        !response.Milestone && !response.QualityUpgrade,
                     _ => false
                 };
                 if (!valid) throw new InvalidDataException("Partner receipt action result does not match its original request.");
@@ -570,18 +775,20 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
         catch (InvalidProtocolBufferException error) { throw new InvalidDataException("Partner receipt protobuf is invalid.", error); }
         return audit;
     }
-    private static void ValidateFormation(FormationBaseline formation, PartnerReceipt audit)
+    private static Dictionary<ulong, PartnerDevelopmentState>? ValidateFormation(FormationBaseline formation, PartnerReceipt audit)
     {
         if (formation is null || formation.Heroes.Count(hero => hero.HeroInstanceId == 1) != 1)
             throw new InvalidDataException("Partner receipt formation lacks its unique protagonist.");
         HeroDevelopmentService.ValidateFormationReceipt(formation, formation.Heroes.Single(hero => hero.HeroInstanceId == 1));
+        var formationHeroIds = new HashSet<ulong>(formation.Heroes.Count);
+        foreach (var hero in formation.Heroes) formationHeroIds.Add(hero.HeroInstanceId);
         // Legacy73 has no aggregate development states; its hero must be pristine. Legacy228's complete actual states are checked above.
         if (formation.Heroes.Any(hero => hero.Attack == 0 || hero.Health == 0 ||
                 !PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId) && (hero.PhysicalDefense == 0 || hero.MagicDefense == 0) ||
                 PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId) && audit.RuleVersion == RuleVersion &&
                     (hero.HeroDefinitionId == 24511 || !PristineHero(hero))) ||
-            audit.ConsumedHeroIds.Any(id => formation.Heroes.Any(hero => hero.HeroInstanceId == id)) ||
-            audit.CreatedHeroIds.Any(id => formation.Heroes.All(hero => hero.HeroInstanceId != id)))
+            audit.ConsumedHeroIds.Any(formationHeroIds.Contains) ||
+            audit.CreatedHeroIds.Any(id => !formationHeroIds.Contains(id)))
             throw new InvalidDataException("Partner receipt formation contains incomplete or inconsistent hero identities.");
         if (audit.RuleVersion == RuleVersion && audit.MaterialStates is not null)
             throw new InvalidDataException("Legacy partner receipt carries an unknown material-state extension.");
@@ -591,16 +798,24 @@ public sealed partial class PartnerDevelopmentService(LocalStore store, TimeProv
                 throw new InvalidDataException("Material-capable partner receipt lacks its explicit frozen material state collection.");
             var states = audit.MaterialStates.Select(PartnerDevelopmentState.Parser.ParseFrom).ToArray();
             var materials = formation.Heroes.Where(hero => PartnerCatalog.IsMaterialDefinition(hero.HeroDefinitionId)).ToArray();
-            if (states.Select(state => state.HeroInstanceId).Distinct().Count() != states.Length ||
-                !states.Select(state => state.HeroInstanceId).Order().SequenceEqual(materials.Select(hero => hero.HeroInstanceId).Order()))
+            if (states.Length != materials.Length)
                 throw new InvalidDataException("Partner receipt material state identities differ from its exact frozen hero collection.");
+            var materialStatesById = new Dictionary<ulong, PartnerDevelopmentState>(states.Length);
+            foreach (var state in states)
+                if (!materialStatesById.TryAdd(state.HeroInstanceId, state))
+                    throw new InvalidDataException("Partner receipt material state identities differ from its exact frozen hero collection.");
+            foreach (var hero in materials)
+                if (!materialStatesById.ContainsKey(hero.HeroInstanceId))
+                    throw new InvalidDataException("Partner receipt material state identities differ from its exact frozen hero collection.");
             foreach (var hero in materials)
             {
-                var state = states.Single(state => state.HeroInstanceId == hero.HeroInstanceId);
+                var state = materialStatesById[hero.HeroInstanceId];
                 CultivationCatalog.ValidateShape(state, hero);
                 PartnerCatalog.ValidateMaterialShape(hero, state);
             }
+            return materialStatesById;
         }
+        return null;
     }
 
     private sealed record PartnerReceipt(string RuleVersion, uint CommandId, byte[] Request, byte[] Response,

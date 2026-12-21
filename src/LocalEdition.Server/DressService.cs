@@ -65,7 +65,7 @@ public sealed partial class DressService(LocalStore store, TimeProvider clock, H
         return TimedDressProtocol.ReadRequest(request.ToByteArray()).SourceCommodityId is not null || store.Read().Accounts.Single(x => x.AccountId == accountId).DressState?.Timed is not null ? PublishTimed(accountId, result, request.DressId) : result;
     }
 
-    private static OperateDressResponse Apply(AccountRecord account, EnterWorldResponse world, OperateDressRequest request, DateTimeOffset at, byte[] signingKey)
+    private static OperateDressResponse Apply(AccountRecord account, EnterWorldResponse world, OperateDressRequest request, DateTimeOffset at, byte[] signingKey, string? expectedResetSourceSha256 = null)
     {
         account.DressState ??= new() { Version = Version };
         switch (request.Operation)
@@ -109,7 +109,7 @@ public sealed partial class DressService(LocalStore store, TimeProvider clock, H
                 breakthrough.BreakthroughLevel++;
                 break;
             case DressOperation.ConfirmReset:
-                Reset(account, world, request, at, signingKey);
+                Reset(account, world, request, at, signingKey, expectedResetSourceSha256 ?? DressSourceCatalog.SourceSha256);
                 break;
             default: throw new InvalidDataException("A nonmutating or unsupported dress operation reached the transaction.");
         }

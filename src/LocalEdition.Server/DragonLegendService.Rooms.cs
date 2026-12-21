@@ -333,7 +333,7 @@ public sealed partial class DragonLegendService
                 expected.TargetUuid = request.TargetUuid;
                 break;
             case "buy-store-item" when request.Count is >= 1 and <= int.MaxValue &&
-                DragonLegendShopCatalog.Contains(request.Selection) && PurchaseDay(request.TargetUuid) && ShopOrdinal(request.TargetId):
+                DragonLegendShopCatalog.Contains(request.Selection) && PurchaseDay(request.TargetUuid) && ShopOrdinal(request.Selection, request.TargetId):
                 scoped = false;
                 expected.Count = request.Count;
                 expected.Selection = request.Selection;

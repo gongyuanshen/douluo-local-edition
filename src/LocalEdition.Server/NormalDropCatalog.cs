@@ -29,7 +29,7 @@ public sealed class NormalDropCatalog
         static Row Reward(JsonElement row) => new(row.GetProperty("source_index").GetUInt32(),
             row.GetProperty("reward_type").GetUInt32(), row.GetProperty("definition_id").GetUInt32(),
             row.GetProperty("amount").GetUInt64(), row.GetProperty("odds").GetInt32());
-        _stages = source.RootElement.EnumerateArray().ToDictionary(row => row.GetProperty("stage_id").GetUInt32(),
+        _stages = source.RootElement.EnumerateArray().Concat(NormalChapterExtension.Rows("normalDrops")).ToDictionary(row => row.GetProperty("stage_id").GetUInt32(),
             row => new Stage(row.GetProperty("sortilege").EnumerateArray().Select(Reward).ToArray(),
                 row.GetProperty("roulette").EnumerateArray().Select(group => new Group(group.GetProperty("source_index").GetUInt32(),
                     group.GetProperty("rows").EnumerateArray().Select(Reward).ToArray())).ToArray()));
@@ -37,6 +37,13 @@ public sealed class NormalDropCatalog
         WhitePartners = white.RootElement.EnumerateArray().Select(row => new WhitePartnerRule(row.GetProperty("definition_id").GetUInt32(),
             row.GetProperty("initial_level").GetUInt32(), row.GetProperty("base_experience").GetUInt64(), row.GetProperty("sell_soul_coins").GetUInt64()))
             .ToDictionary(row => row.DefinitionId);
+    }
+
+    internal bool DropsItem(uint stageId, uint itemId)
+    {
+        var stage = _stages[stageId];
+        bool Match(Row row) => row.Kind == 4 && row.Definition == itemId && row.Amount > 0 && row.Odds > 0;
+        return stage.Sortilege.Any(Match) || stage.Roulette.Any(group => group.Rows.Any(Match));
     }
 
     public NormalDropAudit Roll(uint stageId, bool won, bool autoSell, Func<int, int> random)
@@ -101,12 +108,13 @@ public sealed class NormalDropCatalog
         if (operation.DropRuleVersion == MemoryDungeonCatalog.Version) { MemoryDungeonCatalog.ValidateDropSource(operation); return; }
         if (operation.DropRuleVersion == EliteDungeonCatalog.Version) { EliteDungeonCatalog.ValidateDropSource(operation); return; }
         if (operation.DropRuleVersion is null && operation.DropSourceSha256 is null && operation.DropAudit is null) return;
-        if (operation.DropRuleVersion != Version || operation.DropSourceSha256 != ManifestSha256 || operation.DropAudit is not { Length: > 0 })
+        if (operation.DropRuleVersion != Version || operation.DropAudit is not { Length: > 0 })
             throw new InvalidDataException("Normal-drop operation has incomplete or changed policy/source/audit identity.");
         NormalDropAudit? audit;
         try { audit = JsonSerializer.Deserialize<NormalDropAudit>(operation.DropAudit); }
         catch (JsonException error) { throw new InvalidDataException("Normal-drop operation audit is invalid JSON.", error); }
-        if (audit is null || audit.StageId == 0 || audit.Draws is null || audit.RawRewards is null || audit.SoldPartners is null || audit.NetRewards is null ||
+        if (audit is null || audit.StageId == 0 || operation.DropSourceSha256 != NormalChapterExtension.DropSource(audit.StageId) ||
+            audit.Draws is null || audit.RawRewards is null || audit.SoldPartners is null || audit.NetRewards is null ||
             audit.Draws.Any(row => row is null || row.Kind is not ("Sortilege" or "Roulette") || row.SourceIndex == 0 || row.Maximum <= 0 || row.Value < 0 || row.Value >= row.Maximum) ||
             audit.RawRewards.Concat(audit.NetRewards).Any(row => row is null || row.Quantity == 0 || row.RewardType is not (1 or 2 or 4 or 52)) ||
             audit.SoldPartners.Any(row => row is null || !PartnerCatalog.IsWhiteMaterialDefinition(row.DefinitionId) || row.Quantity == 0 || row.UnitSoulCoins == 0) ||

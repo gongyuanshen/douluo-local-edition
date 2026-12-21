@@ -45,7 +45,7 @@ public static class SevenDayRebateSpending
         var shops = new NormalShopCatalog(catalogRoot).Offers.Where(x => x.Value.RuleVersion is not (
             FestivalSendSupplyCatalog.Version or LuckyDrawSupplyCatalog.Version or TimedDressSupplyCatalog.Version or
             TemporaryVipSupplyCatalog.Version or PermanentDressSupplyCatalog.Version or
-            PeakArenaCatalog.ShopVersion or CrossServerHegemonyCatalog.ShopVersion)).OrderBy(x => x.Key).ToDictionary(x => x.Key,
+            PeakArenaCatalog.ShopVersion or CrossServerHegemonyCatalog.ShopVersion or SoulCoreCatalog.Version)).OrderBy(x => x.Key).ToDictionary(x => x.Key,
             x => new SevenDayRebateShopCost(Sum(x.Value.Runtime.Costs.Select(c => (c.RewardType, c.Quantity))), x.Value.Prices));
         foreach (var id in new[] { 40002u, 40003u })
         {
@@ -116,7 +116,7 @@ public static class SevenDayRebateSpending
                 if (quote.Phase != step.OpenCount || quote.TreasureId != step.BoxId) throw Missing("sweep paid-box quote binding");
                 return quote.QuotedDiamondCost;
             }
-            if (parts[1] is MineService.WeeklyNamespace or ArenaService.RulerEventNamespace or ArenaService.GodKingEventNamespace or ArenaService.PeakRoadEventNamespace or ForbiddenService.PatrolSystemNamespace or ForbiddenService.SweepStepNamespace or ZeroPurchaseService.EventNamespace or SourceMineService.EventNamespace or FieldFightService.EventNamespace or CrossFieldFightService.CrossEventNamespace or TemporaryVipService.EventNamespace) return 0;
+            if (parts[1] is MineService.WeeklyNamespace or ArenaService.RulerEventNamespace or ArenaService.GodKingEventNamespace or ArenaService.PeakRoadEventNamespace or ForbiddenService.PatrolSystemNamespace or ForbiddenService.SweepStepNamespace or ZeroPurchaseService.EventNamespace or SourceMineService.EventNamespace or FieldFightService.EventNamespace or CrossFieldFightService.CrossEventNamespace or TemporaryVipService.EventNamespace or TianMaRacingRules.SettleEventNamespace) return 0;
             if (CrossFoundationService.IsMirrorNamespace(parts[1]) && CrossFoundationService.IsMirrorReceipt(record)) return record.CrossDragonLegendMirror?.DiamondCost ?? 0;
             if (record.P3cHomeCrossReceipt is { } tourney && parts[1] == $"cross.{tourney.Feature}") return 0;
             throw new InvalidDataException("Unknown seven-day system receipt namespace: " + parts[1]);
@@ -164,6 +164,7 @@ public static class SevenDayRebateSpending
                 var gem = DivineWingSourceCatalog.Shared.Gem(request.GemDefinitionId);
                 return checked((ulong)source.GemDecomposeDiamondFactor * (gem.Level * gem.Level + 1) * request.Count);
             }
+            case DivineWingService.ConvertGemCommand: return DivineWingService.GemConvertGrossDiamondCost(record);
             case 103: return SoulWeaponWash(record);
             case 108:
             {
@@ -264,6 +265,7 @@ public static class SevenDayRebateSpending
                 if (record.GroupDupReceipt is not { } group || record.ReceiptFormat != GroupDupCatalog.Version) throw Missing(key);
                 return group.Purchase?.Cost ?? 0;
             case 224: return Growth(record);
+            case 226: return ShrekAcademyService.DecodeGrossDiamondCost(key, record);
             case 228: return Partner(record);
             case 234: return GuildFeature(record);
             case 242:
@@ -323,7 +325,7 @@ public static class SevenDayRebateSpending
             case 53: case 54: case 55: case 56: case 61: case 62: case 64: case 67: case 71: case 72: case 73: case 74: case 75: case 76: case 77:
             case 82: case 83: case 85: case 86: case 87: case 88: case 89: case 90: case 91: case 93: case 97: case 98: case 99: case 100: case 101: case 102: case 104: case 105: case 106: case 107: case 109: case 110: case 111: case 112: case 113: case 114: case 115: case 120:
             case 122: case 123: case 125: case 126: case 127: case 129: case 130: case 133: case 139: case 150: case 151: case 152: case 155: case 156: case 157: case 167: case 168: case 171: case 173: case 174: case 175: case 176: case 177: case 178:
-            case 197: case 199: case 201: case 208: case 210: case 213: case 220: case 223: case 226: case 229: case 231: case 232: case 235: case 237: case 243: case 246: case 247: case 248: case 251: case 255: case 257: case 261: case 266: case 267: case 269: case 273: case 277:
+            case 197: case 199: case 201: case 208: case 210: case 213: case 220: case 223: case 229: case 231: case 232: case 235: case 237: case 243: case 246: case 247: case 248: case 251: case 255: case 257: case 261: case 266: case 267: case 269: case 273: case 277:
                 if (!KnownNonSpendingFormat(command, record.ReceiptFormat)) throw Missing("nonspending command/format " + key + ":" + record.ReceiptFormat);
                 return 0;
             default: throw new InvalidDataException($"Seven-day gross expense has no exact command/format decoder: {key}, {record.ReceiptFormat ?? "legacy-null"}.");
@@ -368,7 +370,7 @@ public static class SevenDayRebateSpending
         {
             var fact = record.PermanentDressSupplyPurchase ?? throw Missing("68 permanent dress supply source");
             var prior = WorldService.ReadSavedWorld(JsonSerializer.Deserialize<AccountRecord>(fact.BeforeAccount)!);
-            if (record.NormalShopSourceSha256 != PermanentDressSupplyCatalog.SourceSha256 || prior.Wallet.Baseline.Currencies.Single(x => x.CurrencyId == 3).Balance != before.Wallet.Baseline.Currencies.Single(x => x.CurrencyId == 3).Balance) throw Missing("68 permanent dress gross cost");
+            if (!PermanentDressSupplyCatalog.IsAcceptedSourceSha256(record.NormalShopSourceSha256) || prior.Wallet.Baseline.Currencies.Single(x => x.CurrencyId == 3).Balance != before.Wallet.Baseline.Currencies.Single(x => x.CurrencyId == 3).Balance) throw Missing("68 permanent dress gross cost");
             return PermanentDressSupplyCatalog.Shared.Offer(fact.OfferId).Runtime.Costs[0].Quantity;
         }
         if (TemporaryVipSupplyCatalog.IsReceipt(record))
@@ -547,10 +549,19 @@ public static class SevenDayRebateSpending
     {
         if (record.VoucherCampaignFact is { } f25 && record.ReceiptFormat == VoucherCampaignService.Format)
             return f25.DiamondCost;
-        if (record.ReceiptFormat is null && (record.SignInRuleVersion == SignInCatalog.Version || record.LevelGiftRuleVersion == LevelGiftCatalog.Version)) return 0;
+        if (record.ReceiptFormat is null && (record.SignInRuleVersion == SignInCatalog.Version || record.LevelGiftRuleVersion == LevelGiftCatalog.Version || record.WeekTargetRuleVersion == WeekTargetService.Version)) return 0;
         NeedFormat(record, SourceMineService.Version, NightMarketService.Version, NightMarketBuffService.Version, NightMarketVoucherService.Version,
-            SausageFeastService.Version, LevelGiftService.ExchangeReceiptFormat, LevelGiftService.DiamondReceiptFormat, PremiumRouletteService.Version, PremiumRouletteService.WeekendVersion, PremiumRouletteService.WeekendDiamondVersion, MonthCardService.Version, PrivilegeInvestmentService.Version, SignInAdvancedMigration.ClaimFormat);
+            SausageFeastService.Version, LevelGiftService.ExchangeReceiptFormat, LevelGiftService.DiamondReceiptFormat, PremiumRouletteService.Version, PremiumRouletteService.WeekendVersion, PremiumRouletteService.WeekendDiamondVersion, LuckyCarnivalService.Version, MonthCardService.Version, PrivilegeInvestmentService.Version, SignInAdvancedMigration.ClaimFormat);
         var response = ExecuteActivityActionResponse.Parser.ParseFrom(record.Response);
+        if (record.LuckyCarnivalHit is { } lucky)
+        {
+            if (record.ReceiptFormat != LuckyCarnivalService.Version ||
+                lucky.SourceSha256 != LuckyCarnivalCatalog.SourceSha256 ||
+                lucky.DiamondCost != checked((ulong)lucky.HitSlots.Length * LuckyCarnivalCatalog.DiamondCostPerHit) ||
+                lucky.DiamondsBefore != EnterWorldResponse.Parser.ParseFrom(beforeAccount.World).Wallet.Baseline.Currencies.Single(r => r.CurrencyId == 3).Balance)
+                throw Missing("179 lucky carnival gross-cost source");
+            return lucky.DiamondCost;
+        }
         if (record.SourceMineTransaction is { } mine)
         {
             var request = ExecuteActivityActionRequest.Parser.ParseFrom(mine.Request);
@@ -607,7 +618,9 @@ public static class SevenDayRebateSpending
                 7 => core.After.Offers.Single(x => x.SourceId == request.DefinitionId && x.Purchased) is { CurrencyId: 3 } offer ? offer.Price : 0,
                 8 => core.After.TargetRefreshes switch { 1 => 0UL, >= 2 => 100UL, _ => throw Missing("core target-refresh counter") },
                 21 => 5UL,
-                2 or 3 or 4 or 6 or 22 or 23 => 0UL,
+                (uint)GrowthAction.GodspeedUpgrade => 0UL, // 神佑只消耗魂币及材料，不计钻石消费。
+                23 => request.GroupId != 0 ? DivineBlessing.RebirthDiamondCost : 0UL,
+                2 or 3 or 4 or 6 or 22 => 0UL,
                 _ => throw Missing("unknown core action")
             };
         }
@@ -615,10 +628,10 @@ public static class SevenDayRebateSpending
         var heart = Read<HeartMethodReceipt>(record.Response);
         var action = ExecuteGrowthActionRequest.Parser.ParseFrom(heart.Request);
         if (action.Action == GrowthAction.HeartMethodActivatePrivilege) return action.PrivilegeId == 1 ? 3000uL : 5000;
-        if (action.Action is GrowthAction.HeartMethodUpgrade or GrowthAction.HeartMethodWash or GrowthAction.HeartMethodWashPreview or GrowthAction.HeartMethodWashReplace or GrowthAction.HeartMethodWashDiscard or GrowthAction.HeartMethodSwitchAttributes) return 0;
+        if (action.Action is GrowthAction.HeartMethodUpgrade or GrowthAction.HeartMethodWash or GrowthAction.HeartMethodWashPreview or GrowthAction.HeartMethodWashReplace or GrowthAction.HeartMethodWashDiscard or GrowthAction.HeartMethodSwitchAttributes or HeartMethodService.AutoWashAction or HeartMethodService.ResetAction) return 0;
         if (action.Action != GrowthAction.HeartMethodBreakthrough) throw Missing("heart-method action");
         var state = GrowthState.Parser.ParseFrom(heart.Before!.State);
-        return state.HeartMethods.Single(x => x.HeroInstanceId == action.HeroInstanceId).BreakthroughLevel == 0 ? 5000uL : 8000;
+        return HeartMethodCatalog.BreakthroughCost(state.HeartMethods.Single(x => x.HeroInstanceId == action.HeroInstanceId).BreakthroughLevel).Diamonds;
     }
 
     private static ulong Partner(OperationRecord record)
@@ -721,7 +734,10 @@ public static class SevenDayRebateSpending
             var hegTx = record.HegemonyHomeAction ?? throw Missing("259 CrossServerHegemony source");
             return hegTx.DiamondSpent;
         }
-        if (record.ReceiptFormat is BeastCatalog.Version or BeastService.CoreContextReceiptFormat or SourceSalesService.Version or TitleAcquisitionService.ReceiptFormat or PartnerStarService.Version or PartnerStarRetirement.Version or FunAnswerRules.Version or CrossFieldFightService.Version) return 0;
+        if (record.ReceiptFormat == DivineWingService.Version) return DivineWingService.GemConvertGrossDiamondCost(record);
+        if (record.ReceiptFormat == SoulWeaponService.CastUpgradeVersion) return SoulWeaponService.CastUpgradeDiamondCost;
+        if (record.ReceiptFormat == SoulWeaponService.SyncMirrorVersion) return 0;
+        if (record.ReceiptFormat is DressService.StrengthenAllFormat or BeastCatalog.Version or BeastService.CoreContextReceiptFormat or SourceSalesService.Version or TitleAcquisitionService.ReceiptFormat or PartnerStarService.Version or PartnerStarRetirement.Version or FunAnswerRules.Version or CrossFieldFightService.Version or MedalShopService.ReceiptFormat or HeroAwakeningService.ResetVersion or SoulSpiritService.BatchFormat or TianMaRacingRules.BetVersion or TianMaRacingRules.ItemsVersion or TianMaRacingRules.ChatVersion) return 0;
         throw Missing("259 feature format");
     }
 
@@ -735,6 +751,7 @@ public static class SevenDayRebateSpending
         (155, SevenDayRebateCatalog.Version) => true,
         (VoucherRedemptionService.Command, VoucherRedemptionService.Version or VoucherRedemptionService.GiftVersion) => true,
         (201 or 223 or 261, SoulCoreService.ReceiptFormat or SoulCoreService.BattleReceiptFormat) => true,
+        (33, SeaTrialTeamService.Version) => true,
         (72, TitleService.ReceiptFormat or TitleService.LegacyReceiptFormat) => true,
         (266, TitleService.BadgeReceiptFormat) => true,
         (133, ChatService.Version or ChatService.GuildVersion or ChatService.TeamVersion) => true,

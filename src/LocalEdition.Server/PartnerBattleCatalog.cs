@@ -34,8 +34,11 @@ public sealed class PartnerBattleCatalog
             .ToDictionary(row => row.GetProperty("definitionId").GetUInt32());
         foreach (var id in DivinitySourceCatalog.ProtagonistDefinitions)
         {
-            var source = formations[id];
-            _starterAppearance.Add(id, new(source.GetProperty("color").GetUInt32(), source.GetProperty("modelId").GetUInt32(),
+            var source = formations[DivinitySourceCatalog.GrowthFallbackDefinition(id)];
+            var color = DivinitySourceCatalog.IsRainbowProtagonistDefinition(id)
+                ? DivinitySourceCatalog.RainbowProtagonistQuality
+                : source.GetProperty("color").GetUInt32();
+            _starterAppearance.Add(id, new(color, source.GetProperty("modelId").GetUInt32(),
                 source.GetProperty("upModelId").GetUInt32(), Values(source, "breakthroughModels")));
         }
         var evolution = development.GetProperty("evolutionSkills").EnumerateArray()
@@ -170,7 +173,7 @@ public sealed class PartnerBattleCatalog
         body = Regex.Replace(body, @"\s+|\(神赐加成\d+%\)|【[^】]+】", "");
         body = body.Replace("的概率", "概率", StringComparison.Ordinal)
             .Replace("随机一", "随机1", StringComparison.Ordinal).Replace("随机二", "随机2", StringComparison.Ordinal)
-            .Replace("随机三", "随机3", StringComparison.Ordinal);
+            .Replace("随机三", "随机3", StringComparison.Ordinal).Replace("随机四", "随机4", StringComparison.Ordinal);
         var clauses = body.Split([',', ';', '。'], StringSplitOptions.RemoveEmptyEntries);
         if (clauses.Length == 0) throw Unknown(source);
         var effects = new List<BattleSkillEffect>();
@@ -353,7 +356,7 @@ public sealed class PartnerBattleCatalog
     private static BattleTargetSpec? MainTarget(string clause, out int percent, out long flat, out bool healing)
     {
         percent = 0; flat = 0; healing = false;
-        var damage = Regex.Match(clause, @"^对(?<target>单个敌人|前排敌人|后排敌人|后排单个敌人|一列敌人|所有敌人|(?:敌方)?随机3(?:个敌人|人)|敌人及其相邻位置|生命最少的一个敌人|目标和随机另一个敌人)造成(?<n>\d+)%的伤害$");
+        var damage = Regex.Match(clause, @"^对(?<target>单个敌人|前排敌人|后排敌人|后排单个敌人|一列敌人|所有敌人|(?:敌方)?随机[34](?:个敌人|人)|敌人及其相邻位置|生命最少的一个敌人|目标和随机另一个敌人)造成(?<n>\d+)%的伤害$");
         if (damage.Success)
         {
             percent = Number(damage, "n");
@@ -365,6 +368,7 @@ public sealed class PartnerBattleCatalog
                 "敌人及其相邻位置" => new(BattleTargetKind.EnemiesAdjacent, 0), "生命最少的一个敌人" => new(BattleTargetKind.EnemiesLowest, 1),
                 "目标和随机另一个敌人" => new(BattleTargetKind.EnemiesMainAndRandom, 2),
                 "随机3个敌人" or "敌方随机3人" => new(BattleTargetKind.EnemiesRandom, 3),
+                "随机4个敌人" or "敌方随机4人" => new(BattleTargetKind.EnemiesRandom, 4),
                 _ => throw new InvalidDataException("Unknown matched target: " + clause)
             };
         }

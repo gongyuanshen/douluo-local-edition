@@ -12,7 +12,7 @@ using Google.Protobuf;
 
 namespace LocalEdition.Server;
 
-public sealed class CrossGroupDupService(
+public sealed partial class CrossGroupDupService(
     ZoneRegistry registry,
     TimeProvider clock,
     string catalogRoot,
@@ -27,6 +27,7 @@ public sealed class CrossGroupDupService(
     private const uint MinimumLevel = 80;
     private const uint DailyTimes = 3;
     private const long RoomLifetimeMs = 300_000;
+    internal const long InviteCooldownMs = 10_000;
     private const int MaxFriendEntries = 50;
     private static readonly TimeSpan BusinessOffset = TimeSpan.FromHours(8);
 
@@ -35,6 +36,7 @@ public sealed class CrossGroupDupService(
     private readonly Lazy<ArenaCatalog> _portraits = new(() => new(catalogRoot));
     private readonly object _mutations = new();
     private readonly ConditionalWeakTable<CrossGroupDupState, ActiveRoomIndex> _activeRoomIndexes = new();
+    private readonly Dictionary<(ulong Leader, ulong Target), long> _inviteCooldownUntilMs = [];
 
     public bool IsActivated => registry.CrossStore.ReadProjection(static data => data.GroupDup is not null);
 
@@ -173,11 +175,14 @@ public sealed class CrossGroupDupService(
 
             ulong? pushTarget = null;
             ulong? secondPushTarget = null;
+            long committedTs = 0;
+            ulong acceptedLeaderId = 0;
             registry.CrossStore.Commit(working =>
             {
                 var state = working.GroupDup!;
                 var commitNow = clock.GetUtcNow();
                 var ts = commitNow.ToUnixTimeMilliseconds();
+                committedTs = ts;
                 if (ts < state.ObservedAtMs)
                     throw new InvalidDataException("CrossGroupDup clock predates durable observation.");
 
@@ -185,6 +190,11 @@ public sealed class CrossGroupDupService(
                 RemoveExpiredTickets(state.Tickets, ts);
                 return ReadZoneViews(AdmissionZones(state, callerZoneId, request), homes => ApplyRoomAction(working, state, commitNow, ts, homes));
             });
+
+            if (request.Action == "invite")
+                _inviteCooldownUntilMs[(id, request.TargetPlayerId)] = checked(committedTs + InviteCooldownMs);
+            else if (request.Action == "respond-invite" && request.Accept && acceptedLeaderId != 0)
+                _inviteCooldownUntilMs.Remove((acceptedLeaderId, id));
 
             if (pushTarget is { } p1) registry.Sessions.EnqueuePush(p1, 222, []);
             if (secondPushTarget is { } p2) registry.Sessions.EnqueuePush(p2, 222, []);
@@ -318,6 +328,8 @@ public sealed class CrossGroupDupService(
                         _ = RequireStage(targetZoneData, room.Stage, target, commitNow);
                         if (state.Invites.Values.Any(inv => inv.RoomId == request.RoomId && inv.Target == target))
                             throw Reject(ResultCode.GroupDupStateChanged, "该玩家已有此房间的待处理邀请。");
+                        if (_inviteCooldownUntilMs.TryGetValue((id, target), out var cooldownUntil) && ts < cooldownUntil)
+                            throw Reject(ResultCode.RequestConflict, "邀请冷却中，请10秒后再试。");
                         state.Invites.Add("invite-" + seq.ToString(CultureInfo.InvariantCulture),
                             new CrossGroupDupInviteRecord(request.RoomId, id, callerZoneId, target, targetZoneId, ts));
                         pushTarget = target;
@@ -341,6 +353,7 @@ public sealed class CrossGroupDupService(
                             room.Chosen = GroupDupService.DefaultChosenStatic(leaderWorld, callerWorld);
                             state.Tickets.Remove(id);
                             RemoveInvites(state, invite.RoomId);
+                            acceptedLeaderId = room.Leader;
                             pushTarget = room.Leader;
                         }
                         else
@@ -809,7 +822,11 @@ public sealed class CrossGroupDupService(
         GroupDupService.ProjectPurchasesStatic(callerData, player, world, day, projection);
         projection.Score = GroupDupService.WeeklyScoreStatic(player, now);
         if (includeRankings || titlesActive) projection.MyRank = GroupDupRankRules.RankOf(ranked, id);
-        if (includeRankings) GroupDupService.ProjectRankingsStatic(callerData, projection, ranked, _portraits.Value, _rewards.Value.Growth);
+        if (includeRankings)
+        {
+            GroupDupService.ProjectRankingsStatic(callerData, projection, ranked, _portraits.Value, _rewards.Value.Growth, now);
+            projection.RankRewards.Add(GroupDupWeekMailService.ProjectRankRewards());
+        }
         if (titlesActive) projection.Titles.Add(GroupDupTitleRules.Project());
         projection.Currency = GroupDupService.CurrencyStatic(world);
         var today = player?.SoloProgress.GetValueOrDefault(weekday) ?? 0;

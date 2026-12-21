@@ -67,6 +67,7 @@ public sealed partial class SoulCoreService
             var account=WorldService.RequireAccount(data,accountId);var world=WorldService.ReadSavedWorld(account);RequireInitialized(account);
             var before=Copy(account.SoulCore!);var oldWorld=world.ToByteArray();var now=capturedAt=_clock.GetUtcNow();ResourceRecovery.Settle(world,now);
             var draws=new List<SoulCoreDraw>();var changed=_rules.Settle(account.SoulCore!,world,now,upper=>SampleAndRecord(upper,draws));
+            if(changed)_rules.UpgradeToCurrent(account.SoulCore!);
             RefreshFormation(account,world,now);var response=new GetGrowthStateResponse{State=Project(account,world,now)};
             account.World=world.ToByteArray();
             if(changed){account.SoulCore!.Sequence++;Add(data,account,223,ByteString.CopyFrom(Guid.NewGuid().ToByteArray()),"Read",request.ToByteArray(),null,before,oldWorld,account.PartnerState!,response.ToByteArray(),draws,now);}
@@ -87,17 +88,33 @@ public sealed partial class SoulCoreService
             {
                 if(original.ReceiptFormat!=ReceiptFormat||original.RequestSha256!=requestHash)throw Reject(ResultCode.RequestConflict,"SoulCore operation ID already belongs to different arguments or generation.");
                 var old=original.SoulCoreReceipt!;ValidateFrozen(old,key);SettleReplayDay(data,account,world,now);
-                var response=Response(account,world,now,true);account.World=world.ToByteArray();return response;
+                var response=ActionResponse(account,world,now,true,request);account.World=world.ToByteArray();return response;
             }
             var before=Copy(account.SoulCore!);var oldWorld=world.ToByteArray();var partner=account.PartnerState!.ToArray();
             var draws=new List<SoulCoreDraw>();int Sample(int upper)=>SampleAndRecord(upper,draws);
+            _rules.UpgradeToCurrent(account.SoulCore!);
             _rules.Settle(account.SoulCore!,world,now,Sample);
             _rules.Apply(account,world,account.SoulCore!,request,expectedGeneration,key,now,Sample);
             account.SoulCore!.Sequence++;_rules.Validate(account.SoulCore);RefreshFormation(account,world,now);account.World=world.ToByteArray();
-            var result=Response(account,world,now,false);
+            var result=ActionResponse(account,world,now,false,request);
             Add(data,account,224,request.OpId,"Action",request.ToByteArray(),expectedGeneration,before,oldWorld,partner,result.ToByteArray(),draws,now);return result;
         },(data,response,stamp)=>StampPublicationResponse(224,response.ToByteArray(),WorldService.RequireAccount(data,accountId),WorldService.ReadSavedWorld(WorldService.RequireAccount(data,accountId)),stamp,capturedAt));
         return ExecuteGrowthActionResponse.Parser.ParseFrom(captured.Payload.Span);
+    }
+    private ExecuteGrowthActionResponse ActionResponse(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,bool replayed,ExecuteGrowthActionRequest request)
+    {
+        var response = Response(account, world, now, replayed);
+        var isRebirth = DivineBlessing.IsRebirthRequest(request);
+        if (request.Action == GrowthAction.GodspeedUpgrade || isRebirth)
+        {
+            DivineBlessing.Project(response.State, account, world, allowZero: isRebirth);
+            var patchIds = isRebirth || request.Quantity == DivineBlessing.BreakSealItemId
+                ? new uint[] { 40399, 40400, DivineBlessing.BreakSealItemId }
+                : new uint[] { 40399, 40400 };
+            foreach (var id in patchIds)
+                response.ItemPatches.Add(new GrowthItemPatch { ItemId=id, Quantity=world.Inventory.Baseline.Items.SingleOrDefault(x=>x.ItemId==id)?.Quantity??0 });
+        }
+        return response;
     }
     private ExecuteGrowthActionResponse Response(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,bool replayed)
     {
@@ -107,14 +124,15 @@ public sealed partial class SoulCoreService
     }
     public GrowthState Project(AccountRecord account,EnterWorldResponse world,DateTimeOffset now)
     {
-        return ProjectState(account,world,now,_catalog,_rewards.Growth);
+        return ProjectState(account,world,now,_catalog,_rewards.Growth,legacy:false);
     }
-    internal static GrowthState ProjectState(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,SoulCoreCatalog catalog,HeroGrowth growth)
+    internal static GrowthState ProjectState(AccountRecord account,EnterWorldResponse world,DateTimeOffset now,SoulCoreCatalog catalog,HeroGrowth growth,bool? legacy=null)
     {
         RequireInitialized(account);var progress=account.SoulCore!;
+        var useLegacy=legacy??SoulCoreCatalog.IsLegacySource(progress.Version,progress.SourceSha256);
         var state=HeartMethodService.ProjectHeartState(account.HeartMethods,world,now.ToUnixTimeSeconds());
         state.DomainAura=growth.DomainAura.State(world,1);
-        state.SoulCoreItems.Add(catalog.Definitions.Keys.Order().Select(id=>new SoulCoreItem{DefinitionId=id,Quantity=checked((uint)(world.Inventory.Baseline.Items.SingleOrDefault(x=>x.ItemId==id)?.Quantity??0))}));
+        state.SoulCoreItems.Add(DefinitionIdsForProjection(catalog,useLegacy).Select(id=>new SoulCoreItem{DefinitionId=id,Quantity=checked((uint)(world.Inventory.Baseline.Items.SingleOrDefault(x=>x.ItemId==id)?.Quantity??0))}));
         state.SoulCoreCharts.Add(progress.Charts.OrderBy(x=>x.Key).Select(x=>new SoulCoreChart{ChartId=x.Key,ChapterId=catalog.Charts[x.Key].Chapter,Stars=x.Value}));
         state.SoulCoreBattleBaseId=progress.BattleBaseId;state.SoulCoreFightFigureCount=progress.FigureCount;state.SoulCoreAchievementIds.Add(progress.Achievements);
         state.Altar=new SoulCoreAltar{FreeDraws=now.ToUnixTimeMilliseconds()>=progress.NextFreeAtMs?1u:0u,GuaranteeRemain=4-checked((uint)(progress.TotalDraws%5)),SingleDrawDiamondCost=200,FiveDrawDiamondCost=888};
@@ -127,13 +145,15 @@ public sealed partial class SoulCoreService
         var key=Key(account.AccountId,command,id);
         var publication=CurrentStamp(data,account.AccountId);response=StampReceiptResponse(command,response,account,WorldService.ReadSavedWorld(account),publication,now);
         var receipt=new SoulCoreReceipt(SoulCoreCatalog.Version,SoulCoreCatalog.SourceSha256,account.AccountId,command,kind,request,generation,before,Copy(account.SoulCore!),worldBefore,account.World!,partnerBefore,account.HeartMethods,response,draws.ToArray(),now.ToUnixTimeMilliseconds(),battle,publication,activation,battleInputs,account.Titles,command==201?ShopPublications[^1]:null);
-        // A timed dress expiry can already be signed in this draft before the new battle.
-        ValidateFrozen(receipt,key,kind=="Battle"?data:null,activation?.GroupDupCurrency);
+        if(kind!="Battle")ValidateFrozen(receipt,key,null,activation?.GroupDupCurrency);
         var record=new OperationRecord{ReceiptFormat=kind=="Battle"?BattleReceiptFormat:ReceiptFormat,SoulCoreReceipt=receipt,RequestSha256=HashRequest(request,generation),Response=response,CommittedAtMs=receipt.AtMs};
         data.Operations.Add(key,record);
         // A refreshed score shelf is necessarily a changed shop draft, audited before its publication.
         if (command == 201 && kind == "ScoreRead") _store.RegisterFinalReceipt(data,key,record);
         else FormationReceiptPolicy.AddCurrent(data,key,record);
+        // A timed dress expiry can already be signed in this draft before the new battle;
+        // validating after registering keeps CurrentReceipts consistent with the updated SoulCore progress.
+        if(kind=="Battle")ValidateFrozen(receipt,key,data,activation?.GroupDupCurrency);
     }
     public void ValidateSourceReceipts(SaveData data) => ValidateSourceReceipts(data, null);
 
@@ -181,6 +201,8 @@ public sealed partial class SoulCoreService
     private void ValidateFrozenCore(SoulCoreReceipt receipt,string key,SaveData? sourceHistory,SoulCoreGroupDupCurrencyProof? groupDupCurrency=null)
     {
         ValidateActivation(receipt);
+        if(!SoulCoreCatalog.IsAcceptedSource(receipt.Version,receipt.SourceSha256))throw new InvalidDataException("SoulCore receipt carries an unknown source identity.");
+        var legacy=SoulCoreCatalog.IsLegacySource(receipt.Version,receipt.SourceSha256);
         var shopPublication = ResolveShopPublication(receipt);
         var world=EnterWorldResponse.Parser.ParseFrom(receipt.WorldBefore);var now=DateTimeOffset.FromUnixTimeMilliseconds(receipt.AtMs);ResourceRecovery.Settle(world,now);
         var account=new AccountRecord{AccountId=receipt.AccountId,Username="frozen-source-execution",PasswordSalt=[],PasswordHash=[],ResumeCredential=[],RegistrationId=[],RegistrationRequestHash="",World=world.ToByteArray(),PartnerState=receipt.PartnerBefore,HeartMethods=receipt.HeartBefore,Titles=receipt.TitlesBefore};
@@ -196,14 +218,14 @@ public sealed partial class SoulCoreService
         {
             if(receipt.Activation!.GroupDupCurrency!=groupDupCurrency)
                 throw new InvalidDataException("SoulCore frozen currency 87 does not match its authenticated GroupDup predecessor.");
-            account.SoulCore=_rules.Initialize(world,now,Sample,groupDupCurrency);
+            account.SoulCore=_rules.Initialize(world,now,Sample,groupDupCurrency,legacy);
         }
         else
         {
-            account.SoulCore=Copy(receipt.Before!);if(receipt.Kind=="DayRead")_rules.SettleDay(account.SoulCore,world,now);else _rules.Settle(account.SoulCore,world,now,Sample);
+            account.SoulCore=Copy(receipt.Before!);if(!legacy)_rules.UpgradeToCurrent(account.SoulCore);if(receipt.Kind=="DayRead")_rules.SettleDay(account.SoulCore,world,now);else _rules.Settle(account.SoulCore,world,now,Sample);
             if(receipt.Kind=="ScoreBuy")scoreResponse=ApplyScorePurchase(account,world,DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(receipt.Request),now,_sourceShop.Value).ToByteArray();
-            else if(receipt.Kind=="Action"){var request=ExecuteGrowthActionRequest.Parser.ParseFrom(receipt.Request);_rules.ValidateRequest(request,receipt.ExpectedGeneration);_rules.Apply(account,world,account.SoulCore,request,receipt.ExpectedGeneration,key,now,Sample);}
-            else if(receipt.Kind=="Battle")ExecuteBattle(account,world,account.SoulCore,DLHH.Protocol.SoulCore.V1.StartSoulCoreChallengeRequest.Parser.ParseFrom(receipt.Request),receipt.ExpectedGeneration!.Value,now,Sample,receipt.Battle??throw new InvalidDataException("SoulCore battle evidence was removed."),sourceHistory!,historyKeys);
+            else if(receipt.Kind=="Action"){var request=ExecuteGrowthActionRequest.Parser.ParseFrom(receipt.Request);_rules.ValidateRequest(request,receipt.ExpectedGeneration);var preserveLegacy=request.Action==GrowthAction.GodspeedUpgrade&&DivineBlessing.IsLegacySavedWorld(receipt.WorldAfter);_rules.Apply(account,world,account.SoulCore,request,receipt.ExpectedGeneration,key,now,Sample,preserveLegacy);}
+            else if(receipt.Kind=="Battle")ExecuteBattle(account,world,account.SoulCore,DLHH.Protocol.SoulCore.V1.StartSoulCoreChallengeRequest.Parser.ParseFrom(receipt.Request),receipt.ExpectedGeneration!.Value,now,Sample,receipt.Battle??throw new InvalidDataException("SoulCore battle evidence was removed."),sourceHistory!,historyKeys,scenarioVersion:receipt.Version);
             else if(receipt.Kind=="ScoreRead")
             {
                 RecruitService.Settle(world.Shop.Baseline,now);
@@ -217,12 +239,12 @@ public sealed partial class SoulCoreService
         if(receipt.Kind is "Initialize" or "Read" or "Action" or "Battle")RefreshFormation(account,world,now);
         if(cursor!=receipt.Draws.Length||!Bytes(account.SoulCore).SequenceEqual(Bytes(receipt.After))||!world.ToByteArray().SequenceEqual(receipt.WorldAfter))throw new InvalidDataException("SoulCore frozen complete state or actual wallet/inventory transition differs from source execution.");
         account.World=world.ToByteArray();
-        var response=receipt.Command is 68 or 201?scoreResponse!:receipt.Command==261?BattleEnvelope(receipt.Battle!,BattleCommit(account,world,now,receipt.Battle!,false)).ToByteArray():receipt.Command==224?Response(account,world,now,false).ToByteArray():new GetGrowthStateResponse{State=Project(account,world,now)}.ToByteArray();
-        response=StampReceiptResponse(receipt.Command,response,account,world,receipt.Publication??throw new InvalidDataException("SoulCore receipt is missing its actual publication capture."),now);
+        var response=receipt.Command is 68 or 201?scoreResponse!:receipt.Command==261?BattleEnvelope(receipt.Battle!,BattleCommit(account,world,now,receipt.Battle!,false,legacy)).ToByteArray():receipt.Command==224?BuildReceiptActionResponseForRequest(account,world,now,false,ExecuteGrowthActionRequest.Parser.ParseFrom(receipt.Request),legacy).ToByteArray():new GetGrowthStateResponse{State=ProjectState(account,world,now,_catalog,_rewards.Growth,legacy)}.ToByteArray();
+        response=StampReceiptResponseWithSource(receipt.Command,response,account,world,receipt.Publication??throw new InvalidDataException("SoulCore receipt is missing its actual publication capture."),now,receipt.SourceSha256);
         if(!response.SequenceEqual(receipt.Response))throw new InvalidDataException("SoulCore frozen original growth response differs from actual state and source.");
     }
     public static void ValidateContextHeader(SoulCoreCombatContext context)
-    {if(context.Version!=SoulCoreCatalog.Version||context.SourceSha256!=SoulCoreCatalog.SourceSha256||context.Charts is null||context.Achievements is null)throw new InvalidDataException("Frozen Core context has missing or different source identity.");}
+    {if(!SoulCoreCatalog.IsAcceptedSource(context.Version,context.SourceSha256)||context.Charts is null||context.Achievements is null)throw new InvalidDataException("Frozen Core context has missing or different source identity.");}
     public static SoulCoreCombatContext? CombatContext(SoulCoreProgress? state)=>state is null?null:new(state.Version,state.SourceSha256,state.Sequence,state.Charts.ToDictionary(x=>x.Key,x=>x.Value),state.Achievements.ToArray(),state.BattleBaseId);
     private void RefreshFormation(AccountRecord account,EnterWorldResponse world,DateTimeOffset now)
     {
@@ -233,6 +255,7 @@ public sealed partial class SoulCoreService
     {
         var before=Copy(account.SoulCore!);var worldBefore=world.ToByteArray();
         if(!_rules.SettleDay(account.SoulCore!,world,now))return;
+        _rules.UpgradeToCurrent(account.SoulCore!);
         account.SoulCore!.Sequence++;account.World=world.ToByteArray();
         Add(data,account,223,ByteString.CopyFrom(Guid.NewGuid().ToByteArray()),"DayRead",new GetGrowthStateRequest().ToByteArray(),null,before,worldBefore,account.PartnerState!,new GetGrowthStateResponse{State=Project(account,world,now)}.ToByteArray(),[],now);
     }
@@ -244,6 +267,8 @@ public sealed partial class SoulCoreService
         var foreignTimelines=new Dictionary<ulong,(int Position,SoulCoreProgress After)[]>();
         foreach(var account in data.Accounts)
         {
+            uint[]? blessings = null;
+            ulong[]? blessingBreakSeals = null;
             SoulCoreProgress? previous=null;
             SoulCoreReceipt? last=null;
             foreach(var (row,position) in byOwner[account.AccountId])
@@ -282,16 +307,22 @@ public sealed partial class SoulCoreService
                 var value=record.SoulCoreReceipt??throw new InvalidDataException("SoulCore registered receipt metadata was removed.");ValidateActivation(value);_ = ResolveShopPublication(value);
                 if(value.Activation is{Kind:"NewRole",CreationRequest: {} created}&&(!DLHH.Protocol.Profile.V1.CreateRoleRequest.Parser.ParseFrom(created).CreationId.Span.SequenceEqual(account.CreationId)||FormationReceiptPolicy.Hash(created)!=account.CreationRequestHash))throw new InvalidDataException("Core new-role origin no longer matches the real committed creation identity.");
                 if(value.Publication is null||value.Publication.AccountId!=account.AccountId||value.Publication.ActivationId.Length!=32||!value.Publication.ActivationId.All(char.IsAsciiHexDigit))throw new InvalidDataException("Core protected operation lacks its frozen actual publication identity.");
-                if(record.ReceiptFormat!=(value.Kind=="Battle"?BattleReceiptFormat:ReceiptFormat)||value.Version!=SoulCoreCatalog.Version||value.SourceSha256!=SoulCoreCatalog.SourceSha256||value.AccountId!=account.AccountId||value.Command!=row.Command||value.Command is not(68 or 201 or 223 or 224 or 261)||record.RequestSha256!=HashRequest(value.Request,value.ExpectedGeneration)||record.CommittedAtMs!=value.AtMs||!record.Response.SequenceEqual(value.Response)||!Bytes(previous).SequenceEqual(Bytes(value.Before))||value.After.Sequence!=(previous is null?0:checked(previous.Sequence+1))||previous is null&&value.Kind!="Initialize"||previous is not null&&value.Kind=="Initialize")throw new InvalidDataException("SoulCore protected receipt source, actor, sequence or original bytes differ.");
-                if(value.Command==224&&(value.Kind!="Action"||Key(value.AccountId,224,ExecuteGrowthActionRequest.Parser.ParseFrom(value.Request).OpId)!=row.OperationKey))throw new InvalidDataException("SoulCore action request and protected operation identity differ.");
+                if(record.ReceiptFormat!=(value.Kind=="Battle"?BattleReceiptFormat:ReceiptFormat)||!SoulCoreCatalog.IsAcceptedSource(value.Version,value.SourceSha256)||value.AccountId!=account.AccountId||value.Command!=row.Command||value.Command is not(68 or 201 or 223 or 224 or 261)||record.RequestSha256!=HashRequest(value.Request,value.ExpectedGeneration)||record.CommittedAtMs!=value.AtMs||!record.Response.SequenceEqual(value.Response)||!Bytes(previous).SequenceEqual(Bytes(value.Before))||value.After.Sequence!=(previous is null?0:checked(previous.Sequence+1))||previous is null&&value.Kind!="Initialize"||previous is not null&&value.Kind=="Initialize")throw new InvalidDataException("SoulCore protected receipt source, actor, sequence or original bytes differ.");
+                if (value.Command == 224)
+                {
+                    var request = ExecuteGrowthActionRequest.Parser.ParseFrom(value.Request);
+                    if(value.Kind!="Action"||Key(value.AccountId,224,request.OpId)!=row.OperationKey)throw new InvalidDataException("SoulCore action request and protected operation identity differ.");
+                    DivineBlessing.Audit(request, value.Response, ref blessings, ref blessingBreakSeals);
+                }
                 if(value.Command==261&&(value.Kind!="Battle"||value.ExpectedGeneration is null or 0||value.Battle is null||value.BattleRoleInputs is null||Key(value.AccountId,261,DLHH.Protocol.SoulCore.V1.StartSoulCoreChallengeRequest.Parser.ParseFrom(value.Request).OpId)!=row.OperationKey)||value.Command!=261&&(value.Battle is not null||value.BattleRoleInputs is not null))throw new InvalidDataException("SoulCore battle source, generation, original request or complete trace is missing or relabeled.");
-                if(value.Command==68&&(value.Kind!="ScoreBuy"||value.ExpectedGeneration is not null||!SoulCoreCatalog.IsScoreOffer(DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(value.Request).OfferId)||Key(value.AccountId,68,DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(value.Request).OpId)!=row.OperationKey))throw new InvalidDataException("SoulCore score purchase identity or actual source request differs.");
+                if(value.Command==68&&(value.Kind!="ScoreBuy"||value.ExpectedGeneration is not null||!(SoulCoreCatalog.IsLegacySource(value.Version,value.SourceSha256)?SoulCoreCatalog.IsLegacyScoreOffer(DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(value.Request).OfferId):SoulCoreCatalog.IsScoreOffer(DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(value.Request).OfferId))||Key(value.AccountId,68,DLHH.Protocol.Shop.V1.PurchaseShopItemRequest.Parser.ParseFrom(value.Request).OpId)!=row.OperationKey))throw new InvalidDataException("SoulCore score purchase identity or actual source request differs.");
                 if(value.Command==201&&(value.Kind!="ScoreRead"||value.Request.Length!=0||value.ExpectedGeneration is not null))throw new InvalidDataException("SoulCore source-shop read identity differs.");
                 previous=value.After;last=value;
             }
             if(last is not null)
             {
                 var world=WorldService.ReadSavedWorld(account);
+                DivineBlessing.Match(world, blessings, blessingBreakSeals);
                 foreach(var currencyId in new uint[]{87,89})
                     if(world.Wallet?.Baseline?.Currencies.Count(row=>row.CurrencyId==currencyId)!=1)
                         throw new InvalidDataException($"SoulCore role {account.AccountId} requires exactly one activated wallet currency {currencyId}.");
@@ -299,6 +330,7 @@ public sealed partial class SoulCoreService
                 var actual=world.Shop.Baseline.Purchases.Where(x=>SoulCoreCatalog.IsScoreOffer(x.OfferId)).OrderBy(x=>x.OfferId).Select(x=>x.ToByteArray()).ToArray();
                 if(!Bytes(expected).SequenceEqual(Bytes(actual)))throw new InvalidDataException("SoulCore live52 score-shop quotas differ from their actual protected purchase/day sequence.");
             }
+            else if (account.World != null) DivineBlessing.Match(WorldService.ReadSavedWorld(account), null);
             if(!Bytes(previous).SequenceEqual(Bytes(account.SoulCore)))throw new InvalidDataException("SoulCore live progress differs from its complete independently protected committed sequence.");
         }
 

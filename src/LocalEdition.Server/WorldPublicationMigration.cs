@@ -26,7 +26,7 @@ public static class WorldPublicationMigration
             throw new InvalidDataException("Publication activation requires the exact explicitly selected current save SHA256.");
         if (now.ToUnixTimeMilliseconds() <= 0)
             throw new InvalidDataException("Publication activation requires an actual positive operation timestamp.");
-        var store = LocalStore.Open(target);
+        var store = MigrationStoreLoader.OpenForMigration(target, now);
         var data = store.Read();
         FormationReceiptPolicy.RequireCurrent(data);
         if (data.PublicationState is { } active)

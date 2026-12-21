@@ -30,7 +30,7 @@ public static class BeastExperienceMaterialMigration
         if(args is not ["--migrate-beast-experience-offer",var supplied]||string.IsNullOrWhiteSpace(supplied))
             throw new ArgumentException("Local beast24511 activation requires --migrate-beast-experience-offer <explicit-save-path>.");
         _=new BeastCatalog(catalogRoot);var path=Path.GetFullPath(supplied);
-        using var lease=LocalStore.AcquireWriterLease(path);var store=LocalStore.Open(path);BeastMigration.RequireCurrent(store.Read());
+        using var lease=LocalStore.AcquireWriterLease(path);var store=MigrationStoreLoader.OpenForMigration(path);BeastMigration.RequireCurrent(store.Read());
         if(store.Read().Accounts.Where(x=>x.World is not null).All(x=>x.BeastDay!.ShopDailyPurchases.ContainsKey(12)&&x.BeastDay.ShopLifetimePurchases.ContainsKey(12)))
         {Console.WriteLine("Local beast24511 offer already activated; no counters or rewards changed.");return true;}
         var before=store.ExportSnapshot();var backups=Path.Combine(Path.GetDirectoryName(path)!,"backups");

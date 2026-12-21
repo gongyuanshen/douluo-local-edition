@@ -12,7 +12,7 @@ public static class SevenDayRebateMigration
         var at = now.ToUnixTimeMilliseconds();
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || at <= 0)
             throw new InvalidDataException("Seven-day rebate activation requires the exact stopped save SHA256 and a positive clock.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         _ = WorldPublicationPolicy.RequireActive(before);
         if (before.SevenDayRebate is not null) return new(false, null);

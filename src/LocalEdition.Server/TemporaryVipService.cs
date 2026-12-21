@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -65,7 +66,7 @@ public sealed class TemporaryVipService
         return WorldService.ReadSavedRoleHeader(WorldService.RequireAccount(data, owner)).Profile;
     });
     public static bool IsReceipt(OperationRecord record) => record.TemporaryVipFact is not null || record.ReceiptFormat is ReceiptFormat or EventFormat;
-    internal static void ValidateBusinessTime(SaveData data, DateTimeOffset now, Dictionary<ulong, ulong>? validatedPublishedReady = null)
+    internal static void ValidateBusinessTime(SaveData data, DateTimeOffset now, ConcurrentDictionary<ulong, ulong>? validatedPublishedReady = null)
     {
         foreach (var account in data.Accounts.Where(account => account.TemporaryVip is not null))
             CheckClock(data, account, now.ToUnixTimeMilliseconds(), currentClock: true, validatedPublishedReady);
@@ -329,13 +330,16 @@ public sealed class TemporaryVipService
             state.Layers.Any(layer => layer.Level is < 3 or > 12 || layer.ExpiresAtMs <= state.LastAtMs) || !Same(state, Seal(data, state)))
             throw new InvalidDataException("Temporary-VIP tier state shape, clock or signature differs.");
     }
-    private static void CheckClock(SaveData data, AccountRecord account, long at, bool currentClock, Dictionary<ulong, ulong>? validatedPublishedReady = null)
+    private static void CheckClock(SaveData data, AccountRecord account, long at, bool currentClock, ConcurrentDictionary<ulong, ulong>? validatedPublishedReady = null)
     {
         var activation = Require(data);
-        if (validatedPublishedReady is null || !validatedPublishedReady.TryGetValue(account.AccountId, out var readyAt))
+        ulong readyAt;
+        if (validatedPublishedReady is null)
+            readyAt = ReadSavedClock(account);
+        else if (!validatedPublishedReady.TryGetValue(account.AccountId, out readyAt))
         {
             readyAt = ReadSavedClock(account);
-            validatedPublishedReady?.Add(account.AccountId, readyAt);
+            validatedPublishedReady.TryAdd(account.AccountId, readyAt);
         }
         if (at < activation.AtMs || account.TemporaryVip is { } state && at < state.LastAtMs || account.ObservedWorldInteractionAtMs > (ulong)at || readyAt > (ulong)at)
         {

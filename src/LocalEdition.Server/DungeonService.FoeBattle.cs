@@ -34,7 +34,7 @@ public sealed partial class DungeonService
             var root=doc.RootElement;
             if (root.ValueKind!=JsonValueKind.Object || root.EnumerateObject().Count()!=2 ||
                 !root.TryGetProperty("foe_id",out var foe) || foe.ValueKind!=JsonValueKind.Number || !foe.TryGetUInt32(out var id) ||
-                id is <500101 or >500352 || !root.TryGetProperty("encounter_day",out var encounter) || encounter.ValueKind!=JsonValueKind.Number ||
+                id is <500101 or >500484 || !root.TryGetProperty("encounter_day",out var encounter) || encounter.ValueKind!=JsonValueKind.Number ||
                 !encounter.TryGetInt32(out var day) || !DateOnly.TryParseExact(encounter.GetRawText(),"yyyyMMdd",
                     System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out _))
                 throw new CommandRejectedException(ResultCode.BadPayload,"外敌编号或相遇日期无效。");
@@ -116,7 +116,7 @@ public sealed partial class DungeonService
                 commit.BaseExperience=FoeExperience(level,foe.Stamina);
                 commit.BaseSoulCoins=FoeCoins(level,foe.Stamina);
                 coins.Balance=checked(coins.Balance+commit.BaseSoulCoins);
-                PlayerProgression.AddExperience(world,partners,_catalog,_growth,commit.BaseExperience,HeartMethodService.Context(account,now));
+                PlayerProgression.AddExperience(world,partners,_catalog,_growth,commit.BaseExperience,HeartMethodService.Context(account,now),account);
                 account.PartnerState=partners.ToByteArray();
                 p.Defeated.Add(id);
             }
@@ -134,7 +134,7 @@ public sealed partial class DungeonService
                     Rewards={commit.Rewards.Select(r=>new BattleSettlementReward{RewardType=r.RewardType,DefinitionId=r.DefinitionId,Quantity=r.Quantity})} }
             };
             account.World=world.ToByteArray();
-            var fact=new FoeBattleFact(owner,wire.ToArray(),FoeInvasionBattleCatalog.SourceSha256,FoeInvasionBattleCatalog.BindingsSha256,id,level,
+            var fact=new FoeBattleFact(owner,wire.ToArray(),EliteChapterExtension.FoeSourceSha(id),FoeInvasionBattleCatalog.BindingsSha256,id,level,
                 foe.Stamina,foe.Min,foe.Max,before,checked(stamina.Balance-(before-foe.Stamina)),coinBefore,diamondsBefore,itemBefore);
             var op=new OperationRecord { ReceiptFormat=FoeReceiptFormat,FoeBattle=fact,Response=battle.ToByteArray(),RequestSha256=hash,CommittedAtMs=now.ToUnixTimeMilliseconds() };
             ValidateFoeBattle(op,key);
@@ -192,7 +192,7 @@ public sealed partial class DungeonService
         var battle=BattleResult.Parser.ParseFrom(op.Response);
         var commit=DungeonBattleCommit.Parser.ParseFrom(battle.StateOps);
         if (op.ReceiptFormat!=FoeReceiptFormat || key!=$"{fact.Owner}/259/{Convert.ToHexString(request.OperationId.Span)}" ||
-            op.RequestSha256!=FormationReceiptPolicy.Hash(fact.Request) || fact.RuleSha256!=FoeInvasionBattleCatalog.SourceSha256 ||
+            op.RequestSha256!=FormationReceiptPolicy.Hash(fact.Request) || fact.RuleSha256!=EliteChapterExtension.FoeSourceSha(fact.FoeId) ||
             fact.ActorsSha256!=FoeInvasionBattleCatalog.BindingsSha256 || input.id!=fact.FoeId ||
             input.day!=FoeWindow(DateTimeOffset.FromUnixTimeMilliseconds(op.CommittedAtMs)).Day || fact.Level is <1 or >180 ||
             fact.Cost==0 || fact.Cost%5!=0 || fact.Cost>fact.StaminaBefore || fact.Min==0 || fact.Min>fact.Max ||

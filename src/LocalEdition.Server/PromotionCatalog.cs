@@ -33,6 +33,11 @@ public sealed class PromotionCatalog
             throw new InvalidDataException("Promotion source policy differs from the approved entry and actual-investment reset contract.");
         _partners = development.GetProperty("partners").EnumerateArray().ToDictionary(row => row.GetProperty("definitionId").GetUInt32(),
             row => (row.GetProperty("promotionProfileId").GetUInt32(), row.GetProperty("color").GetUInt32(), row.GetProperty("isStarter").GetBoolean()));
+        foreach (var rainbowId in new[] { DivinitySourceCatalog.MaleRainbowDefinitionId, DivinitySourceCatalog.FemaleRainbowDefinitionId })
+        {
+            var fallback = _partners[DivinitySourceCatalog.GrowthFallbackDefinition(rainbowId)];
+            _partners.Add(rainbowId, (fallback.Profile, DivinitySourceCatalog.RainbowProtagonistQuality, fallback.Starter));
+        }
         _profiles = development.GetProperty("promotionProfiles").EnumerateArray().ToDictionary(row => row.GetProperty("profileId").GetUInt32(),
             profile => profile.GetProperty("nodes").EnumerateArray().ToDictionary(row => row.GetProperty("position").GetUInt32(), row =>
             {

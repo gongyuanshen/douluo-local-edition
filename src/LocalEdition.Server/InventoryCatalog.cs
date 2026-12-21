@@ -39,6 +39,7 @@ public sealed class InventoryCatalog
         Items = ClientItemCatalog.Parser.ParseFrom(ReadVerified(root, "ItemCatalog.bytes", outputs.GetProperty("ItemCatalog.bytes").GetString()!));
         new SixBoxDependencyCatalog(catalogRoot).AppendItems(Items);
         new TitleSourceGiftCatalog(catalogRoot).AppendItems(Items);
+        new Hh6SelectedItemCatalog(catalogRoot).AppendItems(Items);
         LegacyProjectionItemIds=Array.AsReadOnly(Items.Definitions.Select(row=>row.DefinitionId).ToArray());
         WonderlandMediumResourcePackCatalog.AppendItems(Items);
         WonderlandProtectionItemCatalog.AppendItems(Items);

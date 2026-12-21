@@ -22,7 +22,7 @@ public static class HorseRacingPhase2Migration
         var original = File.ReadAllBytes(path);
         if (FormationReceiptPolicy.Hash(original) != expectedSha256 || now.ToUnixTimeMilliseconds() <= 0)
             throw new InvalidDataException("Horse racing phase2 activation requires the exact paired save and a positive timestamp.");
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path, now);
         var before = store.Read();
         if (before.HorseRacingPhase2 is not null) return new(false, null);
         _ = WorldPublicationPolicy.RequireActive(before);

@@ -62,10 +62,25 @@ internal sealed class SaveCheckpointStorage
     internal static byte[] ValidatePublishedRoot(string logicalTarget, string pointerFile, FormationReceiptAuthority authority) =>
         Portable(Materialize(logicalTarget, ReadRootWire(pointerFile), authority));
 
+    internal static byte[] HashValidatedPublishedRoot(string logicalTarget, string pointerFile, FormationReceiptAuthority authority)
+    {
+        using var hasher = new HashingWriteStream();
+        WritePortable(Materialize(logicalTarget, ReadRootWire(pointerFile), authority), hasher);
+        return hasher.GetHashBytes();
+    }
+
     internal HistorySnapshotDictionary? HistoryDictionary => _head.Dictionary;
 
     private static byte[] Portable(Generation state) => state.Dictionary is { } dictionary
         ? LocalStore.ExpandHistorySnapshot(state.Snapshot, dictionary, state.Root.PortableMinified == true) : state.Snapshot.ToArray();
+
+    private static void WritePortable(Generation state, Stream destination)
+    {
+        if (state.Dictionary is { } dictionary)
+            LocalStore.ExpandHistorySnapshotToStream(state.Snapshot, dictionary, state.Root.PortableMinified == true, destination);
+        else
+            destination.Write(state.Snapshot.Span);
+    }
 
     internal ReadOnlyMemory<byte> Snapshot => _head.Snapshot;
 
@@ -73,6 +88,22 @@ internal sealed class SaveCheckpointStorage
     {
         CheckPublishedRoot();
         return Portable(Materialize(_path, _head.Wire, _authority));
+    }
+
+    internal (string Sha256, long Length, bool Minified) InspectExport()
+    {
+        CheckPublishedRoot();
+        using var hasher = new HashingWriteStream();
+        WritePortable(Materialize(_path, _head.Wire, _authority), hasher);
+        return (hasher.GetHashHex(), hasher.BytesWritten, hasher.IsMinified);
+    }
+
+    internal (long Length, string Sha256) ExportToStream(Stream destination)
+    {
+        CheckPublishedRoot();
+        using var hasher = new HashingWriteStream(destination);
+        WritePortable(Materialize(_path, _head.Wire, _authority), hasher);
+        return (hasher.BytesWritten, hasher.GetHashHex());
     }
 
     internal static byte[] StageActivation(string path, byte[] exactSnapshot, FormationReceiptAuthority authority)
@@ -99,8 +130,12 @@ internal sealed class SaveCheckpointStorage
             [], digest, encoded.Length, "", SocialArchive: archive, HistoryDictionary: anchor,
             HistoryBaseLength: dictionary is null ? null : encoded.Length, PortableMinified: dictionary is not null && minified ? true : null, HistoryZones: dictionary is null ? null : zones ?? []);
         var wire = Seal(root, authority);
-        if (Hash(Portable(Materialize(path, wire, authority))) != portableSha)
-            throw new InvalidDataException("Staged history storage does not reproduce the exact current portable save.");
+        using (var hasher = new HashingWriteStream())
+        {
+            WritePortable(Materialize(path, wire, authority), hasher);
+            if (hasher.GetHashHex() != portableSha)
+                throw new InvalidDataException("Staged history storage does not reproduce the exact current portable save.");
+        }
         return wire;
     }
 
@@ -134,8 +169,12 @@ internal sealed class SaveCheckpointStorage
         var root = new Root(old?.Dictionary is null ? ArchiveDomain : HistoryDomain, authority.StoreIdentity, checked((old?.Root.Sequence ?? 0) + 1), digest, snapshot.Length,
             [], digest, snapshot.Length, "", SocialArchive: parts, HistoryDictionary: old?.Root.HistoryDictionary, HistoryBaseLength: old?.Root.HistoryBaseLength, PortableMinified: old?.Root.PortableMinified, HistoryZones: old?.Root.HistoryZones);
         var wire = Seal(root, authority);
-        if (Hash(Portable(Materialize(path, wire, authority))) != backedUpSnapshotSha256.ToUpperInvariant())
-            throw new InvalidDataException("Archived social mail did not reproduce the current portable snapshot.");
+        using (var hasher = new HashingWriteStream())
+        {
+            WritePortable(Materialize(path, wire, authority), hasher);
+            if (hasher.GetHashHex() != backedUpSnapshotSha256.ToUpperInvariant())
+                throw new InvalidDataException("Archived social mail did not reproduce the current portable snapshot.");
+        }
         return wire;
     }
 
@@ -164,7 +203,7 @@ internal sealed class SaveCheckpointStorage
             file.Write(next.Wire);
             file.Flush(flushToDisk: true);
         }
-        _ = ValidatePublishedRoot(_path, stage, _authority);
+        _ = HashValidatedPublishedRoot(_path, stage, _authority);
         return () => _head = next;
     }
 
@@ -173,7 +212,8 @@ internal sealed class SaveCheckpointStorage
         CheckPublishedRoot();
         if (_head.Root.SocialArchive is not null && _prewrite is not null)
             throw new InvalidOperationException("Reopen this store offline before pruning an archive with a reserved prewrite.");
-        _ = Portable(Materialize(_path, _head.Wire, _authority));
+        using (var hasher = new HashingWriteStream())
+            WritePortable(Materialize(_path, _head.Wire, _authority), hasher);
         var active = ExternalSegments(_head.Root).ToHashSet(StringComparer.Ordinal);
         var removed = 0;
         foreach (var path in Directory.EnumerateFiles(OwnedSegmentDirectory(_path), "*.part"))
@@ -575,5 +615,40 @@ internal sealed class SaveCheckpointStorage
         before.AsSpan(read).CopyTo(after.AsSpan(written));
         if (Hash(after) != result) throw new InvalidDataException("Checkpoint delta result hash differs from its recorded snapshot.");
         return (after, result);
+    }
+
+    private sealed class HashingWriteStream(Stream? inner = null) : Stream
+    {
+        private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private long _length;
+        private byte _secondByte;
+        public long BytesWritten => _length;
+        public bool IsMinified => _length > 1 && _secondByte == (byte)'"';
+        public byte[] GetHashBytes() => _hash.GetCurrentHash();
+        public string GetHashHex() => Convert.ToHexString(_hash.GetCurrentHash());
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => _length;
+        public override long Position { get => _length; set => throw new NotSupportedException(); }
+        public override void Flush() => inner?.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (buffer.IsEmpty) return;
+            if (_length == 0 && buffer.Length > 1) _secondByte = buffer[1];
+            else if (_length == 1) _secondByte = buffer[0];
+            _length += buffer.Length;
+            _hash.AppendData(buffer);
+            inner?.Write(buffer);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _hash.Dispose();
+            base.Dispose(disposing);
+        }
     }
 }

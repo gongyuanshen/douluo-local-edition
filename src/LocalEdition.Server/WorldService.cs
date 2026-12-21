@@ -21,6 +21,8 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
     public ForbiddenService Forbidden => _forbidden.Value;
     private readonly Lazy<ForbiddenFriendService> _friends = new(() => new(store, clock, catalogRoot));
     public ForbiddenFriendService Friends => _friends.Value;
+    private readonly Lazy<FriendlyBattleService> _friendlyBattle = new(() => new(store, clock, catalogRoot));
+    public FriendlyBattleService FriendlyBattle => _friendlyBattle.Value;
     private readonly Lazy<ArenaService> _arena = new(() => new(store, clock, catalogRoot));
     public ArenaService Arena => _arena.Value;
     private readonly Lazy<ChatService> _chat = new(() => new(store, clock, catalogRoot));
@@ -47,7 +49,9 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
     public SignInService SignIn { get; } = new(store, clock, catalogRoot);
     public PremiumRouletteService PremiumRoulette { get; } = new(store, clock, catalogRoot);
     public SausageFeastService SausageFeast { get; } = new(store, clock, catalogRoot);
-    public FestivalActivityService FestivalActivity { get; } = new(store, clock, catalogRoot);
+    private FestivalActivityService? _festivalActivity;
+    public FestivalActivityService FestivalActivity => LazyInitializer.EnsureInitialized(ref _festivalActivity,
+        () => new FestivalActivityService(store, clock, catalogRoot, () => ScopedLimits));
     public NightMarketService NightMarket { get; } = new(store, clock, catalogRoot);
     public MonthCardService MonthCards { get; } = new(store, clock, catalogRoot);
     public VoucherRedemptionService VoucherRedemption { get; } = new(store, clock, catalogRoot);
@@ -64,6 +68,13 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
     public DragonTreasureService DragonTreasure => LazyInitializer.EnsureInitialized(ref _dragonTreasure, () =>
     {
         var svc = new DragonTreasureService(store, clock, catalogRoot);
+        svc.BindOwnerWorlds(this);
+        return svc;
+    });
+    private WeekTargetService? _weekTarget;
+    public WeekTargetService WeekTarget => LazyInitializer.EnsureInitialized(ref _weekTarget, () =>
+    {
+        var svc = new WeekTargetService(store, clock, catalogRoot);
         svc.BindOwnerWorlds(this);
         return svc;
     });
@@ -86,9 +97,10 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
     {
         _zoneRegistry = registry;
         ZoneId = zoneId;
+        _scopedLimits = null;
         ClaimCenter.BindZoneRegistry(registry);
     }
-    internal void BindZoneIdentityOnly(uint zoneId) { ZoneId = zoneId; }
+    internal void BindZoneIdentityOnly(uint zoneId) { ZoneId = zoneId; _scopedLimits = null; }
     internal ZoneRegistry? TryResolveZoneRegistry()
     {
         if (_zoneRegistry is not null) return _zoneRegistry;
@@ -106,18 +118,28 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         }
     }
     public LuckyDrawService LuckyDraw { get; } = new(store, clock, catalogRoot);
+    public LuckyCarnivalService LuckyCarnival { get; } = new(store, clock, catalogRoot);
     public FestivalPlayerSendService FestivalSend { get; } = new(store, clock, catalogRoot);
     public PeakArenaService? PeakArena => TryResolveZoneRegistry()?.Tourney.PeakArena;
     public CrossServerHegemonyService? CrossHegemony => TryResolveZoneRegistry()?.Tourney.Hegemony;
     public CrossChampionNoticeService? ChampionNotices => TryResolveZoneRegistry()?.Tourney.Notices;
     public HorseRacingService HorseRacing { get; } = new(store, clock, catalogRoot);
+    public TianMaRacingService TianMaRacing { get; } = new(store, clock, catalogRoot);
     public FunAnswerService FunAnswer { get; } = new(store, clock, catalogRoot);
+    private readonly Lazy<ShrekAcademyService> _shrekAcademy = new(() => new(store, clock, catalogRoot));
+    public ShrekAcademyService ShrekAcademy => _shrekAcademy.Value;
     public MailService Mail { get; } = new(store, clock, catalogRoot);
     public DragonLegendWeekMailService DragonLegendWeekMail { get; } = new(store, clock);
     public GroupDupWeekMailService GroupDupWeekMail { get; } = new(store, clock);
     public DailyTaskService Tasks { get; } = new(store, clock, catalogRoot);
     public MidasService Midas { get; } = new(store, clock, catalogRoot);
     public SourceSalesService Sales {get;}=new(store,clock);
+    private ScopedPurchaseLimitService? _scopedLimits;
+    public ScopedPurchaseLimitService ScopedLimits => LazyInitializer.EnsureInitialized(ref _scopedLimits,
+        () => new ScopedPurchaseLimitService(store, clock, catalogRoot, ZoneId, () => TryResolveZoneRegistry()?.CrossStore));
+    private MedalShopService? _medalShop;
+    public MedalShopService MedalShop => LazyInitializer.EnsureInitialized(ref _medalShop,
+        () => new MedalShopService(store, clock, catalogRoot, () => ScopedLimits));
     private readonly Lazy<SixBoxDependencyService> _dependencies=new(()=>new(store,clock,catalogRoot));
     public SixBoxDependencyService Dependencies=>_dependencies.Value;
     public PrivateShopService PrivateShops { get; } = new(store, clock, catalogRoot);
@@ -202,6 +224,46 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
     {
         if (TryResolveZoneRegistry() is { } registry)
             return registry.GetPublicPlayerFormation(ZoneId, callerRoleAccountId, request);
+        if (!request.TargetRobot && !(request.TargetRank != 0 && (request.TargetZoneId == 0 || request.TargetZoneId == ZoneId)))
+        {
+            if (request.TargetPlayerId == 0)
+                throw new CommandRejectedException(ResultCode.BadPayload, "查看玩家阵容必须提供目标角色标识。");
+
+            uint targetZoneId;
+            ulong targetRoleAccountId;
+            if (request.TargetZoneId != 0)
+            {
+                targetZoneId = request.TargetZoneId;
+                if ((request.TargetPlayerId >> 32) == 0)
+                {
+                    targetRoleAccountId = CrossRoleKey.Encode(targetZoneId, request.TargetPlayerId);
+                }
+                else
+                {
+                    if (!CrossRoleKey.TryDecode(request.TargetPlayerId, out var decodedZone, out _, out targetRoleAccountId) || decodedZone != targetZoneId)
+                        throw new CommandRejectedException(ResultCode.BadPayload, "目标角色区服与 CrossRoleKey 不一致。");
+                }
+            }
+            else
+            {
+                if (!CrossRoleKey.TryDecode(request.TargetPlayerId, out targetZoneId, out _, out targetRoleAccountId))
+                    throw new CommandRejectedException(ResultCode.BadPayload, "无效的跨服角色标识。");
+            }
+
+            if (targetZoneId != ZoneId)
+                throw new CommandRejectedException(ResultCode.InvalidZone, $"目标角色所属区服 {targetZoneId} 不存在。");
+
+            var (targetData, equipmentKeys) = store.ReadBusinessBattleHistory(targetRoleAccountId);
+            var player = Arena.InspectPublicPlayer(
+                targetData,
+                targetRoleAccountId,
+                ZoneId,
+                GetZoneInfo(ZoneId).Name,
+                request.TargetRank,
+                clock.GetUtcNow(),
+                equipmentKeys);
+            return new DLHH.Protocol.Community.V1.GetPublicPlayerFormationResponse { Player = player };
+        }
         return Arena.Formation(callerRoleAccountId, request);
     }
 
@@ -240,15 +302,18 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
             SoulBoneRobService.InitializeAchievements(initial.World);
             ResourceRecovery.Initialize(initial.World, creationAt);
             LevelGifts.RefreshHome(initial.World, 0);
+            WeekTarget.RefreshHome(account, initial.World, creationAt);
             SignIn.RefreshHome(initial.World, null, creationAt);
             PremiumRouletteService.RefreshHome(data, initial.World, creationAt);
             SausageFeastService.RefreshHome(data, initial.World, creationAt);
             FestivalActivityService.RefreshHome(data, initial.World, creationAt);
             NightMarketService.RefreshHome(data, initial.World, creationAt);
-            PrivilegeInvestmentService.RefreshHome(data, initial.World, creationAt);
+            PrivilegeInvestmentService.RefreshHome(data, initial.World, creationAt, PrivilegeInvestments.Config);
             OpeningFundService.RefreshHome(data, initial.World, creationAt);
             LuckyDrawService.RefreshHome(data, initial.World, creationAt);
+            LuckyCarnivalService.RefreshHome(data, initial.World, creationAt);
             FunAnswerService.RefreshHome(data, initial.World, creationAt);
+            ShrekAcademyService.RefreshHome(data, accountId, initial.World, creationAt);
             SixBoxDependencyService.RefreshHome(initial.World);
             RecruitService.Settle(initial.World.Shop.Baseline, creationAt);
             if(data.FormationReceiptAudit?.RecruitU06 is not null)RecruitU06Service.Initialize(account,initial.World,creationAt);
@@ -327,6 +392,7 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         DragonLegendWeekMailService.SettleDue(data, now);
         GroupDupWeekMailService.SettleDue(data, now);
         HorseRacingService.SettleDue(data, now);
+        TianMaRacingService.SettleDue(data, now);
         FunAnswerService.SettleDue(data, now);
         Guilds.SettleDue(data, now);
         GuildBossRewardService.SettleDue(data,now,catalogRoot);
@@ -342,19 +408,22 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         ResourceRecovery.SettleCurrent(world, now);
         MemoryDungeonCatalog.SettleAttempts(world,now);
         LevelGifts.RefreshHome(world, account.LevelGiftClaimedMask ?? 0);
+        WeekTarget.RefreshHome(account, world, now);
         SignIn.RefreshHome(world, account.SignInState, now);
         PremiumRouletteService.RefreshHome(data, world, now);
         SausageFeastService.RefreshHome(data, world, now);
         FestivalActivityService.RefreshHome(data, world, now);
         NightMarketService.RefreshHome(data, world, now);
-        PrivilegeInvestmentService.RefreshHome(data, world, now);
+        PrivilegeInvestmentService.RefreshHome(data, world, now, PrivilegeInvestments.Config);
         OpeningFundService.RefreshHome(data, world, now);
         ZeroPurchaseService.RefreshHome(data, world, now);
         LuckyDrawService.RefreshHome(data, world, now);
+        LuckyCarnivalService.RefreshHome(data, world, now);
         SourceMineService.RefreshHome(data, world, now);
         SevenDayRebateService.RefreshHome(data, world, now);
         HorseRacingService.RefreshHome(data, world, now);
         FunAnswerService.RefreshHome(data, world, now);
+        ShrekAcademyService.RefreshHome(data, accountId, world, now);
         VoucherCampaigns.RefreshHome(data, account, world, now);
         F25HomeVoucherOffers.RefreshHome(data, world, now);
         if (data.DependencyRuleVersion == SixBoxDependencyCatalog.Version)
@@ -392,6 +461,11 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         if (data.Forbidden is not null) world.Social = Friends.Project(data, accountId, world);
         if (data.Guilds is not null) world.Guild.Snapshot = Guilds.Entry(data, accountId);
         account.World = world.ToByteArray();
+        // Stamp wire-only divinity extended baseline (failed attempts & overflow XP) without altering persisted bytes.
+        world.Divinity.Baseline = DivinityWireProtocol.StampBaseline(world.Divinity.Baseline,
+            account.DivinityFailedAttempts, account.DivinityAvailableExperience);
+        // Stamp wire-only rank mail sources on the returned projection without altering persisted bytes.
+        MailboxProjection.StampSources(data, accountId, world.Mailbox);
         // Publication identity exists only after the explicit paired-save migration.
         if (forSync && data.PublicationState is not null)
             MinePublicationProtocol.StampWorldSync(world, data.FormationReceiptAudit?.Mine is not null, WorldPublicationPolicy.ForAccount(data,accountId), now);
@@ -450,7 +524,8 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         chunks.Add(new EnterWorldChunk { Shop = world.Shop });
         chunks.Add(new EnterWorldChunk { Mine = world.Mine });
         chunks.Add(new EnterWorldChunk { ForbiddenLand = world.ForbiddenLand });
-        chunks.Add(new EnterWorldChunk { Mailbox = world.Mailbox });
+        foreach (var mailChunk in LocalEdition.PlayerActions.MailboxWire.ChunkMailbox(world.Mailbox))
+            chunks.Add(new EnterWorldChunk { Mailbox = mailChunk });
         chunks.Add(new EnterWorldChunk { Social = world.Social });
         chunks.Add(new EnterWorldChunk { Guild = world.Guild });
         chunks.Add(new EnterWorldChunk { Ready = world.Ready });
@@ -533,6 +608,7 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         {
             var world = ReadMailboxWorld(RequireAccount(data, accountId));
             SocialMailService.HideExpired(world.Mailbox, clock);
+            MailboxProjection.StampSources(data, accountId, world.Mailbox);
             return MailboxSyncStamp(world);
         });
 
@@ -540,32 +616,44 @@ public sealed partial class WorldService(LocalStore store, TimeProvider clock, s
         (string MailboxSha256, string FragmentsSha256) Stamp);
 
     internal (byte[]? PushPayload, MailboxPollPoint Scope) ObserveMailboxChange(
-        ulong accountId, (string MailboxSha256, string FragmentsSha256)? lastStamp, MailboxPollPoint? previous) =>
+        ulong accountId, (string MailboxSha256, string FragmentsSha256)? lastStamp, MailboxPollPoint? previous)
+    {
+        var (payloads, scope) = ObserveMailboxChangeChunks(accountId, lastStamp, previous, snapshotId: 0, maxChunkBytes: int.MaxValue);
+        return (payloads is { Length: > 0 } ? payloads[0] : null, scope);
+    }
+
+    internal (byte[][]? PushPayloads, MailboxPollPoint Scope) ObserveMailboxChangeChunks(
+        ulong accountId,
+        (string MailboxSha256, string FragmentsSha256)? lastStamp,
+        MailboxPollPoint? previous,
+        ulong snapshotId,
+        int maxChunkBytes = LocalEdition.PlayerActions.MailboxWire.DefaultMaxChunkBytes) =>
         store.ReadActivityProjectionWithVersion((data, version) =>
         {
             var now = checked((ulong)clock.GetUtcNow().ToUnixTimeMilliseconds());
             if (previous is not null && ReferenceEquals(previous.Version, version) && previous.Stamp == lastStamp &&
                 now >= previous.ObservedAtMs && now <= previous.NextExpiryMs)
-                return ((byte[]?)null, previous);
+                return ((byte[][]?)null, previous);
 
             var world = ReadMailboxWorld(RequireAccount(data, accountId));
             SocialMailService.HideExpired(world.Mailbox, now);
+            MailboxProjection.StampSources(data, accountId, world.Mailbox);
             var current = MailboxSyncStamp(world);
             var next = world.Mailbox.Baseline.Mails.Where(mail => mail.ExpiresAtMs >= now)
                 .Select(mail => mail.ExpiresAtMs).DefaultIfEmpty(ulong.MaxValue).Min();
             var scope = new MailboxPollPoint(version, now, next, current);
             if (lastStamp is null || current.MailboxSha256 == lastStamp.Value.MailboxSha256)
-                return ((byte[]?)null, scope);
-            var push = new DLHH.Protocol.Mail.V1.MailboxChangedPush { Mailbox = world.Mailbox.Clone() };
+                return ((byte[][]?)null, scope);
+
+            DLHH.Protocol.Inventory.V1.ItemStack[]? stacks = null;
             if (data.SoulBoneRob?.PvpActivation is not null && current.FragmentsSha256 != lastStamp.Value.FragmentsSha256)
             {
                 var quantities = world.Inventory.Baseline.Items.ToDictionary(x => x.ItemId, x => x.Quantity);
-                var stacks = Enumerable.Range(48001, 48108 - 48001 + 1)
+                stacks = Enumerable.Range(48001, 48108 - 48001 + 1)
                     .Select(id => new DLHH.Protocol.Inventory.V1.ItemStack { ItemId = (uint)id, Quantity = quantities.GetValueOrDefault((uint)id) })
                     .ToArray();
-                return (SoulBoneRobWireSchema.EncodeMailboxChangedPush(push, stacks), scope);
             }
-            return (SoulBoneRobWireSchema.EncodeMailboxChangedPush(push), scope);
+            return (MailboxProjection.EncodePushChunks(world.Mailbox, snapshotId, stacks, maxChunkBytes), scope);
         });
 
     private static EnterWorldResponse ReadMailboxWorld(AccountRecord account)

@@ -46,15 +46,15 @@ public sealed record DressBattleProfile(string RuleVersion, string SourceSha256,
     public void Validate(HeroSummary hero, uint position, BattlePartnerSkillSet skills, uint modelId, BattleRageProfile rage,
         BattleSuperCombinedActivation activation, bool groupDup = false)
     {
-        if (RuleVersion != Version || SourceSha256 != DressSourceCatalog.SourceSha256 ||
-            BattleSourceSha256 != DressSourceCatalog.BattleSourceSha256 || OwnerHeroId != hero.HeroInstanceId || position is < 1 or > 12)
+        if (RuleVersion != Version || !DressSourceCatalog.IsAcceptedSourceSha256(SourceSha256) ||
+            !DressSourceCatalog.IsAcceptedBattleSourceSha256(BattleSourceSha256) || OwnerHeroId != hero.HeroInstanceId || position is < 1 or > 12)
             throw new InvalidDataException("Frozen dress profile differs from its source or owning ordinary actor.");
         var state = DressBaseline.Parser.ParseFrom(Baseline);
         DressService.ValidateShape(state, OwnerLevel);
         if (state.Dresses.Count == 0) throw new InvalidDataException("An empty dress domain cannot carry a frozen dress profile.");
         if (OwnerHeroId != 1 || state.ActiveDressId == 0) return;
         var expected = ApplySkills(hero, DungeonBattleSimulation.StarterSkills(hero));
-        if ((groupDup ? position is < 1 or > 6 : position is not (1 or 7)) || JsonSerializer.Serialize(skills) != JsonSerializer.Serialize(expected) ||
+        if ((groupDup && position is < 1 or > 6) || JsonSerializer.Serialize(skills) != JsonSerializer.Serialize(expected) ||
             modelId != ModelId(hero) || rage.NormalActionGain != 2 || rage.UltimateCost != 4 ||
             activation != (expected.SuperCombined is null ? BattleSuperCombinedActivation.NotApplicable : BattleSuperCombinedActivation.Enabled))
             throw new InvalidDataException("Frozen dress skills, fusion, model or source anger differs from its worn cursor.");
@@ -82,7 +82,10 @@ public sealed record DressBattleProfile(string RuleVersion, string SourceSha256,
                 var cursor = level.GetProperty("level").GetUInt32();
                 // The native resolver uses level0 only for static skills; 44003 also carries an unrelated unreachable level0 row.
                 if (grow == 0 ? cursor != 0 : cursor == 0) continue;
-                result.Add((id, cursor), PartnerBattleCatalog.CompileSource(id, tier, level.GetProperty("description").GetString()!,
+                var text = level.TryGetProperty("compiledDescription", out var compiled)
+                    ? compiled.GetString()!
+                    : level.GetProperty("description").GetString()!;
+                result.Add((id, cursor), PartnerBattleCatalog.CompileSource(id, tier, text,
                     "huanghun-dress-native-destiny-level; banxia-skill-result-closure") with { RuleVersion = Version });
             }
         }

@@ -138,8 +138,30 @@ public sealed class GuildResearchService(LocalStore store, TimeProvider clock, s
             if (!source.Has(request.TargetId,next) || !source.Row(request.TargetId,next).Learnable)
                 throw Reject(ResultCode.RequestConflict,"The selected source research cannot be learned further by a role.");
             var row = source.Row(request.TargetId,next);
-            if ((currentGuild?.Levels.GetValueOrDefault(request.TargetId) ?? 0) < next)
-                throw Reject(ResultCode.RequestConflict,"The actual guild has not researched the next learning level.");
+            var researchLevel = currentGuild?.Levels.GetValueOrDefault(request.TargetId) ?? 0;
+            if (researchLevel < next)
+            {
+                var learnedLevel = player?.LearnedLevels.GetValueOrDefault(request.TargetId) ?? 0;
+                var researchName = GuildCatalog.ResearchName(request.TargetId);
+                var detailJson = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    research_requirement = new
+                    {
+                        research_id = request.TargetId,
+                        research_name = researchName,
+                        research_level = researchLevel,
+                        learned_level = learnedLevel,
+                        required_level = next
+                    }
+                });
+                var detailMsg = string.IsNullOrEmpty(researchName)
+                    ? "请会长或副会长先研究该魂技的下一级，再消耗公会贡献学习。"
+                    : researchLevel == 0
+                        ? $"{researchName}尚未研究，请会长或副会长先研究到{next}级。"
+                        : $"{researchName}已学习{learnedLevel}级，公会研究{researchLevel}级；请会长或副会长先研究到{next}级。";
+                var payload = new GuildFeatureActionResponse { JsonPayload = ByteString.CopyFrom(detailJson) }.ToByteArray();
+                throw new CommandRejectedException(ResultCode.RequestConflict, detailMsg, payload);
+            }
             if (contribution < row.LearnCost) throw Reject((ResultCode)32,"Actual guild contribution57 is insufficient for this original learning row.");
             if (player is null) { player = new(); state.Accounts.Add(id,player); }
             player.LearnedLevels[request.TargetId] = next; afterContribution = checked(contribution - row.LearnCost);

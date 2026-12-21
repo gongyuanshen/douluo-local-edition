@@ -312,7 +312,7 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
         private ILookup<(ulong Owner, ulong MailId), CrossDragonLegendMirrorReceipt>? _crossWeek;
         private ILookup<(ulong? Receiver, ulong? MailId), FestivalSendUseReceipt>? _surprise;
         private ILookup<(string Owner, ulong MailId), (string Feature, MailEntry Mail)>? _p3c;
-        private Action<ulong, MailEntry>? _dragon, _groupDup, _peakRoad, _quiz, _horse, _mine;
+        private Action<ulong, MailEntry>? _dragon, _groupDup, _peakRoad, _quiz, _horse, _mine, _weekTarget;
         private bool _currentValidated;
         private bool _festivalValidated;
 
@@ -327,6 +327,7 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
         public Action<ulong, MailEntry> Quiz => _quiz ??= FunAnswerService.CreateMailVerifier(data);
         public Action<ulong, MailEntry> Horse => _horse ??= HorseRacingService.CreateMailVerifier(data);
         public Action<ulong, MailEntry> Mine => _mine ??= MineService.CreateMailVerifier(data);
+        public Action<ulong, MailEntry> WeekTarget => _weekTarget ??= WeekTargetService.CreateMailVerifier(data);
 
         public void RequireCurrent()
         {
@@ -363,6 +364,7 @@ public sealed class MailService(LocalStore store, TimeProvider clock, string cat
             sources.PeakRoad(accountId, mail);
             sources.Quiz(accountId, mail);
             sources.Horse(accountId, mail);
+            sources.WeekTarget(accountId, mail);
             if (SoulBoneRobService.HasPvpVictimMailAction(mail) || data.SoulBoneRob?.PvpActivation is not null && sources.Pvp.Contains(mail.MailId))
             {
                 sources.RequireCurrent();

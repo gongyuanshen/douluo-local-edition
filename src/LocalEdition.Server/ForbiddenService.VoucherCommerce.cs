@@ -24,9 +24,8 @@ public sealed partial class ForbiddenService
     {
         var progress = account.Forbidden!;
         var at = now.ToUnixTimeMilliseconds();
-        if (PrivilegeActive(progress, VoucherCommerceService.SweepProductId, at))
-            throw new CommandRejectedException(ResultCode.VoucherPurchaseLimit, "扫荡特权有效期间不可用券再购。");
-        var end = checked(at + VoucherCommerceService.SweepHours * 3_600_000L);
+        var previous = world.ForbiddenLand.Baseline.Privileges.SingleOrDefault(value => value.DefinitionId == VoucherCommerceService.SweepProductId);
+        var end = checked(Math.Max(at, checked((long)(previous?.EndsAtMs ?? 0))) + VoucherCommerceService.SweepHours * 3_600_000L);
         RecordPrivilegePeriod(account, world, VoucherCommerceService.SweepProductId, at, end);
         progress.StateVersion = checked(progress.StateVersion + 1);
         progress.NextOperationSequence = checked(progress.NextOperationSequence + 1);

@@ -165,7 +165,7 @@ public sealed partial class ForbiddenFriendService(LocalStore store, TimeProvide
         var observed = account.ObservedWorldInteractionAtMs is { } actual ? actual : 0;
         var world = EnterWorldResponse.Parser.ParseFrom(account.World); var role = world.Profile.Baseline.Role;
         var main = world.Heroes.SelectMany(block => block.BaselineChunk.Heroes).Single(hero => hero.HeroInstanceId == 1);
-        return new() { PlayerId = role.PlayerId, Name = role.Name, GuildName = GuildService.CurrentGuildName(data, accountId), AvatarId = role.AvatarId, Level = role.Level,
+        return new() { PlayerId = role.PlayerId, Name = role.Name, GuildName = GuildService.CurrentGuildName(data, accountId), AvatarId = role.AvatarId, AvatarFrameId = TitleService.CurrentAvatarFrameId(account), Level = role.Level,
             VipLevel = world.Profile.Baseline.VipLevel, Quality = growth.PartnerBattle.Appearance(main.HeroDefinitionId, main.BreakthroughLevel, main.AscensionLevel).DisplayQuality,
             CombatPower = world.Formation.Baseline.CombatPower, LastSeenAtMs = observed };
         // A recorded interaction is not an assertion of a still-live connection.

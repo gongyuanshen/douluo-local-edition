@@ -20,7 +20,7 @@ public static class PartnerRecoveryMigration
         path=Path.GetFullPath(path);using var lease=LocalStore.AcquireWriterLease(path);
         var original=File.ReadAllBytes(path);var sha=FormationReceiptPolicy.Hash(original);
         if(!sha.Equals(expectedSha,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Partner recovery activation requires the explicitly selected exact current save SHA256.");
-        var store=LocalStore.Open(path);var data=store.Read();FormationReceiptPolicy.RequireCurrent(data);
+        var store=MigrationStoreLoader.OpenForMigration(path,clock);var data=store.Read();FormationReceiptPolicy.RequireCurrent(data);
         if(data.FormationReceiptAudit!.PartnerRecovery is not null)return new(false,null,sha);
         var authority=File.ReadAllBytes(path+FormationReceiptPolicy.AuthoritySuffix);
         var backup=new SaveManagement(store,backupRoot,clock).CreateBackup();var backupPath=Path.Combine(Path.GetFullPath(backupRoot),backup.BackupId);

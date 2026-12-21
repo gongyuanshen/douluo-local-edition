@@ -14,6 +14,7 @@ public sealed partial class GroupDupService
     private const uint MinimumLevel = 80;
     private const uint DailyTimes = 3;
     private const long RoomLifetimeMs = 300_000;
+    internal const long InviteCooldownMs = 10_000;
     private readonly LocalStore store;
     private readonly TimeProvider clock;
     private readonly DungeonService dungeon;
@@ -23,11 +24,14 @@ public sealed partial class GroupDupService
     private readonly Lazy<ArenaCatalog> portraits;
     private readonly object mutations = new();
     private readonly Dictionary<ulong, int> online = [];
+    private readonly Dictionary<(ulong Leader, ulong Target), long> inviteCooldownUntilMs = [];
     private static readonly ConditionalWeakTable<object, RevisionWeekScore> RevisionScores = new();
+
+    private sealed record CachedWeekScore(DateOnly Week, ulong Score);
 
     private sealed class RevisionWeekScore
     {
-        public (DateOnly Week, ulong Score)? Value;
+        public CachedWeekScore? Value;
     }
 
     internal GroupDupService(LocalStore store, TimeProvider clock, string catalogRoot, DungeonEnemyCatalog enemies,
@@ -102,7 +106,23 @@ public sealed partial class GroupDupService
             if (request.Action is "battle-single" or "battle-room")
                 return store.CommitWithBattleEquipmentOwners((data, keys) =>
                     Mutate(data, id, key, request, raw, clock.GetUtcNow(), keys));
-            return store.Commit(data => Mutate(data, id, key, request, raw, clock.GetUtcNow()));
+            long committedAtMs = 0;
+            ulong acceptedLeaderId = 0;
+            var res = store.Commit(data =>
+            {
+                var commitNow = clock.GetUtcNow();
+                committedAtMs = commitNow.ToUnixTimeMilliseconds();
+                if (request.Action == "respond-invite" && request.Accept &&
+                    data.GroupDup?.Invites.TryGetValue(request.InvitationId, out var inv) == true &&
+                    data.GroupDup.Rooms.TryGetValue(inv.RoomId, out var rm))
+                    acceptedLeaderId = rm.Leader;
+                return Mutate(data, id, key, request, raw, commitNow);
+            });
+            if (request.Action == "invite")
+                inviteCooldownUntilMs[(id, request.TargetPlayerId)] = checked(committedAtMs + InviteCooldownMs);
+            else if (request.Action == "respond-invite" && request.Accept && acceptedLeaderId != 0)
+                inviteCooldownUntilMs.Remove((acceptedLeaderId, id));
+            return res;
         }
     }
 
@@ -216,6 +236,8 @@ public sealed partial class GroupDupService
                 _ = RequireStage(state, room.Stage, target, now);
                 if (state.Invites.Values.Any(row => row.RoomId == roomId && row.Target == target))
                     throw Reject(ResultCode.GroupDupStateChanged, "该玩家已有此房间的待处理邀请。");
+                if (inviteCooldownUntilMs.TryGetValue((id, target), out var cooldownUntil) && timestamp < cooldownUntil)
+                    throw Reject(ResultCode.RequestConflict, "邀请冷却中，请10秒后再试。");
                 state.Invites.Add("invite-" + sequence.ToString(CultureInfo.InvariantCulture), new(roomId, target, timestamp));
                 break;
             }
@@ -411,16 +433,16 @@ public sealed partial class GroupDupService
         return player is not null && string.CompareOrdinal(player.Day, monday) >= 0 ? player.Score : 0;
     }
 
-    // Both callers hold the home gate for this exact committed version. Keep only its last requested week.
+    // Concurrent lock-free readers may share this exact committed version. Publish week scores atomically by reference.
     internal static ulong PublishedRevisionScore(GroupDupWorldState state, object version, DateOnly week)
     {
         var memo = RevisionScores.GetValue(version, static _ => new());
-        if (memo.Value is { } previous && previous.Week == week) return previous.Score;
+        if (Volatile.Read(ref memo.Value) is { } previous && previous.Week == week) return previous.Score;
         var monday = week.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var total = 0UL;
         foreach (var player in state.Players.Values)
             if (string.CompareOrdinal(player.Day, monday) >= 0) total = checked(total + player.Score);
-        memo.Value = (week, total);
+        Volatile.Write(ref memo.Value, new CachedWeekScore(week, total));
         return total;
     }
     private static ulong Currency(EnterWorldResponse world) => world.Wallet.Baseline.Currencies.SingleOrDefault(row => row.CurrencyId == 87)?.Balance ?? 0;

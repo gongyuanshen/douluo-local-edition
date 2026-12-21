@@ -41,6 +41,7 @@ public static class BeastMigration
     {
         var snapshot = store.Read();
         if (snapshot.Beasts is not null) { RequireCurrent(snapshot); return Array.Empty<ulong>(); }
+        MigrationStoreLoader.BindTemporaryVipClock(store, clock);
         var beforeHash = Convert.ToHexString(SHA256.HashData(store.ExportSnapshot()));
         return store.Commit(data =>
         {
@@ -72,7 +73,7 @@ public static class BeastMigration
         _ = new BeastCatalog(catalogRoot);
         var path = Path.GetFullPath(args[1]);
         using var lease = LocalStore.AcquireWriterLease(path);
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path);
         ResourceMigration.RequireCurrent(store.Read());
         DailyTaskMigration.RequireCurrent(store.Read());
         if (store.Read().Beasts is not null)

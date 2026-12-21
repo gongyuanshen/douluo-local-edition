@@ -40,11 +40,15 @@ public sealed class RemainingInventoryCatalog
         new("dress",DressSourceCatalog.Folder,DressSourceCatalog.Version,DressSourceCatalog.ManifestSha256),
         new(WonderlandMediumResourcePackCatalog.PackageName,WonderlandMediumResourcePackCatalog.PackageName,WonderlandMediumResourcePackCatalog.Version,WonderlandMediumResourcePackCatalog.SourceSha256),
         new(DragonTreasureRankBoxCatalog.PackageName,DragonTreasureRankBoxCatalog.PackageName,DragonTreasureRankBoxCatalog.Version,DragonTreasureRankBoxCatalog.SourceSha256),
-        new(CrossServerHegemonyBoxCatalog.PackageName,CrossServerHegemonyBoxCatalog.PackageName,CrossServerHegemonyBoxCatalog.Version,CrossServerHegemonyBoxCatalog.SourceSha256)];
+        new(CrossServerHegemonyBoxCatalog.PackageName,CrossServerHegemonyBoxCatalog.PackageName,CrossServerHegemonyBoxCatalog.Version,CrossServerHegemonyBoxCatalog.SourceSha256),
+        new(Hh6SoulCoreBoxCatalog.PackageName,Hh6SoulCoreBoxCatalog.PackageName,Hh6SoulCoreBoxCatalog.Version,Hh6SoulCoreBoxCatalog.SourceSha256),
+        new(DropComplianceInventoryCatalog.PackageName,"banxia-inventory",DropComplianceInventoryCatalog.Version,DropComplianceInventoryCatalog.SourceSha256)];
     private sealed record SourceRule(Package Package, InventoryBoxRule? Box, RandomBoxRule? Random);
     private static readonly Package LegacyTitlePackage = new("title-gifts-v1",TitleSourceGiftCatalog.LegacyFolder,
         TitleSourceGiftCatalog.LegacyVersion,TitleSourceGiftCatalog.LegacyManifestSha256);
+    private static readonly Package DropCompliancePackage = ActivePackages.Single(row => row.Name == DropComplianceInventoryCatalog.PackageName);
     private static readonly IReadOnlyDictionary<uint,SourceRule> Expected = ReadExpected(ActivePackages);
+    private static readonly IReadOnlyDictionary<uint,SourceRule> DropComplianceOverrideRules = BuildDropComplianceOverrides();
     private static readonly IReadOnlyDictionary<uint,SourceRule> LegacyTitleExpected = ReadExpected([LegacyTitlePackage]);
     public IReadOnlyDictionary<uint,InventoryBoxRule> Boxes { get; }
     public IReadOnlyDictionary<uint,RandomBoxRule> RandomBoxes { get; }
@@ -69,9 +73,19 @@ public sealed class RemainingInventoryCatalog
                 CrossServerHegemonyBoxCatalog.VerifySource();
                 continue;
             }
+            if(package.Name==Hh6SoulCoreBoxCatalog.PackageName)
+            {
+                Hh6SoulCoreBoxCatalog.VerifySource();
+                continue;
+            }
             if(package.Name==B03HuanghunInventoryCatalog.PackageName)
             {
                 B03HuanghunInventoryCatalog.VerifySource();
+                continue;
+            }
+            if(package.Name==DropComplianceInventoryCatalog.PackageName)
+            {
+                DropComplianceInventoryCatalog.VerifySource(catalogRoot);
                 continue;
             }
             var root=Path.Combine(catalogRoot,package.Folder);
@@ -93,13 +107,37 @@ public sealed class RemainingInventoryCatalog
     }
 
     public static bool IsVersion(string? version)=>version==TitleSourceGiftCatalog.LegacyVersion || ActivePackages.Any(row=>row.Version==version);
-    public static string VersionFor(uint itemId)=>Expected[itemId].Package.Version;
-    public static string HashFor(uint itemId)=>Expected[itemId].Package.Hash;
+    public static string VersionFor(uint itemId)=>DropComplianceOverrideRules.TryGetValue(itemId,out var ov)?ov.Package.Version:Expected[itemId].Package.Version;
+    public static string HashFor(uint itemId)=>DropComplianceOverrideRules.TryGetValue(itemId,out var ov)?ov.Package.Hash:Expected[itemId].Package.Hash;
+    public static string LegacyVersionFor(uint itemId)=>Expected[itemId].Package.Version;
+    public static string LegacyHashFor(uint itemId)=>Expected[itemId].Package.Hash;
 
     // Only an already validated v1 receipt may retain its original result after this explicit source retirement.
     public static bool IsRetiredTitleReplay(OperationRecord operation,string currentVersion,string currentHash)=>
         operation.InventoryRuleVersion==TitleSourceGiftCatalog.LegacyVersion && operation.InventorySourceSha256==TitleSourceGiftCatalog.LegacyManifestSha256 &&
         currentVersion==TitleSourceGiftCatalog.Version && currentHash==TitleSourceGiftCatalog.ManifestSha256;
+
+    // Preserve replay compatibility for historical fixed-box receipts committed before DropCompliance (U-03) replaced cash red packets.
+    public static bool IsRetiredDropComplianceBoxReplay(OperationRecord operation,uint itemId,string currentVersion,string currentHash)=>
+        DropComplianceInventoryCatalog.IsOverriddenBox(itemId) &&
+        currentVersion==DropComplianceInventoryCatalog.Version && currentHash==DropComplianceInventoryCatalog.SourceSha256 &&
+        operation.InventoryRuleVersion==InventoryCatalog.Version && operation.InventorySourceSha256==InventoryCatalog.ManifestSha256;
+
+    // Preserve replay compatibility for historical divine-wing nested-box receipts committed under the 4.2 manifest SHA.
+    public static bool IsRetiredDivineWingManifestReplay(OperationRecord operation,string currentVersion,string currentHash)=>
+        currentVersion==DivineWingSourceCatalog.Version && currentHash==DivineWingSourceCatalog.ManifestSha256 &&
+        operation.InventoryRuleVersion==DivineWingSourceCatalog.Version &&
+        operation.InventorySourceSha256==DivineWingSourceCatalog.LegacyManifestSha256;
+
+    // Preserve replay and audit compatibility for historical dress-source-v1 choice-box receipts committed before HH6 added 49039/49044.
+    public static bool IsLegacyDressBoxReplay(OperationRecord operation,string currentVersion,string currentHash)=>
+        operation.InventoryRuleVersion==DressSourceCatalog.Version && operation.InventorySourceSha256==DressSourceCatalog.LegacyManifestSha256 &&
+        currentVersion==DressSourceCatalog.Version && currentHash==DressSourceCatalog.ManifestSha256;
+
+    private static bool MatchesPackageHash(Package package,string? hash)=>
+        hash==package.Hash ||
+        (package.Name=="divine-wing" && DivineWingSourceCatalog.IsAcceptedManifestSha256(hash)) ||
+        (package.Version==DressSourceCatalog.Version && hash==DressSourceCatalog.LegacyManifestSha256);
 
     public static byte[] Encode(uint command,IMessage request,ItemUseMutation mutation,RandomBoxDrawAudit? draw=null)
     {
@@ -123,11 +161,14 @@ public sealed class RemainingInventoryCatalog
     {
         var receipt=ReadReceipt(operation);
         var sources=receipt.RuleVersion==TitleSourceGiftCatalog.LegacyVersion ? LegacyTitleExpected : Expected;
+        var found=receipt.RuleVersion==DropComplianceInventoryCatalog.Version && DropComplianceOverrideRules.TryGetValue(receipt.ItemId,out var source)
+            || sources.TryGetValue(receipt.ItemId,out source);
         if(receipt.InventoryBoxFormat!=ReceiptFormat || operation.ReceiptFormat!=ReceiptFormat ||
             receipt.Request is not {Length:>0} || receipt.Mutation is not {Length:>0} ||
-            !sources.TryGetValue(receipt.ItemId,out var source) || receipt.RuleVersion!=source.Package.Version ||
-            receipt.SourceSha256!=source.Package.Hash || operation.InventoryRuleVersion!=source.Package.Version ||
-            operation.InventorySourceSha256!=source.Package.Hash || command is not null && command!=receipt.Command ||
+            !found || receipt.RuleVersion!=source!.Package.Version ||
+            !MatchesPackageHash(source.Package,receipt.SourceSha256) || operation.InventoryRuleVersion!=source.Package.Version ||
+            !MatchesPackageHash(source.Package,operation.InventorySourceSha256) || receipt.SourceSha256!=operation.InventorySourceSha256 ||
+            command is not null && command!=receipt.Command ||
             operation.TaskRuleVersion is not null || operation.TaskSourceSha256 is not null ||
             Convert.ToHexString(SHA256.HashData(receipt.Request))!=operation.RequestSha256)
             throw new InvalidDataException("Remaining inventory receipt lacks its exact command/item/request/source identity or carries an unrelated task event.");
@@ -163,12 +204,17 @@ public sealed class RemainingInventoryCatalog
             mutation.ItemStacks.Count(row=>row.ItemId==item)!=1 || mutation.ItemStacks.Any(row=>row.ItemId==0) ||
             mutation.ItemStacks.Select(row=>row.ItemId).Distinct().Count()!=mutation.ItemStacks.Count ||
             mutation.CurrencyBalances.Any(row=>row.CurrencyId==0) || mutation.CurrencyBalances.Select(row=>row.CurrencyId).Distinct().Count()!=mutation.CurrencyBalances.Count ||
-            mutation.VipExperience!=0 || mutation.VipLevel!=0 || mutation.TotalRechargeFen!=0 || mutation.LastRechargeFen!=0 ||
-            mutation.SoulBoneUpserts.Count!=0)
+            mutation.VipExperience!=0 || mutation.VipLevel!=0 || mutation.TotalRechargeFen!=0 || mutation.LastRechargeFen!=0)
             throw new InvalidDataException("Remaining inventory mutation differs from its full grant or absolute consumption boundary.");
         var partners=rewards.Where(row=>row.RewardType==1).ToArray();
         var equipment=rewards.Where(row=>row.RewardType==2).ToArray();
+        var bones=rewards.Where(row=>row.RewardType==3).ToArray();
         var tools=rewards.Where(row=>row.RewardType==36).ToArray();
+        if(mutation.SoulBoneUpserts.Count!=bones.Sum(row=>checked((long)row.Quantity)) ||
+            mutation.SoulBoneUpserts.Any(row=>row.SoulBoneInstanceId==0 || !bones.Any(reward=>reward.DefinitionId==row.SoulBoneDefinitionId)) ||
+            mutation.SoulBoneUpserts.Select(row=>row.SoulBoneInstanceId).Distinct().Count()!=mutation.SoulBoneUpserts.Count ||
+            bones.Any(row=>mutation.SoulBoneUpserts.Count(bone=>bone.SoulBoneDefinitionId==row.DefinitionId)!=(long)row.Quantity))
+            throw new InvalidDataException("Remaining inventory soul-bone reward lacks the exact real unique instances.");
         if(mutation.EquipmentUpserts.Count!=equipment.Sum(row=>checked((long)row.Quantity)) ||
             mutation.EquipmentUpserts.Any(row=>row.EquipmentInstanceId==0 || !equipment.Any(reward=>reward.DefinitionId==row.EquipmentDefinitionId)) ||
             mutation.EquipmentUpserts.Select(row=>row.EquipmentInstanceId).Distinct().Count()!=mutation.EquipmentUpserts.Count ||
@@ -185,7 +231,7 @@ public sealed class RemainingInventoryCatalog
             partners.Any(row=>mutation.HeroUpserts.Count(hero=>hero.HeroDefinitionId==row.DefinitionId)!=(long)row.Quantity))
             throw new InvalidDataException("Remaining inventory partner reward lacks the exact real unique instances.");
         foreach(var reward in rewards)
-            if(reward.RewardType==4 ? mutation.ItemStacks.Count(row=>row.ItemId==reward.DefinitionId)!=1 : reward.RewardType is not(1 or 2 or 36) &&
+            if(reward.RewardType==4 ? mutation.ItemStacks.Count(row=>row.ItemId==reward.DefinitionId)!=1 : reward.RewardType is not(1 or 2 or 3 or 36) &&
                 mutation.CurrencyBalances.Count(row=>row.CurrencyId==(reward.RewardType==52?2u:reward.RewardType==95?3u:reward.RewardType))!=1)
                 throw new InvalidDataException("Remaining inventory reward is missing its unique absolute resource row.");
     }
@@ -231,10 +277,21 @@ public sealed class RemainingInventoryCatalog
         if(name==WonderlandMediumResourcePackCatalog.PackageName)return WonderlandMediumResourcePackCatalog.ReadSource();
         if(name==DragonTreasureRankBoxCatalog.PackageName)return DragonTreasureRankBoxCatalog.ReadSource();
         if(name==CrossServerHegemonyBoxCatalog.PackageName)return CrossServerHegemonyBoxCatalog.ReadSource();
+        if(name==Hh6SoulCoreBoxCatalog.PackageName)return Hh6SoulCoreBoxCatalog.ReadSource();
         if(name==B03HuanghunInventoryCatalog.PackageName)return B03HuanghunInventoryCatalog.ReadSource();
+        if(name==DropComplianceInventoryCatalog.PackageName)return DropComplianceInventoryCatalog.ReadSource();
         using var stream=typeof(RemainingInventoryCatalog).Assembly.GetManifestResourceStream("RemainingInventory."+name+".json")
             ?? throw new InvalidDataException("The complete remaining inventory source was not embedded.");
         using var output=new MemoryStream();stream.CopyTo(output);return output.ToArray();
+    }
+    private static IReadOnlyDictionary<uint,SourceRule> BuildDropComplianceOverrides()
+    {
+        var result=new Dictionary<uint,SourceRule>();
+        foreach(var pair in DropComplianceInventoryCatalog.OverrideBoxes)
+            result.Add(pair.Key,new(DropCompliancePackage,pair.Value,null));
+        foreach(var pair in DropComplianceInventoryCatalog.OverrideRandomBoxes)
+            result.Add(pair.Key,new(DropCompliancePackage,null,pair.Value));
+        return result;
     }
     private static byte[] ReadVerified(string root,string name,string expected)
     {

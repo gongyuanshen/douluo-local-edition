@@ -34,6 +34,11 @@ public sealed class TrainingCatalog
                 new[] { "attack", "maxHp", "defense", "magicDefense" }
                     .Select(key => row.GetProperty("baseAttributes").GetProperty(key).GetDecimal()).ToArray()))
             .ToDictionary(row => row.Id);
+        foreach (var rainbowId in new[] { DivinitySourceCatalog.MaleRainbowDefinitionId, DivinitySourceCatalog.FemaleRainbowDefinitionId })
+        {
+            var fallback = definitions[DivinitySourceCatalog.GrowthFallbackDefinition(rainbowId)];
+            definitions.Add(rainbowId, new TrainingDefinition(rainbowId, DivinitySourceCatalog.RainbowProtagonistQuality, fallback.BaseAttributes));
+        }
         methods = development.GetProperty("trainingMethods").EnumerateArray()
             .Select(row => new TrainingMethod(row.GetProperty("method").GetUInt32(), row.GetProperty("potionItemId").GetUInt32(),
                 row.GetProperty("potionCost").GetUInt64(), row.GetProperty("boundCoinCost").GetUInt64(), row.GetProperty("diamondCost").GetUInt64()))
@@ -47,7 +52,7 @@ public sealed class TrainingCatalog
                 row.GetProperty("maxValues").EnumerateArray().Select(Millis).ToArray(),
                 row.GetProperty("randomWeights").EnumerateArray().Select(value => value.GetInt32()).ToArray()))
             .OrderBy(row => row.MinimumLevel).ToArray();
-        if (definitions.Count != 223 || definitions.Values.Any(row => row.BaseAttributes.Any(value => value <= 0)) ||
+        if (definitions.Count != 225 || definitions.Values.Any(row => row.BaseAttributes.Any(value => value <= 0)) ||
             methods.Count != 3 || counts.Count != 3 || tiers.Length != 13 || tiers[0].MinimumLevel != 1 ||
             tiers.Any(row => row.Factors.Length != 7 || row.Factors.Any(value => value <= 0) || row.MinimumMillis.Length != 5 ||
                 row.MaximumMillis.Length != 5 || row.Weights.Length != 5 || row.Weights.Any(weight => weight <= 0) ||
@@ -70,7 +75,8 @@ public sealed class TrainingCatalog
     public int[] Caps(HeroSummary hero)
     {
         var definition = Definition(hero.HeroDefinitionId);
-        var factor = Tier(hero.Level).Factors[checked((int)definition.Color - 1)];
+        var colorIndex = DivinitySourceCatalog.IsRainbowProtagonistDefinition(hero.HeroDefinitionId) ? 7 : checked((int)definition.Color);
+        var factor = Tier(hero.Level).Factors[colorIndex - 1];
         return definition.BaseAttributes.Select(value => checked((int)decimal.Floor(value * factor))).ToArray();
     }
 

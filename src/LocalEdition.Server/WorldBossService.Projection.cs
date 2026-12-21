@@ -32,12 +32,15 @@ public sealed partial class WorldBossService
             if (period is null || participant is null) return [];
             return Ranked(period, participant.Faction, honor).Select((p, i) =>
             {
-                var role = WorldService.ReadSavedWorld(WorldService.RequireAccount(data, p.AccountId));
+                var acc = WorldService.RequireAccount(data, p.AccountId);
+                var role = WorldService.ReadSavedWorld(acc);
                 var rule = Catalog.RankRewards.SingleOrDefault(x => i + 1 >= x.StartRank && i + 1 <= x.EndRank);
                 return (object)new { rank = i + 1, server_id = 1, server_name = "本地区", player_id = p.AccountId.ToString(),
                     player_name = role.Profile.Baseline.Role.Name, level = role.Profile.Baseline.Role.Level,
                     battle_power = checked((long)role.Formation.Baseline.CombatPower), avatar_id = role.Profile.Baseline.Role.AvatarId,
-                    avatar_frame_id = 0, color = 5, faction = checked((int)p.Faction), value = checked((long)(honor ? p.Honor : p.MaximumDamage)),
+                    avatar_frame_id = 0, color = 5, faction = checked((int)p.Faction),
+                    title_id = checked((int)TitleService.RankingTitleId(data, acc, now)),
+                    value = checked((long)(honor ? p.Honor : p.MaximumDamage)),
                     rewards = rule is null ? [] : (honor ? rule.HonorRewards : rule.DamageRewards).Select(GrantView).ToArray() };
             }).ToArray();
         }

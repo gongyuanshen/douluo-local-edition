@@ -269,7 +269,7 @@ public sealed class CrossWorldStore
                 byte[] beforeHash;
                 // A checkpoint pointer is a physical journal input, never the portable home snapshot.
                 if (SaveCheckpointStorage.HasPointer(target))
-                    beforeHash = SHA256.HashData(SaveCheckpointStorage.ValidatePublishedRoot(target, target, authority));
+                    beforeHash = SaveCheckpointStorage.HashValidatedPublishedRoot(target, target, authority);
                 else
                 {
                     using var before = File.OpenRead(target);
@@ -278,8 +278,8 @@ public sealed class CrossWorldStore
                 pair.Value(stage);
                 if (!SaveCheckpointStorage.HasPointer(stage))
                     throw new InvalidDataException("Cross storage activation did not stage a checkpoint root for zone " + pair.Key);
-                byte[] after = SaveCheckpointStorage.ValidatePublishedRoot(target, stage, authority);
-                if (!CryptographicOperations.FixedTimeEquals(beforeHash, SHA256.HashData(after)))
+                byte[] afterHash = SaveCheckpointStorage.HashValidatedPublishedRoot(target, stage, authority);
+                if (!CryptographicOperations.FixedTimeEquals(beforeHash, afterHash))
                     throw new InvalidDataException("Cross storage activation changed the home snapshot for zone " + pair.Key);
             }));
             writers.Add(0, stage =>
@@ -555,6 +555,8 @@ public sealed class CrossWorldStore
                     throw new InvalidDataException($"Cross-server frozen dragon-treasure window {windowId} failed HMAC verification.");
             }
         }
+
+        WeekTargetService.ValidateCrossState(data);
     }
 
     private static CrossReceiptAuthority LoadAuthority(string savePath)

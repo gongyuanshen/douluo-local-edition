@@ -11,7 +11,7 @@ public static class FieldFightMigration
         var at = now.ToUnixTimeMilliseconds();
         if (at <= 0 || FormationReceiptPolicy.Hash(original) != expectedSha256)
             throw new InvalidDataException("Field-fight activation requires the exact stopped save SHA and positive accepted clock.");
-        var store = LocalStore.Open(path); var before = store.Read(); _ = WorldPublicationPolicy.RequireActive(before);
+        var store = MigrationStoreLoader.OpenForMigration(path, now); var before = store.Read(); _ = WorldPublicationPolicy.RequireActive(before);
         if (before.FieldFight is not null) return new(false, null);
         if (before.FormationReceiptAudit is null || before.Operations.Values.Any(row => row.CommittedAtMs > at) ||
             before.Accounts.Any(row => row.ObservedWorldInteractionAtMs > (ulong)at))

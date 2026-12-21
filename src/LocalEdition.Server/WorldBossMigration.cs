@@ -8,6 +8,7 @@ public static class WorldBossMigration
     {
         var before = store.Read();
         if (before.WorldBosses is not null) { WorldBossService.ValidateShape(before); return false; }
+        MigrationStoreLoader.BindTemporaryVipClock(store, clock);
         var hash = FormationReceiptPolicy.Hash(store.ExportSnapshot());
         return store.Commit(data =>
         {
@@ -26,7 +27,7 @@ public static class WorldBossMigration
         _ = new WorldBossCatalog(catalogRoot);
         var path = Path.GetFullPath(requestedPath);
         using var lease = LocalStore.AcquireWriterLease(path);
-        var store = LocalStore.Open(path);
+        var store = MigrationStoreLoader.OpenForMigration(path);
         if (store.Read().WorldBosses is not null)
         { WorldBossService.ValidateShape(store.Read()); Console.WriteLine("World Boss already enabled; no migration applied."); return true; }
         var backups = Path.Combine(Path.GetDirectoryName(path)!, "backups");

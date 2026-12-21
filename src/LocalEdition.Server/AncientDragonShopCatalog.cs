@@ -23,7 +23,7 @@ internal static class AncientDragonShopCatalog
     internal static ShopRuntimeOffer[] Load(string sourcePath)
     {
         var bytes = File.ReadAllBytes(sourcePath);
-        if (FormationReceiptPolicy.Hash(bytes) != SourceSha256)
+        if (!Hh6SoulCoreShopCatalog.IsAcceptedShopCatalogSha256(FormationReceiptPolicy.Hash(bytes)))
             throw new InvalidDataException("Ancient-dragon shop catalog differs from the frozen Huanghun source.");
         var rows = ShopCatalog.Parser.ParseFrom(bytes).Offers.Where(x => x.OriginalShopType == 20).OrderBy(x => x.OfferId).ToArray();
         if (!rows.Select(x => x.OfferId).SequenceEqual(Enumerable.Range(1020001, 8).Select(x => (uint)x)))

@@ -8,7 +8,7 @@ public static class GuildDungeonTreasureMigration
     {
         path=Path.GetFullPath(path);using var lease=LocalStore.AcquireWriterLease(path);var bytes=File.ReadAllBytes(path);
         if(FormationReceiptPolicy.Hash(bytes)!=expectedSha256 || now.ToUnixTimeMilliseconds()<=0)throw new InvalidDataException("Dungeon treasure activation requires the exact current save SHA256 and positive clock.");
-        var store=LocalStore.Open(path);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
+        var store=MigrationStoreLoader.OpenForMigration(path,now);var before=store.Read();FormationReceiptPolicy.RequireCurrent(before);
         if(before.GuildDungeonTreasure is not null) { GuildDungeonTreasureService.ValidateState(before);return new(false,null); }
         if(before.Guilds is null || before.GuildEconomy is null || before.GuildResearch is null || before.GuildDungeon is null)throw new InvalidDataException("Activate original guild organization,economy,research and dungeon before dungeon treasures.");
         if(before.Operations.Values.Any(GuildDungeonTreasureService.IsReceipt) || before.Accounts.Any(account=>account.GuildDungeonTreasureRuleVersion is not null))throw new InvalidDataException("Treasure activation cannot relabel previous treasure history.");

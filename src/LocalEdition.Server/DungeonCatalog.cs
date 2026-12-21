@@ -41,6 +41,8 @@ public sealed class DungeonCatalog
         Elite = new EliteDungeonCatalog(CatalogRoot, Enemies);
         Memory = new MemoryDungeonCatalog(CatalogRoot, Enemies, Elite);
         var game = Game = ClientGameCatalog.Parser.ParseFrom(Resources.ReadCatalog("GameCatalog.bytes"));
+        NormalChapterExtension.AppendTo(game);
+        EliteChapterExtension.AppendTo(game);
         Chapter = game.Chapters.Single(chapter => chapter.ChapterId == 11001);
         _chapters = game.Chapters.Where(chapter => chapter.ChapterType == 1).Concat(Elite.Chapters).Concat(Memory.Chapters).ToDictionary(chapter => chapter.ChapterId);
         PlayableChapters = _chapters.Values.OrderBy(chapter => chapter.ChapterType).ThenBy(chapter => chapter.DisplayOrder).ToArray();
@@ -76,7 +78,7 @@ public sealed class DungeonCatalog
             row => row.GetProperty("level").GetUInt32(),
             row => (row.GetProperty("staminaIncrease").GetUInt64(), row.GetProperty("energyIncrease").GetUInt64()));
         using var boxes = JsonDocument.Parse(Resources.ReadCatalog("DungeonStarBoxes.json"));
-        _starBoxes = boxes.RootElement.EnumerateArray().Select(row => new DungeonBoxRule
+        _starBoxes = boxes.RootElement.EnumerateArray().Concat(NormalChapterExtension.Rows("starBoxes")).Select(row => new DungeonBoxRule
         {
             Kind = DungeonBoxKind.ChapterStar,
             ChapterId = row.GetProperty("chapter_id").GetUInt32(),
@@ -96,7 +98,7 @@ public sealed class DungeonCatalog
         using var mapManifest = JsonDocument.Parse(ReadVerified(mapRoot, "manifest.json", MapBoxManifestSha256));
         using var mapRows = JsonDocument.Parse(ReadVerified(mapRoot, "MapBoxes.json",
             mapManifest.RootElement.GetProperty("outputs").GetProperty("MapBoxes.json").GetString()!.ToUpperInvariant()));
-        MapBoxes = mapRows.RootElement.EnumerateArray().Select(row => new DungeonBoxRule
+        MapBoxes = mapRows.RootElement.EnumerateArray().Concat(NormalChapterExtension.Rows("mapBoxes")).Select(row => new DungeonBoxRule
         {
             Kind = DungeonBoxKind.Checkpoint,
             ChapterId = row.GetProperty("chapter_id").GetUInt32(),
@@ -110,6 +112,13 @@ public sealed class DungeonCatalog
         }).ToArray();
         _mapBoxes = PlayableChapters.ToDictionary(chapter => chapter.ChapterId,
             chapter => MapBoxes.Concat(Elite.MapBoxes).Concat(Memory.MapBoxes).Where(box => box.ChapterId == chapter.ChapterId).ToArray());
+        if (Chapters.Count != 200 || NormalStages.Count != 1985 || PreviousStage(17501) != 17410 ||
+            Chapters.Where(row => NormalChapterExtension.IsChapter(row.ChapterId)).Any(row =>
+                _chapterStages[row.ChapterId].Length != 10 || _mapBoxes[row.ChapterId].Length != 3 || _starBoxes[row.ChapterId].Length != 3) ||
+            Elite.Chapters.Count != 128 || Elite.Stages.Count != 512 || PreviousStage(108501) != 108404 ||
+            Elite.Chapters.Where(row => EliteChapterExtension.IsChapter(row.ChapterId)).Any(row =>
+                _chapterStages[row.ChapterId].Length != 4 || _mapBoxes[row.ChapterId].Length != 1 || _starBoxes[row.ChapterId].Length != 3))
+            throw new InvalidDataException("Normal chapters 175–200 or Elite chapters 85–128 are disconnected or missing stages or boxes.");
     }
 
     public (ulong Stamina, ulong Energy) LevelBonus(uint level) => _levelBonuses[level];
@@ -125,6 +134,7 @@ public sealed class DungeonCatalog
     public static void ValidateMapBoxOperationSource(OperationRecord operation)
     {
         if (operation.MapBoxRuleVersion is null && operation.MapBoxSourceSha256 is null) return;
+        if (operation.MapBoxRuleVersion == NormalChapterExtension.Version && operation.MapBoxSourceSha256 == NormalChapterExtension.Sha256) return;
         if (operation.MapBoxRuleVersion != MapBoxVersion || operation.MapBoxSourceSha256 != MapBoxManifestSha256)
             throw new InvalidDataException("Map-box operation has an unknown or incomplete source receipt.");
     }

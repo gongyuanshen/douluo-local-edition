@@ -63,7 +63,7 @@ public sealed partial class BeastService
 
     public ExecuteFeatureActionResponse Execute(ulong accountId, ExecuteFeatureActionRequest request)
     {
-        if (request.Feature != "large-pve" || request.Action is not ("share" or "beast-attack" or "claim-beast" or "claim-all-beast" or "buy-beast-shop"))
+        if (request.Feature != "large-pve" || request.Action is not ("share" or "beast-attack" or "claim-beast" or "claim-all-beast" or "buy-beast-shop" or "save-beast-settings"))
             throw Reject(ResultCode.UnsupportedCommand, "This large-pve action is not implemented; world-boss and social actions are not simulated.");
         if (request.OperationId.Length != 16) throw Reject(ResultCode.BadPayload, "Beast action requires a16-byte operation ID.");
         BeastActionPayload payload;
@@ -115,6 +115,13 @@ public sealed partial class BeastService
                     break;
                 case "buy-beast-shop":
                     Purchase(account, world, payload, result);
+                    break;
+                case "save-beast-settings":
+                    account.BeastAutoSettings = new BeastAutoSettingsState
+                    {
+                        Strength = payload.auto_settings!.strength!.ToArray(),
+                        AutoUseTokens = payload.auto_settings.auto_use_tokens
+                    };
                     break;
             }
             state.StateVersion = checked(state.StateVersion + 1);
@@ -331,11 +338,13 @@ public sealed partial class BeastService
             throw Reject(ResultCode.BadPayload, "Beast payload contains invalid or repeated source selectors.");
         var valid = action switch
         {
-            "share" => value.invasion_id.Length != 0 && value.attack_type == 0 && value.definition_ids.Length == 0 && value.count == 0,
-            "beast-attack" => value.invasion_id.Length != 0 && value.attack_type is 1 or 2 && value.definition_ids.Length == 0 && value.count == 0,
-            "claim-beast" => value.invasion_id.Length == 0 && value.attack_type == 0 && value.definition_ids.Length != 0 && value.count == 0,
-            "claim-all-beast" => value.invasion_id.Length == 0 && value.attack_type == 0 && value.definition_ids.Length == 0 && value.count == 0,
-            "buy-beast-shop" => value.invasion_id.Length == 0 && value.attack_type == 0 && value.definition_ids.Length == 1 && value.count > 0,
+            "share" => value.auto_settings is null && value.invasion_id.Length != 0 && value.attack_type == 0 && value.definition_ids.Length == 0 && value.count == 0,
+            "beast-attack" => value.auto_settings is null && value.invasion_id.Length != 0 && value.attack_type is 1 or 2 && value.definition_ids.Length == 0 && value.count == 0,
+            "claim-beast" => value.auto_settings is null && value.invasion_id.Length == 0 && value.attack_type == 0 && value.definition_ids.Length != 0 && value.count == 0,
+            "claim-all-beast" => value.auto_settings is null && value.invasion_id.Length == 0 && value.attack_type == 0 && value.definition_ids.Length == 0 && value.count == 0,
+            "buy-beast-shop" => value.auto_settings is null && value.invasion_id.Length == 0 && value.attack_type == 0 && value.definition_ids.Length == 1 && value.count > 0,
+            "save-beast-settings" => value.invasion_id.Length == 0 && value.attack_type == 0 && value.definition_ids.Length == 0 && value.count == 0 &&
+                value.auto_settings is { strength: { Length: 3 } strength } && strength.All(item => item is 0 or 1),
             _ => false
         };
         if (!valid) throw Reject(ResultCode.BadPayload, "Beast action selectors do not match the original client contract.");
@@ -377,6 +386,12 @@ public sealed class BeastActionPayload
     public uint[] definition_ids { get; set; } = [];
     public int faction { get; set; }
     public int count { get; set; }
+    public BeastAutoSettingsPayload? auto_settings { get; set; }
+}
+public sealed class BeastAutoSettingsPayload
+{
+    public int[]? strength { get; set; }
+    public bool auto_use_tokens { get; set; }
 }
 public sealed record BeastDiscoveryDraw(string Kind, int UpperBound, int Value);
 public sealed record BeastDiscoveryAudit(bool Eligible, bool Won, string Outcome, IReadOnlyList<BeastDiscoveryDraw> Draws);

@@ -91,10 +91,9 @@ internal static class CrossSaveSet
                         }
                         // A live home path may point at a checkpoint. The portable archive pins the
                         // complete logical JSON written to the ZIP, never a machine-local pointer.
-                        var snapshot = home.ExportPersistedSnapshot();
                         using var target = zip.CreateEntry(relative, CompressionLevel.Fastest).Open();
-                        target.Write(snapshot);
-                        set.Add(new(relative, snapshot.LongLength, Convert.ToHexString(SHA256.HashData(snapshot))));
+                        var (length, sha) = home.ExportPersistedSnapshotToStream(target);
+                        set.Add(new(relative, length, sha));
                     }
                     using var stream = zip.CreateEntry(Manifest, CompressionLevel.Fastest).Open();
                     JsonSerializer.Serialize(stream, new Index(Version, Relative(root, primary), set.ToArray()));

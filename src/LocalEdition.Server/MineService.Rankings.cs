@@ -18,6 +18,7 @@ public sealed partial class MineService
     var hero=w.Heroes.SelectMany(x=>x.BaselineChunk.Heroes).Single(x=>x.HeroInstanceId==1);var appearance=_grants.Growth.PartnerBattle.Appearance(hero.HeroDefinitionId,hero.BreakthroughLevel,hero.AscensionLevel);
     var row=new MineRankingEntry{Rank=checked((uint)index+1),PlayerId=p.AccountId,PlayerName=role.Name,AvatarId=role.AvatarId,Level=role.Level,Quality=appearance.DisplayQuality,Floor=p.Floor};
     var award=MineRankingPolicy.Award(Catalog,index+1);if(award is not null)row.Rewards.Add(award.BandRewards[(int)request.Kind].Select(Reward));
+    RankingTitleProtocol.Bind(row,TitleService.RankingTitleId(data,a,now));
     response.Entries.Add(row);if(p.AccountId==accountId)response.Mine=row.Clone();
    }
    return (Response:response,At:now);

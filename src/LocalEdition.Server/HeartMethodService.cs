@@ -36,6 +36,74 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
     HeroGrowth growth, Func<int, int> draw)
 {
     public const string CoreContextReceiptFormat="heart-method-v2-core-context";
+    public const GrowthAction AutoWashAction = (GrowthAction)18;
+    public const GrowthAction ResetAction = (GrowthAction)19;
+    public const uint MaxLevel = HeartMethodCatalog.MaxLevel;
+    public const uint MaxBreakthroughLevel = HeartMethodCatalog.MaxBreakthroughLevel;
+    public sealed record HeartMethodResetRefund(
+        ulong UpgradePills,
+        ulong BreakthroughMaterials,
+        ulong Diamonds,
+        ulong Insights,
+        ulong AdvancedBreakthroughStones);
+    public static HeartMethodResetRefund ResetRefundsDetailed(uint level, uint breakthroughLevel)
+    {
+        if (level > MaxLevel)
+            throw new InvalidDataException($"Unsupported heart-method level {level}.");
+        if (breakthroughLevel > MaxBreakthroughLevel)
+            throw new InvalidDataException($"Unsupported heart-method breakthrough level {breakthroughLevel}.");
+        if (level > (breakthroughLevel + 1u) * 50u)
+            throw new InvalidDataException($"Heart-method level {level} exceeds breakthrough {breakthroughLevel} cap.");
+        if (breakthroughLevel > 0u && level < breakthroughLevel * 50u)
+            throw new InvalidDataException($"Heart-method level {level} is below breakthrough {breakthroughLevel} floor.");
+        // Frozen 92e949e1 Lv1..150 branch (Lv150 => exact 310,000 pills), extended smoothly for Lv151..300.
+        var baseLevel = Math.Min(level, 150u);
+        var tier1 = Math.Min(baseLevel, 50u);
+        var tier2 = baseLevel > 50u ? Math.Min(baseLevel, 100u) - 50u : 0u;
+        var tier3 = baseLevel > 100u ? baseLevel - 100u : 0u;
+        var pills = checked(tier1 * 200uL + tier2 * 1000uL + tier3 * 5000uL);
+        var insights = 0uL;
+        if (level > 150u)
+        {
+            pills = checked(pills + (level - 150u) * 5000uL);
+            var insightTier1 = level > 200u ? Math.Min(level, 250u) - 200u : 0u;
+            var insightTier2 = level > 250u ? level - 250u : 0u;
+            insights = checked(insightTier1 * 800uL + insightTier2 * 1000uL);
+        }
+        var materials = breakthroughLevel switch
+        {
+            0 => 0uL,
+            1 => 30000uL,
+            2 => 80000uL,
+            3 => 130000uL,
+            4 => 180000uL,
+            5 => 230000uL,
+            _ => throw new InvalidDataException($"Unsupported heart-method breakthrough level {breakthroughLevel}.")
+        };
+        var diamonds = breakthroughLevel switch
+        {
+            0 => 0uL,
+            1 => 5000uL,
+            >= 2 and <= 5 => 13000uL,
+            _ => throw new InvalidDataException($"Unsupported heart-method breakthrough level {breakthroughLevel}.")
+        };
+        var advancedStones = breakthroughLevel switch
+        {
+            0 or 1 or 2 => 0uL,
+            3 => 1uL,
+            4 => 3uL,
+            5 => 8uL,
+            _ => throw new InvalidDataException($"Unsupported heart-method breakthrough level {breakthroughLevel}.")
+        };
+        return new(pills, materials, diamonds, insights, advancedStones);
+    }
+    public static (ulong UpgradePills, ulong BreakthroughMaterials, ulong Diamonds) ResetRefunds(uint level, uint breakthroughLevel)
+    {
+        var refund = ResetRefundsDetailed(level, breakthroughLevel);
+        return (refund.UpgradePills, refund.BreakthroughMaterials, refund.Diamonds);
+    }
+    private static string LedgerKind(GrowthAction action) =>
+        action == AutoWashAction ? "HeartMethodAutoWash" : action.ToString();
     private static HeartMethodProgress NewProgress() => new() { Version = HeartMethodCatalog.Version,
         SourceSha256 = HeartMethodCatalog.SourceSha256, PolicySha256 = HeartMethodCatalog.PolicySha256,
         Sequence = 0, State = new GrowthState().ToByteArray(), PreviewRetainedRows = [] };
@@ -101,10 +169,11 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
             growth.ApplyFormation(world, partners, Context(account, capturedAt));
             var response = StampReceipt(data,account,new GetGrowthStateResponse { State = Project(account, world, hero.HeroInstanceId, at) }, world);
             var operationId=ByteString.CopyFrom(Guid.NewGuid().ToByteArray());
+            var sealsPartner = hero.HeroInstanceId > 1;
             AddReceipt(data, account, 223, operationId, request.ToByteArray(), before, next,
-                worldBefore, partners.ToByteArray(), response.ToByteArray(), draws.ToArray(), capturedAt,TitleEffects.Capture(account,world,capturedAt));
+                worldBefore, partners.ToByteArray(), response.ToByteArray(), draws.ToArray(), capturedAt,TitleEffects.Capture(account,world,capturedAt), deferCurrent: sealsPartner);
             account.World = world.ToByteArray();
-            if(hero.HeroInstanceId>1)
+            if(sealsPartner)
                 PartnerInvestmentLedger.Seal(data,$"{accountId}/223/{Convert.ToHexString(operationId.Span)}",investmentCapture,"HeartMethodOpen",HeartMethodCatalog.SourceSha256);
             return Publish(data,account,response,world,capturedAt);
         }
@@ -139,11 +208,12 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
             growth.ApplyFormation(world, partners, Context(account, capturedAt));
             Reconcile(response, account, world, hero.HeroInstanceId, at);
             response=StampReceipt(data,account,response,world);
+            var sealsPartner = hero.HeroInstanceId > 1 && request.Action != GrowthAction.HeartMethodActivatePrivilege;
             AddReceipt(data, account, 224, request.OpId, request.ToByteArray(), before, next, worldBefore,
-                partners.ToByteArray(), response.ToByteArray(), draws.ToArray(), capturedAt,TitleEffects.Capture(account,world,capturedAt));
+                partners.ToByteArray(), response.ToByteArray(), draws.ToArray(), capturedAt,TitleEffects.Capture(account,world,capturedAt), deferCurrent: sealsPartner);
             account.World = world.ToByteArray(); account.PartnerState = partners.ToByteArray();
-            if(hero.HeroInstanceId>1 && request.Action!=GrowthAction.HeartMethodActivatePrivilege)
-                PartnerInvestmentLedger.Seal(data,key,investmentCapture,request.Action.ToString(),HeartMethodCatalog.SourceSha256);
+            if(sealsPartner)
+                PartnerInvestmentLedger.Seal(data,key,investmentCapture,LedgerKind(request.Action),HeartMethodCatalog.SourceSha256);
             return Publish(data,account,response,world,capturedAt);
         });
     }
@@ -155,6 +225,18 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
         var method = state.HeartMethods.Single(row => row.HeroInstanceId == request.HeroInstanceId);
         var response = new ExecuteGrowthActionResponse(); var rows = request.RetainedRows.ToArray();
         void ClearPreview() { method.WashPreview.Clear(); next.PreviewRetainedRows.Remove(method.HeroInstanceId); }
+        void RequireItem(uint id, ulong quantity)
+        {
+            if (quantity == 0) return;
+            var item = world.Inventory.Baseline.Items.SingleOrDefault(row => row.ItemId == id);
+            if (item is null || item.Quantity < quantity) throw Reject(ResultCode.ItemNotEnough, "Heart-method exact source materials are insufficient.");
+        }
+        void RequireDiamonds(ulong amount)
+        {
+            if (amount == 0) return;
+            var currency = world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 3);
+            if (currency.Balance < amount) throw Reject(ResultCode.ShopCurrencyNotEnough, "Heart-method actual diamond balance is insufficient.");
+        }
         void Item(uint id, ulong quantity)
         {
             var item = world.Inventory.Baseline.Items.SingleOrDefault(row => row.ItemId == id);
@@ -168,25 +250,59 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
             if (currency.Balance < amount) throw Reject(ResultCode.ShopCurrencyNotEnough, "Heart-method actual diamond balance is insufficient.");
             currency.Balance -= amount; response.CurrencyPatches.Add(new GrowthCurrencyPatch { CurrencyId = 3 });
         }
+        void CreditItem(uint id, ulong quantity)
+        {
+            if (quantity == 0) return;
+            var item = world.Inventory.Baseline.Items.SingleOrDefault(row => row.ItemId == id);
+            if (item is null)
+            {
+                item = new DLHH.Protocol.Inventory.V1.ItemStack { ItemId = id, Quantity = quantity };
+                world.Inventory.Baseline.Items.Add(item);
+            }
+            else item.Quantity = checked(item.Quantity + quantity);
+            response.ItemPatches.Add(new GrowthItemPatch { ItemId = id });
+        }
+        void CreditDiamonds(ulong amount)
+        {
+            if (amount == 0) return;
+            var currency = world.Wallet.Baseline.Currencies.Single(row => row.CurrencyId == 3);
+            currency.Balance = checked(currency.Balance + amount);
+            response.CurrencyPatches.Add(new GrowthCurrencyPatch { CurrencyId = 3 });
+        }
         switch (request.Action)
         {
             case GrowthAction.HeartMethodUpgrade:
-                if (method.Level >= 100 || method.Level == (method.BreakthroughLevel + 1) * 50)
+                if (method.Level >= MaxLevel || method.Level == (method.BreakthroughLevel + 1) * 50)
                     throw Reject(ResultCode.RequestConflict, "Heart-method maximum level or required breakthrough prevents this upgrade.");
-                Item(40677, method.Level < 50 ? 200uL : 1000uL); method.Level++; ClearPreview(); break;
+                var pillCost = HeartMethodCatalog.UpgradePillCost(method.Level);
+                var insightCost = HeartMethodCatalog.UpgradeInsightCost(method.Level);
+                RequireItem(HeartMethodCatalog.UpgradePillItemId, pillCost);
+                RequireItem(HeartMethodCatalog.InsightItemId, insightCost);
+                Item(HeartMethodCatalog.UpgradePillItemId, pillCost);
+                if (insightCost > 0) Item(HeartMethodCatalog.InsightItemId, insightCost);
+                method.Level++; ClearPreview(); break;
             case GrowthAction.HeartMethodBreakthrough:
-                if (method.BreakthroughLevel >= 2 || method.Level != (method.BreakthroughLevel + 1) * 50)
-                    throw Reject(ResultCode.RequestConflict, "Heart-method breakthroughs occur once each at50 and100.");
-                Item(40678, method.BreakthroughLevel == 0 ? 30000uL : 50000uL); Diamonds(method.BreakthroughLevel == 0 ? 5000uL : 8000uL);
-                var candidates = HeartMethodCatalog.Approved.Attributes.Keys.Order().Except(method.Attributes.Select(row => row.AttributeId)).ToArray();
+                if (method.BreakthroughLevel >= MaxBreakthroughLevel || method.Level != (method.BreakthroughLevel + 1) * 50)
+                    throw Reject(ResultCode.RequestConflict, "Heart-method breakthroughs occur once each at 50, 100, 150, 200 and 250.");
+                var (btMaterials, btDiamonds, btAdvancedStones) = HeartMethodCatalog.BreakthroughCost(method.BreakthroughLevel);
+                RequireItem(HeartMethodCatalog.BreakthroughMaterialItemId, btMaterials);
+                RequireItem(HeartMethodCatalog.AdvancedBreakthroughStoneItemId, btAdvancedStones);
+                RequireDiamonds(btDiamonds);
+                Item(HeartMethodCatalog.BreakthroughMaterialItemId, btMaterials);
+                if (btAdvancedStones > 0) Item(HeartMethodCatalog.AdvancedBreakthroughStoneItemId, btAdvancedStones);
+                if (btDiamonds > 0) Diamonds(btDiamonds);
                 method.BreakthroughLevel++;
-                method.Attributes.Add(new HeartMethodAttribute { Row = method.BreakthroughLevel + 1, AttributeId = candidates[sample(candidates.Length)] });
+                if (method.Attributes.Count < HeartMethodCatalog.ExpectedAttributeCount(method.BreakthroughLevel))
+                {
+                    var candidates = HeartMethodCatalog.Approved.Attributes.Keys.Order().Except(method.Attributes.Select(row => row.AttributeId)).ToArray();
+                    method.Attributes.Add(new HeartMethodAttribute { Row = checked((uint)method.Attributes.Count + 1u), AttributeId = candidates[sample(candidates.Length)] });
+                }
                 ClearPreview(); break;
             case GrowthAction.HeartMethodWash:
             case GrowthAction.HeartMethodWashPreview:
                 if (rows.Length >= method.Attributes.Count || rows.Any(row => row > method.Attributes.Count))
                     throw Reject(ResultCode.BadPayload, "Wash must redraw at least one currently unlocked row.");
-                Item(40314, rows.Length switch { 0 => 10, 1 => 15, 2 => 30, _ => throw new InvalidDataException("Validated retained-row count changed.") });
+                Item(HeartMethodCatalog.WashStoneItemId, HeartMethodCatalog.WashStoneCost(rows.Length));
                 ClearPreview();
                 foreach (var row in method.Attributes)
                 {
@@ -208,18 +324,103 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
             case GrowthAction.HeartMethodWashDiscard:
                 if (method.WashPreview.Count == 0) throw Reject(ResultCode.RequestConflict, "There is no paid wash preview to discard.");
                 ClearPreview(); break;
+            case AutoWashAction:
+                if (rows.Length >= method.Attributes.Count || rows.Any(row => row > method.Attributes.Count))
+                    throw Reject(ResultCode.BadPayload, "Auto-wash must redraw at least one currently unlocked row.");
+                if (method.WashPreview.Count != 0 &&
+                    (!next.PreviewRetainedRows.TryGetValue(method.HeroInstanceId, out var previewRetained) || !previewRetained.SequenceEqual(rows)))
+                    throw Reject(ResultCode.RequestConflict, "Wash preview exists with different retained rows; replace or discard before changing locks.");
+                var targetRule = HeartMethodCatalog.Approved.Attributes[request.DefinitionId];
+                if (method.Attributes.Any(row => !rows.Contains(row.Row) &&
+                    HeartMethodCatalog.MatchesAutoWashTarget(HeartMethodCatalog.Approved.Attributes[row.AttributeId], targetRule)))
+                    throw Reject(ResultCode.RequestConflict, "Target heart-method attribute is already owned on an unlocked row.");
+                if (method.WashPreview.Count != 0 &&
+                    method.WashPreview.Any(row => !rows.Contains(row.Row) &&
+                    HeartMethodCatalog.MatchesAutoWashTarget(HeartMethodCatalog.Approved.Attributes[row.AttributeId], targetRule)))
+                {
+                    method.Attributes.Clear();
+                    method.Attributes.Add(method.WashPreview.Select(row => row.Clone()));
+                    ClearPreview();
+                    break;
+                }
+                var costPerWash = HeartMethodCatalog.WashStoneCost(rows.Length);
+                var stockStones = world.Inventory.Baseline.Items.SingleOrDefault(row => row.ItemId == HeartMethodCatalog.WashStoneItemId)?.Quantity ?? 0uL;
+                if (stockStones < costPerWash)
+                    throw Reject(ResultCode.ItemNotEnough, "Heart-method exact source materials are insufficient.");
+                var maxIterations = (uint)Math.Min(request.Quantity, stockStones / costPerWash);
+                ClearPreview();
+                uint executed = 0;
+                var matched = false;
+                HeartMethodAttribute[]? lastRoll = null;
+                for (var iteration = 0u; iteration < maxIterations; iteration++)
+                {
+                    executed++;
+                    var rolled = new HeartMethodAttribute[method.Attributes.Count];
+                    var hitThisRoll = false;
+                    for (var i = 0; i < method.Attributes.Count; i++)
+                    {
+                        var currentRow = method.Attributes[i];
+                        var candidate = currentRow.Clone();
+                        if (!rows.Contains(currentRow.Row))
+                        {
+                            var roll = sample(10000); var quality = 1u;
+                            foreach (var weight in HeartMethodCatalog.QualityWeights) { if (roll < weight) break; roll -= weight; quality++; }
+                            var pool = HeartMethodCatalog.Approved.Attributes.Values.Where(value => value.Quality == quality).OrderBy(value => value.Id).ToArray();
+                            candidate.AttributeId = pool[sample(pool.Length)].Id;
+                            if (HeartMethodCatalog.MatchesAutoWashTarget(HeartMethodCatalog.Approved.Attributes[candidate.AttributeId], targetRule))
+                                hitThisRoll = true;
+                        }
+                        rolled[i] = candidate;
+                    }
+                    lastRoll = rolled;
+                    if (hitThisRoll)
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+                Item(HeartMethodCatalog.WashStoneItemId, checked(executed * costPerWash));
+                if (matched)
+                {
+                    method.Attributes.Clear();
+                    method.Attributes.Add(lastRoll!);
+                    ClearPreview();
+                }
+                else
+                {
+                    method.WashPreview.Add(lastRoll!);
+                    next.PreviewRetainedRows[method.HeroInstanceId] = rows;
+                }
+                break;
             case GrowthAction.HeartMethodActivatePrivilege:
                 var privilege = state.Privileges.SingleOrDefault(row => row.PrivilegeId == request.PrivilegeId);
-                if (privilege is not null && privilege.ActiveUntil > at) throw Reject(ResultCode.RequestConflict, "The original presenter rejects purchase of an already-active privilege.");
                 Diamonds(request.PrivilegeId == 1 ? 3000uL : 5000uL);
                 if (privilege is null) { privilege = new HeartMethodPrivilege { PrivilegeId = request.PrivilegeId }; state.Privileges.Add(privilege); }
-                privilege.ActiveUntil = checked(at + 30 * 86400); privilege.PendingUntil = 0; break;
+                privilege.ActiveUntil = checked(Math.Max(at, privilege.ActiveUntil) + 30L * 86400L); privilege.PendingUntil = 0; break;
             case GrowthAction.HeartMethodSwitchAttributes:
                 if (at < method.AttributeSwitchAvailableAt) throw Reject(ResultCode.RequestConflict, "Heart-method attribute switching has a60-minute local cooldown.");
                 if (rows.Length == 0 || rows[0] != 1 || rows.Length > Slots(state, method, at) || rows.Any(row => row > method.Attributes.Count))
                     throw Reject(ResultCode.BadPayload, "Choose first row and only live privilege slots within the unlocked breakthrough rows.");
                 foreach (var row in method.Attributes) row.Using = rows.Contains(row.Row);
                 method.AttributeSwitchAvailableAt = checked(at + 3600); ClearPreview(); break;
+            case ResetAction:
+                if (method.HeroInstanceId != 1)
+                    throw Reject(ResultCode.UnsupportedCommand, "仅主角支持心法独立重生，普通魂师请通过魂师重生重置。");
+                if (method.Level == 0 && method.BreakthroughLevel == 0)
+                    throw Reject(ResultCode.RequestConflict, "主角心法尚未升级或突破，无需重生。");
+                var refund = ResetRefundsDetailed(method.Level, method.BreakthroughLevel);
+                CreditItem(HeartMethodCatalog.UpgradePillItemId, refund.UpgradePills);
+                CreditItem(HeartMethodCatalog.BreakthroughMaterialItemId, refund.BreakthroughMaterials);
+                CreditItem(HeartMethodCatalog.InsightItemId, refund.Insights);
+                CreditItem(HeartMethodCatalog.AdvancedBreakthroughStoneItemId, refund.AdvancedBreakthroughStones);
+                CreditDiamonds(refund.Diamonds);
+                ClearPreview();
+                method.Level = 0;
+                method.BreakthroughLevel = 0;
+                method.AttributeSwitchAvailableAt = 0;
+                method.Attributes.Clear();
+                method.Attributes.Add(new HeartMethodAttribute { Row = 1, AttributeId = checked((uint)sample(148) + 1), Using = true });
+                break;
             default: throw Reject(ResultCode.UnsupportedCommand, "This growth action is outside the implemented heart-method module.");
         }
         next.State = state.ToByteArray(); next.Sequence++; ValidateShape(next); return response;
@@ -286,7 +487,7 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
         }
     }
     private void AddReceipt(SaveData data, AccountRecord account, ushort command, ByteString operationId, byte[] request,
-        HeartMethodProgress? before, HeartMethodProgress after, byte[] worldBefore, byte[] partners, byte[] response, HeartMethodDraw[] draws, DateTimeOffset capturedAt,TitleCombatContext? titleBefore)
+        HeartMethodProgress? before, HeartMethodProgress after, byte[] worldBefore, byte[] partners, byte[] response, HeartMethodDraw[] draws, DateTimeOffset capturedAt,TitleCombatContext? titleBefore, bool deferCurrent = false)
     {
         var at = capturedAt.ToUnixTimeSeconds();
         var receipt = new HeartMethodReceipt(HeartMethodCatalog.Version, HeartMethodCatalog.SourceSha256, HeartMethodCatalog.PolicySha256,
@@ -296,19 +497,32 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
             CommittedAtMs = capturedAt.ToUnixTimeMilliseconds() };
         ValidateCommitted(operation, account.AccountId, command, operationId); ValidateFrozenSource(operation, receipt);
         var key=$"{account.AccountId}/{command}/{Convert.ToHexString(operationId.Span)}";data.Operations.Add(key,operation);
-        if(account.SoulCore is not null||titleBefore is not null)FormationReceiptPolicy.AddCurrent(data,key,operation);
+        if(!deferCurrent && (account.SoulCore is not null||titleBefore is not null))FormationReceiptPolicy.AddCurrent(data,key,operation);
     }
     private static void ValidateRequest(ExecuteGrowthActionRequest request)
     {
-        var expected = new ExecuteGrowthActionRequest { OpId = request.OpId, Action = request.Action, HeroInstanceId = request.HeroInstanceId, PrivilegeId = request.PrivilegeId };
+        var isAutoWash = request.Action == AutoWashAction;
+        var expected = new ExecuteGrowthActionRequest
+        {
+            OpId = request.OpId,
+            Action = request.Action,
+            HeroInstanceId = request.HeroInstanceId,
+            PrivilegeId = request.PrivilegeId,
+            DefinitionId = isAutoWash ? request.DefinitionId : 0u,
+            Quantity = isAutoWash ? request.Quantity : 0u
+        };
         expected.RetainedRows.Add(request.RetainedRows);
         if (!expected.Equals(request) || request.OpId.Length != 16 || request.HeroInstanceId == 0 ||
-            (uint)request.Action is < 10 or > 17 || request.RetainedRows.Count > 3 ||
+            ((uint)request.Action is < 10 or > 17 && request.Action != AutoWashAction && request.Action != ResetAction) ||
+            request.RetainedRows.Count > 3 ||
+            (isAutoWash && (request.DefinitionId is < 1 or > 148 || request.Quantity is < 1 or > HeartMethodCatalog.AutoWashMaxAttempts || request.RetainedRows.Count > 2)) ||
             !request.RetainedRows.SequenceEqual(request.RetainedRows.Distinct().Order()) || request.RetainedRows.Any(row => row is < 1 or > 3) ||
             request.Action == GrowthAction.HeartMethodActivatePrivilege && request.PrivilegeId is not (1 or 2) ||
             request.Action != GrowthAction.HeartMethodActivatePrivilege && request.PrivilegeId != 0 ||
-            request.Action is not (GrowthAction.HeartMethodWash or GrowthAction.HeartMethodWashPreview or GrowthAction.HeartMethodWashReplace or GrowthAction.HeartMethodSwitchAttributes) && request.RetainedRows.Count != 0)
+            request.Action is not (GrowthAction.HeartMethodWash or GrowthAction.HeartMethodWashPreview or GrowthAction.HeartMethodWashReplace or GrowthAction.HeartMethodSwitchAttributes or AutoWashAction) && request.RetainedRows.Count != 0)
             throw Reject(ResultCode.BadPayload, "Heart-method native request identity, action, privilege or ordered retained rows are invalid.");
+        if (request.Action == ResetAction && request.HeroInstanceId != 1)
+            throw Reject(ResultCode.UnsupportedCommand, "仅主角支持心法独立重生，普通魂师请通过魂师重生重置。");
     }
     public static void ValidateShape(HeartMethodProgress progress)
     {
@@ -323,9 +537,9 @@ public sealed class HeartMethodService(LocalStore store, TimeProvider clock, Her
             throw new InvalidDataException("Heart-method persistent state contains unsupported domains, duplicate identities or fake pending payments.");
         foreach (var method in state.HeartMethods)
         {
-            if (method.HeroInstanceId == 0 || method.Level > 100 || method.BreakthroughLevel > 2 || method.Level > (method.BreakthroughLevel + 1) * 50 ||
+            if (method.HeroInstanceId == 0 || method.Level > MaxLevel || method.BreakthroughLevel > MaxBreakthroughLevel || method.Level > (method.BreakthroughLevel + 1) * 50 ||
                 method.BreakthroughLevel > 0 && method.Level < method.BreakthroughLevel * 50 || method.AttributeSwitchAvailableAt < 0 ||
-                method.Attributes.Count != method.BreakthroughLevel + 1 ||
+                method.Attributes.Count != HeartMethodCatalog.ExpectedAttributeCount(method.BreakthroughLevel) ||
                 !method.Attributes.Select(row => row.Row).SequenceEqual(Enumerable.Range(1, method.Attributes.Count).Select(row => (uint)row)) ||
                 method.Attributes.Any(row => row.AttributeId is < 1 or > 148) || !method.Attributes[0].Using ||
                 method.WashPreview.Count != 0 && !progress.PreviewRetainedRows.ContainsKey(method.HeroInstanceId))

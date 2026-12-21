@@ -20,7 +20,7 @@ public sealed class HeartMethodShopCatalog
             if (!Hash(File.ReadAllBytes(Path.Combine(folder, output.Name))).Equals(output.Value.GetString(), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Heart-method source shop source audit changed.");
         var bytes = File.ReadAllBytes(Path.Combine(root, "ShopCatalog.bytes"));
-        if (Hash(bytes) != "DC6397D1431C81576F422433272FDA2BA7ADE783B91F3D7DA6D466A75C90A468")
+        if (!Hh6SoulCoreShopCatalog.IsAcceptedShopCatalogSha256(Hash(bytes)))
             throw new InvalidDataException("Heart-method native original shop catalog changed.");
         var row = ShopCatalog.Parser.ParseFrom(bytes).Offers.Single(value => value.OfferId == OfferId);
         if (row.Reward.RewardType != 4 || row.Reward.DefinitionId != 40677 || row.Reward.Quantity != 10 ||

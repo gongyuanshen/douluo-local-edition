@@ -40,7 +40,7 @@ public sealed partial class ShopService
         _resources = new BanxiaResourceCatalog(Path.GetDirectoryName(Path.GetFullPath(shopCatalogPath))!);
         var shopBytes = _resources.ReadCatalog("ShopCatalog.bytes");
         var itemBytes = File.ReadAllBytes(itemCatalogPath);
-        if (!Convert.ToHexString(SHA256.HashData(itemBytes)).Equals("B3781DFC29DACDE1F9D2429D7D8DE9301633D2CBE1E76221F3635B6FA22B1D88", StringComparison.Ordinal))
+        if (!Hh6SelectedItemCatalog.IsAcceptedServerItemCatalogSha256(Convert.ToHexString(SHA256.HashData(itemBytes))))
             throw new InvalidDataException("Item catalog does not match the verified APK catalog.");
         _catalog = ShopCatalog.Parser.ParseFrom(shopBytes);
         _energyShop = new BanxiaShopCatalog(Path.GetDirectoryName(Path.GetFullPath(shopCatalogPath))!);
@@ -365,7 +365,7 @@ public sealed partial class ShopService
             throw new CommandRejectedException(ResultCode.ActivityUnavailable, "The player has not reached this offer's source level requirement.");
         var purchase = world.Shop.Baseline.Purchases.SingleOrDefault(row => row.OfferId == offer.OfferId);
         var purchased = purchase?.Purchased ?? 0;
-        var dailyLimit = PermanentDressSupplyCatalog.IsOffer(offer.OfferId) ? 0 : offer.PriceSchedule.Count == 0 ? offer.DailyLimit : MaximumPurchases(offer.OfferId, world.Profile.Baseline.VipLevel);
+        var dailyLimit = PermanentDressSupplyCatalog.IsOffer(offer.OfferId) ? offer.DailyLimit : offer.PriceSchedule.Count == 0 ? offer.DailyLimit : MaximumPurchases(offer.OfferId, world.Profile.Baseline.VipLevel);
         var newPurchased = checked(purchased + request.Quantity);
         var newTotal = checked((purchase?.TotalPurchased ?? 0) + request.Quantity);
         if (dailyLimit != 0 && newPurchased > dailyLimit || offer.TotalLimit != 0 && newTotal > offer.TotalLimit)

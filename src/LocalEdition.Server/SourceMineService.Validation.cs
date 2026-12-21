@@ -29,9 +29,9 @@ public sealed partial class SourceMineService
                 if(tx.SourceSha256!=SourceMineCatalog.SourceSha256 || key!=Key(account.AccountId,request.OpId) || record.RequestSha256!=FormationReceiptPolicy.Hash(tx.Request) ||
                     record.ResourceRuleVersion!=BanxiaResourceCatalog.Version || record.ResourceSourceSha256!=BanxiaResourceCatalog.ManifestSha256 || tx.WindowOpenedAtMs<=0 || tx.Samples is null) throw new InvalidDataException("Source-mine exact source/request identity changed.");
                 var draw=ReplaySamples(tx.Samples,out var finished);
-                var rows=Change(account,world,request,key,tx.WindowOpenedAtMs,record.CommittedAtMs,draw);finished();
+                var rows=Change(account,world,request,key,tx.WindowOpenedAtMs,record.CommittedAtMs,draw,live:false,longStageSeconds:tx.LongStageSeconds);finished();
                 var response=ExecuteActivityActionResponse.Parser.ParseFrom(record.Response);
-                if(response.Grant is null || !response.Grant.Rewards.SequenceEqual(rows) || !Response(account,request,tx.WindowOpenedAtMs,record.CommittedAtMs,response.Grant).ToByteArray().AsSpan().SequenceEqual(record.Response)) throw new InvalidDataException("Source-mine response differs from original request, sample or transition.");
+                if(response.Grant is null || !response.Grant.Rewards.SequenceEqual(rows) || !Response(account,request,tx.WindowOpenedAtMs,record.CommittedAtMs,response.Grant,tx.LongStageSeconds).ToByteArray().AsSpan().SequenceEqual(record.Response)) throw new InvalidDataException("Source-mine response differs from original request, sample or transition.");
                 return;
             }
             if(record.SourceMineEvent is {} ev && record.SourceMineTransaction is null && record.ReceiptFormat==EventFormat && command==0 && ev.SourceSha256==SourceMineCatalog.SourceSha256 && ev.Kind is "open" or "expire")
@@ -74,7 +74,7 @@ public sealed partial class SourceMineService
             if(tx is not null)
             {
                 var draw=ReplaySamples(tx.Samples,out var finished);
-                Change(account,WorldService.ReadSavedWorld(account),ExecuteActivityActionRequest.Parser.ParseFrom(tx.Request),entry.OperationKey,opening,record.CommittedAtMs,draw);finished();
+                Change(account,WorldService.ReadSavedWorld(account),ExecuteActivityActionRequest.Parser.ParseFrom(tx.Request),entry.OperationKey,opening,record.CommittedAtMs,draw,live:false,longStageSeconds:tx.LongStageSeconds);finished();
                 states[entry.AccountId]=account.SourceMine!;
             }
             else if(ev!.Kind=="open")
@@ -100,7 +100,7 @@ public sealed partial class SourceMineService
             var record=data.Operations[entry.OperationKey];if(record.SourceMineTransaction is not {} tx) continue;
             var account=Before(tx.BeforeAccount);var world=WorldService.ReadSavedWorld(account);var request=ExecuteActivityActionRequest.Parser.ParseFrom(tx.Request);
             var draw=ReplaySamples(tx.Samples,out var finished);
-            var response=Apply(account,world,request,entry.OperationKey,tx.WindowOpenedAtMs,record.CommittedAtMs,draw);finished();
+            var response=Apply(account,world,request,entry.OperationKey,tx.WindowOpenedAtMs,record.CommittedAtMs,draw,live:false,longStageSeconds:tx.LongStageSeconds);finished();
             if(!response.ToByteArray().AsSpan().SequenceEqual(record.Response)) throw new InvalidDataException("Source-mine original complete Grant/projection cannot be reconstructed from actual input and frozen samples.");
         }
     }

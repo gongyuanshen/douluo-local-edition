@@ -26,7 +26,7 @@ public static class FormationReceiptMigration
         var data=JsonSerializer.Deserialize<SaveData>(old)??throw new InvalidDataException("Legacy formation save is null.");
         if(data.FormationReceiptRulesVersion is not null || data.FormationReceiptAudit is not null || File.Exists(target+FormationReceiptPolicy.AuthoritySuffix))
         {
-            var current=LocalStore.Open(target).Read();FormationReceiptPolicy.RequireCurrent(current);
+            var current=MigrationStoreLoader.OpenForMigration(target,now).Read();FormationReceiptPolicy.RequireCurrent(current);
             if(current.FormationReceiptAudit!.LegacyBackupSha256!=hash)
                 throw new InvalidDataException("An initialized/current save cannot capture or replace its frozen legacy authority.");
             return new(false,null,current.FormationReceiptAudit);

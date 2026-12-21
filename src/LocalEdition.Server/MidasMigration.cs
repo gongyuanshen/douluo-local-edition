@@ -8,7 +8,7 @@ public static class MidasMigration
     {
         if (!args.Contains("--migrate-midas", StringComparer.Ordinal)) return false;
         if (args.Length != 2 || args[0] != "--migrate-midas" || string.IsNullOrWhiteSpace(args[1])) throw new ArgumentException("Midas migration requires exactly --migrate-midas <explicit-save-path>.");
-        var path = Path.GetFullPath(args[1]); using var lease = LocalStore.AcquireWriterLease(path); var store = LocalStore.Open(path); var tasks = new TaskCatalog(catalogRoot); _ = new MidasCatalog(catalogRoot);
+        var path = Path.GetFullPath(args[1]); using var lease = LocalStore.AcquireWriterLease(path); var store = MigrationStoreLoader.OpenForMigration(path); var tasks = new TaskCatalog(catalogRoot); _ = new MidasCatalog(catalogRoot);
         foreach (var state in store.Read().Accounts.Select(a => a.DailyTasks).OfType<DailyTaskState>()) tasks.ValidateState(state);
         if (store.Read().MidasRuleVersion is not null)
         {

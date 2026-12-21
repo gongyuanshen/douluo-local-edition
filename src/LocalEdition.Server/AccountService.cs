@@ -51,7 +51,7 @@ public sealed class AccountService
                     Username = request.Username,
                     PasswordSalt = salt,
                     PasswordHash = passwordHash,
-                    ResumeCredential = RandomNumberGenerator.GetBytes(32),
+                    ResumeCredential = GenerateResumeCredential(data.Accounts),
                     RegistrationId = request.RegistrationId.ToByteArray(),
                     RegistrationRequestHash = Convert.ToHexString(RegistrationHash(request, passwordHash))
                 };
@@ -165,22 +165,43 @@ public sealed class AccountService
                 ?? throw new CommandRejectedException(ResultCode.InvalidCredentials, "Account does not exist.");
             return (Salt: account.PasswordSalt.ToArray(), Hash: account.PasswordHash.ToArray());
         });
-        var current = HashPassword(request.CurrentPassword, identity.Salt);
-        var matches = CryptographicOperations.FixedTimeEquals(current, identity.Hash);
-        CryptographicOperations.ZeroMemory(current);
-        if (!matches)
-            throw new CommandRejectedException(ResultCode.InvalidCredentials, "Current password is incorrect.");
-        var salt = RandomNumberGenerator.GetBytes(16);
-        var next = HashPassword(request.NewPassword, salt);
-        return store.Commit(data =>
+        try
         {
-            var account = data.Accounts.Single(candidate => candidate.AccountId == accountId);
-            if (!CryptographicOperations.FixedTimeEquals(account.PasswordHash, identity.Hash))
-                throw new CommandRejectedException(ResultCode.RequestConflict, "Password changed concurrently.");
-            account.PasswordSalt = salt;
-            account.PasswordHash = next;
-            return new ChangePasswordResponse();
-        });
+            var current = HashPassword(request.CurrentPassword, identity.Salt);
+            var matches = CryptographicOperations.FixedTimeEquals(current, identity.Hash);
+            CryptographicOperations.ZeroMemory(current);
+            if (!matches)
+                throw new CommandRejectedException(ResultCode.InvalidCredentials, "Current password is incorrect.");
+            var salt = RandomNumberGenerator.GetBytes(16);
+            var next = HashPassword(request.NewPassword, salt);
+            return store.Commit(data =>
+            {
+                var account = data.Accounts.SingleOrDefault(candidate => candidate.AccountId == accountId)
+                    ?? throw new CommandRejectedException(ResultCode.InvalidCredentials, "Account does not exist.");
+                if (!CryptographicOperations.FixedTimeEquals(account.PasswordHash, identity.Hash))
+                    throw new CommandRejectedException(ResultCode.RequestConflict, "Password changed concurrently.");
+                account.PasswordSalt = salt;
+                account.PasswordHash = next;
+                account.ResumeCredential = GenerateResumeCredential(data.Accounts);
+                return new ChangePasswordResponse();
+            });
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(identity.Hash);
+        }
+    }
+
+    private static byte[] GenerateResumeCredential(IReadOnlyList<AccountRecord> accounts)
+    {
+        while (true)
+        {
+            var credential = RandomNumberGenerator.GetBytes(32);
+            if (!accounts.Any(candidate =>
+                    candidate.ResumeCredential.Length == 32 &&
+                    CryptographicOperations.FixedTimeEquals(candidate.ResumeCredential, credential)))
+                return credential;
+        }
     }
 
     private static void ValidateCredentials(string username, ByteString password, bool registration)

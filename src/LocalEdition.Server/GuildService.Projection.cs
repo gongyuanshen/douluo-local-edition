@@ -184,13 +184,16 @@ public sealed partial class GuildService
         var identity = CurrentMembership(data, id);
         var expected=new GuildExpectation(identity.GuildId,identity.Generation);
         var memberKey = EconomyMembershipKey(expected);
-        var chapter=GuildDungeonChapterRewardService.EarnedTotals(chapterIncome[(id,expected)],GuildDungeonService.Day(clock.GetUtcNow()));
+        var now = clock.GetUtcNow();
+        var chapter=GuildDungeonChapterRewardService.EarnedTotals(chapterIncome[(id,expected)],GuildDungeonService.Day(now));
         var economy = membership is null ? null : data.GuildEconomy?.Accounts.GetValueOrDefault(id);
-        return new() { PlayerId = id, Name = role.Name, AvatarId = role.AvatarId, Level = role.Level, Role = membership is null ? GuildRole.Unspecified : (GuildRole)membership.Role,
+        var snapshot = new GuildMemberSnapshot { PlayerId = id, Name = role.Name, AvatarId = role.AvatarId, Level = role.Level, Role = membership is null ? GuildRole.Unspecified : (GuildRole)membership.Role,
             TotalContribution = checked((economy?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,id,new(identity.GuildId,identity.Generation))+chapter.Total+GuildDungeonTreasureService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildBossService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildBossRewardService.Earned(data,id,new(identity.GuildId,identity.Generation))+GuildWarService.Earned(data,id,new(identity.GuildId,identity.Generation))),
-            DailyContribution = checked((economy?.Days.GetValueOrDefault(BusinessDay(clock.GetUtcNow()))?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+chapter.Daily+GuildDungeonTreasureService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildBossRewardService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))+GuildWarService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(clock.GetUtcNow()))),
+            DailyContribution = checked((economy?.Days.GetValueOrDefault(BusinessDay(now))?.MembershipContribution.GetValueOrDefault(memberKey) ?? 0)+GuildDungeonService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(now))+chapter.Daily+GuildDungeonTreasureService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(now))+GuildBossService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(now))+GuildBossRewardService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(now))+GuildWarService.Earned(data,id,new(identity.GuildId,identity.Generation),GuildDungeonService.Day(now))),
             CombatPower = world.Formation.Baseline.CombatPower, JoinedAtMs = membership is null ? 0 : checked((ulong)membership.JoinedAtMs),
             LastActiveAtMs = account.ObservedWorldInteractionAtMs ?? 0, Online = IsOnline(id) };
+        RankingTitleProtocol.Bind(snapshot, TitleService.RankingTitleId(data, account, now));
+        return snapshot;
     }
     private static GuildRecord Own(GuildWorldState state, ulong accountId, ulong expectedId)
     {

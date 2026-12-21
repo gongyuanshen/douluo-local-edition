@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
-using DLHH.Protocol.World.V1;
 using LocalEdition.Server;
 using Microsoft.Extensions.FileProviders;
 
@@ -204,8 +203,11 @@ HeroDevelopmentService heroes;
     dungeon.GroupDup.ValidateSourceReceipts(CheckedSnapshot());
     GroupDupWeekMailService.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     HorseRacingService.ValidateSourceReceipts(CheckedSnapshot());
+    TianMaRacingService.ValidateSourceReceipts(CheckedSnapshot());
     worlds.FunAnswer.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
+    worlds.ShrekAcademy.ValidateSourceReceipts(CheckedSnapshot());
     worlds.NightMarket.ValidateSourceReceipts(CheckedSnapshot());
+    worlds.LuckyCarnival.ValidateSourceReceipts(CheckedSnapshot());
     worlds.FestivalActivity.ValidateSourceReceipts(CheckedSnapshot(), CheckedAudit());
     new NightMarketBuffService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
     new MonthCardService(store, TimeProvider.System, catalogRoot).ValidateSourceReceipts(CheckedSnapshot());
@@ -299,9 +301,11 @@ builder.Services.AddHostedService<DragonLegendWeekMailWorker>();
 builder.Services.AddHostedService<GroupDupWeekMailWorker>();
 builder.Services.AddHostedService<SourceMineSettlementWorker>();
 builder.Services.AddHostedService<HorseRacingWorker>();
+builder.Services.AddHostedService<TianMaRacingWorker>();
 builder.Services.AddHostedService<FunAnswerWorker>();
 builder.Services.AddHostedService<ForbiddenPatrolWorker>();
 builder.Services.AddHostedService<P3cTourneyWorker>();
+builder.Services.AddHostedService<WeekTargetSettlementWorker>();
 var app = builder.Build();
 app.Use(async (context, next) =>
 {
@@ -339,22 +343,13 @@ app.Use(async (context, next) =>
     }
 });
 app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(contentRoot) });
-app.MapAdminNotices(worlds.AdminNotices);
+var loginAnnouncements = new LocalLoginAnnouncementService(store, TimeProvider.System);
+app.MapAdminNotices(worlds.AdminNotices, loginAnnouncements);
 app.MapOperatorMail(operatorMail);
 app.MapVoucherIssues(worlds);
 app.MapGet("/admin", () => Results.Content(
     File.ReadAllText(Path.Combine(app.Environment.ContentRootPath, "wwwroot", "admin.html")), "text/html; charset=utf-8"));
-app.MapGet("/admin/api/roles", () => store.Read().Accounts.Where(account => account.World is not null).Select(account =>
-{
-    var role = EnterWorldResponse.Parser.ParseFrom(account.World).Profile.Baseline.Role;
-    return new { accountId = account.AccountId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        username = account.Username, roleName = role.Name };
-}).ToArray());
-app.MapGet("/admin/api/roles/{accountId}/resources", (ulong accountId) => shop.ReadResources(accountId));
-app.MapPost("/admin/api/roles/{accountId}/resources", (ulong accountId, ResourceSetRequest request) => shop.SetResources(accountId, request));
-app.MapGet("/admin/api/roles/{accountId}/hero", (ulong accountId) => heroes.Read(accountId));
-app.MapGet("/admin/api/roles/{accountId}/partners", (ulong accountId) => heroes.ReadPartners(accountId));
-app.MapPost("/admin/api/roles/{accountId}/level", (ulong accountId, PlayerLevelSetRequest request) => heroes.SetPlayerLevel(accountId, request));
+app.MapAdminRoles(store, shop, heroes, worlds.TryResolveZoneRegistry());
 app.MapGet("/admin/api/save", () => saves.Overview());
 app.MapGet("/admin/api/save/backups", () => saves.ListBackups());
 app.MapPost("/admin/api/save/backups", () => crossSaveEnabled
@@ -369,7 +364,7 @@ app.MapGet("/admin/api/save/backups/{backupId}/download", (string backupId) =>
 if (localApkPath is not null)
     app.MapGet("/client-updates/releases/huanghun-local-4.2.apk", () =>
         Results.File(localApkPath, "application/vnd.android.package-archive", enableRangeProcessing: true));
-app.MapGet("/api/v1/login-announcements", () => Results.Json(new { data = new { sections = Array.Empty<object>() } }));
+app.MapGet("/api/v1/login-announcements", () => Results.Json(loginAnnouncements.BuildPublicResponse()));
 app.MapPost("/client/api/v1/errors", async (HttpRequest request, CancellationToken token) =>
 {
     using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: token);

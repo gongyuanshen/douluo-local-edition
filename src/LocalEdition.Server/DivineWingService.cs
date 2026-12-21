@@ -12,6 +12,10 @@ namespace LocalEdition.Server;
 public sealed partial class DivineWingService(LocalStore store,TimeProvider clock,HeroDevelopmentService heroes,HeroGrowth growth,Func<int,int>? random=null)
 {
     public const string Version="local-divine-wing-v1";
+    public const string GemConvertFeature="divine-wing-gem-convert-v1";
+    public const string GemConvertAction="convert";
+    public const ushort FeatureActionCommand=259;
+    public const ushort ConvertGemCommand=288;
     private static DivineWingSourceCatalog Catalog=>DivineWingSourceCatalog.Shared;
     private readonly Func<int,int> _draw=random??RandomNumberGenerator.GetInt32;
 
@@ -71,7 +75,7 @@ public sealed partial class DivineWingService(LocalStore store,TimeProvider cloc
         });
     }
 
-    private static IMessage Apply(ushort command,IMessage request,AccountRecord account,EnterWorldResponse world,DateTimeOffset at,Func<int,int> draw,byte[] signingKey)=>command switch
+    private static IMessage Apply(ushort command,IMessage request,AccountRecord account,EnterWorldResponse world,DateTimeOffset at,Func<int,int> draw,byte[] signingKey,bool legacy42=false)=>command switch
     {
         86=>ApplyCompose(account,world,(ComposeDivineWingRequest)request),
         87=>ApplyLoadout(account,world,(ChangeDivineWingLoadoutRequest)request),
@@ -81,7 +85,7 @@ public sealed partial class DivineWingService(LocalStore store,TimeProvider cloc
         91=>ApplyQuality(account,world,(AdvanceDivineWingQualityRequest)request),
         92=>ApplyInlay(world,(InlayDivineWingGemRequest)request),
         93=>ApplyGemCompose(world,(ComposeDivineWingGemRequest)request,draw),
-        95=>ApplyLifecycle(account,world,(ConfirmDivineWingLifecycleRequest)request,at,signingKey),
+        95=>ApplyLifecycle(account,world,(ConfirmDivineWingLifecycleRequest)request,at,signingKey,legacy42),
         96=>ApplyGemDecompose(world,(DecomposeDivineWingGemRequest)request,draw),
         _=>throw new InvalidDataException("Unsupported divine-wing mutation command.")
     };
@@ -139,11 +143,12 @@ public sealed partial class DivineWingService(LocalStore store,TimeProvider cloc
         }
     }
     private static bool Refundable(DivineWingPaidCost cost)=>cost.Kind is not("Strengthen" or "Breakthrough")||cost.RewardType!=52;
-    private static void Refresh(EnterWorldResponse world,AccountRecord account)
+    private static void Refresh(EnterWorldResponse world,AccountRecord account,bool legacy42=false)
     {
         foreach(var item in Items(world))
         {
-            Catalog.Apply(item);item.HasRecoverableInvestment=Investment(account,item.DivineWingInstanceId).Costs.Any(Refundable);
+            if(legacy42)Catalog.ApplyLegacy42(item);else Catalog.Apply(item);
+            item.HasRecoverableInvestment=Investment(account,item.DivineWingInstanceId).Costs.Any(Refundable);
         }
         ResourceRecovery.AfterMutation(world);
     }

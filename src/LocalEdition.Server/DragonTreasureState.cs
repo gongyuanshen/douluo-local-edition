@@ -36,6 +36,9 @@ public sealed class DragonTreasureWindowState
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? RankClaimAtMs { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HighRankEntered { get; set; }
 }
 
 public sealed record DragonTreasureArchivedWindow(
@@ -54,7 +57,8 @@ public sealed record DragonTreasureArchivedWindow(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PointsReachedAtMs = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NormalRankClaimed = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HighRankClaimed = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? RankClaimAtMs = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? RankClaimAtMs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HighRankEntered = false);
 
 public sealed class DragonTreasureAccountState
 {
@@ -92,6 +96,9 @@ public sealed class DragonTreasureReceipt
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReturnedHighRankClaimable { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HighRankEntryAllowed { get; set; }
 }
 
 public sealed class DragonTreasureRankClaimReceipt

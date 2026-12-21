@@ -378,7 +378,8 @@ public sealed partial class DragonLegendService
     private object MemberProjection(SaveData data, DragonLegendWorldState state, ulong id, long at, HashSet<ulong> connected,
         DragonLegendTeamMember? member = null, DragonLegendRankEntry? rank = null, DragonLegendSeatBonus? seatBonus = null)
     {
-        var world = rank is not null ? WorldService.ReadSavedWorld(WorldService.RequireAccount(data, id)) : EligibleRole(data, id);
+        var account = WorldService.RequireAccount(data, id);
+        var world = rank is not null ? WorldService.ReadSavedWorld(account) : EligibleRole(data, id);
         var role = world.Profile.Baseline.Role;
         var hero = world.Heroes.SelectMany(row => row.BaselineChunk.Heroes).Single(row => row.HeroInstanceId == 1);
         var appearance = rewards.Value.Growth.PartnerBattle.Appearance(hero.HeroDefinitionId, hero.BreakthroughLevel, hero.AscensionLevel, hero.GoldAdvanced);
@@ -388,7 +389,8 @@ public sealed partial class DragonLegendService
             ["position"] = member?.Position ?? 0, ["level"] = role.Level, ["vip_level"] = world.Profile.Baseline.VipLevel,
             ["avatar_id"] = role.AvatarId, ["model_id"] = appearance.ModelId, ["quality"] = appearance.DisplayQuality,
             ["battle_power"] = world.Formation.Baseline.CombatPower, ["ready"] = member?.Ready ?? false, ["robot"] = false,
-            ["faction_name"] = GuildService.CurrentGuildName(data, id), ["last_active_at"] = connected.Contains(id) ? Seconds(at) : 0
+            ["faction_name"] = GuildService.CurrentGuildName(data, id), ["last_active_at"] = connected.Contains(id) ? Seconds(at) : 0,
+            ["title_id"] = checked((int)TitleService.RankingTitleId(data, account, DateTimeOffset.FromUnixTimeMilliseconds(at)))
         };
         if (rank is { } ranking)
         {

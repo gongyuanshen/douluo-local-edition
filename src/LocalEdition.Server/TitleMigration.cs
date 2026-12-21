@@ -16,7 +16,7 @@ public static class TitleMigration
     {
         var path=Path.GetFullPath(targetPath);using var lease=LocalStore.AcquireWriterLease(path);var original=File.ReadAllBytes(path);
         if(!FormationReceiptPolicy.Hash(original).Equals(expectedSha256,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Title migration current save SHA256 differs from explicit input.");
-        var store=LocalStore.Open(path);var data=store.Read();FormationReceiptPolicy.RequireCurrent(data);_=WorldPublicationPolicy.RequireActive(data);
+        var store=MigrationStoreLoader.OpenForMigration(path,now);var data=store.Read();FormationReceiptPolicy.RequireCurrent(data);_=WorldPublicationPolicy.RequireActive(data);
         if(data.FormationReceiptAudit!.Titles is not null){TitleService.ValidateState(data);return new(false,null);}
         if(now.ToUnixTimeMilliseconds()<=0)throw new InvalidDataException("Title migration requires positive operation time.");
         var rules=new TitleRulesCatalog();var imports=new List<TitleImportedAccount>();

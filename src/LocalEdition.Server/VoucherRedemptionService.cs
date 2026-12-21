@@ -147,6 +147,21 @@ public sealed partial class VoucherRedemptionService(LocalStore store, TimeProvi
                 VoucherCommerceService.ValidateOperation(operation, entry.OperationKey, entry.Command);
                 (before, delta) = (commerce.Before.VoucherBalance, -checked((long)commerce.ChargedVouchers));
             }
+            else if (entry.Command == TianMaRacingService.ActionCommand && operation.ReceiptFormat == TianMaRacingRules.BetVersion)
+            {
+                var bet = TianMaRacingService.VoucherBetMovement(operation, entry.OperationKey);
+                (before, delta) = (bet.Before, -checked((long)bet.Amount));
+            }
+            else if (entry.Command == 0 && operation.ReceiptFormat == TianMaRacingRules.SettleEventVersion)
+            {
+                var settle = TianMaRacingService.VoucherSettleMovement(operation, entry.OperationKey);
+                (before, delta) = (settle.Before, checked((long)settle.Amount));
+            }
+            else if (entry.Command == ShrekAcademyService.ExecuteCommand && operation.ReceiptFormat == ShrekAcademyService.ReceiptFormat &&
+                     ShrekAcademyService.TryVoucherDebitMovement(operation, entry.OperationKey, out var shrekVoucher))
+            {
+                (before, delta) = (shrekVoucher.Before, -checked((long)shrekVoucher.Amount));
+            }
             else continue;
             var previous = balances.GetValueOrDefault(entry.AccountId);
             if (before != previous.Balance || operation.CommittedAtMs < previous.At)

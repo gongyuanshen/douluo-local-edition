@@ -121,7 +121,7 @@ public sealed class CrossSessionHub
         }
     }
 
-    internal IReadOnlyList<(ushort CommandId, byte[] Payload, Action? AfterWrite)> DrainPendingPushes(long token)
+    public IReadOnlyList<(ushort CommandId, byte[] Payload, Action? AfterWrite)> DrainPendingPushes(long token)
     {
         if (token == 0) return [];
         lock (_gate)
@@ -212,6 +212,8 @@ public static class ZoneStoreBootstrap
             _ = DragonLegendMigration.Apply(zonePath, Sha(zonePath), now);
         if (primaryReference.DragonLegendTeamP2bActivation is not null && primaryReference.DragonLegend is not null)
             _ = DragonLegendTeamP2bMigration.Apply(zonePath, Sha(zonePath), now);
+        if (primaryReference.DragonLegendBotFillActivation is not null && primaryReference.DragonLegendTeamP2bActivation is not null && primaryReference.DragonLegend is not null)
+            _ = DragonLegendBotFillMigration.Apply(zonePath, Sha(zonePath), now);
         if (primaryReference.FieldFight is not null)
             _ = FieldFightMigration.Apply(zonePath, Sha(zonePath), now, catalogRoot);
         if (primaryReference.FormationReceiptAudit?.SoulBonePvp is not null)
@@ -316,6 +318,12 @@ public sealed class ZoneRegistry
     {
         var z1Dungeon = RequireZone(1u).Dungeon;
         return new CrossGroupDupService(this, _clock, _catalogRoot, z1Dungeon.EnemyCatalog, z1Dungeon.BattleDraw);
+    });
+    private SeaTrialTeamService? _crossSeaTrialTeam;
+    public SeaTrialTeamService CrossSeaTrialTeam => LazyInitializer.EnsureInitialized(ref _crossSeaTrialTeam, () =>
+    {
+        var z1Dungeon = RequireZone(1u).Dungeon;
+        return new SeaTrialTeamService(this, _clock, _catalogRoot, z1Dungeon.EnemyCatalog, z1Dungeon.BattleDraw);
     });
     private CrossDragonLegendService? _crossDragonLegend;
     public CrossDragonLegendService CrossDragonLegend => LazyInitializer.EnsureInitialized(ref _crossDragonLegend, () =>
@@ -853,10 +861,12 @@ public sealed class CrossFoundationService(LocalStore store, TimeProvider clock,
         }
 
         VoucherIssueService.ValidateCrossBatches(crossData, zoneSnapshots);
-        if (crossData.GroupDup is not null || crossData.DragonLegend is not null || crossData.FieldFight is not null || prior is not null)
+        if (crossData.GroupDup is not null || crossData.SeaTrialTeam is not null || crossData.DragonLegend is not null || crossData.FieldFight is not null || prior is not null ||
+            zoneSnapshots.Values.Any(z => z.Operations.Values.Any(SeaTrialTeamService.IsHomeReceipt)))
         {
             var reg = registry ?? ownerWorlds.TryResolveZoneRegistry() ?? ZoneRegistry.OpenFromPrimary(store, clock, catalogRoot, primaryWorlds: ownerWorlds);
             crossStore.ValidateGroupDupSource(crossData, zoneSnapshots);
+            reg.CrossSeaTrialTeam.ValidateCrossStore(crossData, zoneSnapshots);
             if (forRestore)
                 verifiedDragon = CrossDragonLegendService.VerifiedBattleSources.Validate(reg.CrossDragonLegend, crossData, zoneSnapshots, prior);
             else reg.CrossDragonLegend.ValidateCrossStore(crossData, zoneSnapshots);

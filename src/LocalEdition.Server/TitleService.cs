@@ -52,8 +52,7 @@ public sealed partial class TitleService(LocalStore store,TimeProvider clock,str
     public static TitleBaseline Project(TitleState state,DateTimeOffset now,TitleRulesCatalog? rules=null)
     {
         rules??=new();var baseline=TitleBaseline.Parser.ParseFrom(state.RawBaseline);
-        var selected=baseline.Titles.SingleOrDefault(x=>x.TitleId==baseline.ActiveTitleId);
-        if(selected is null||!Usable(selected,checked((ulong)now.ToUnixTimeMilliseconds())))baseline.ActiveTitleId=0;
+        baseline.ActiveTitleId=EffectiveTitleId(baseline,now);
         baseline.Definitions.Clear();baseline.Definitions.Add(rules.Definitions);baseline.MinimumPlayerLevel=40;return baseline;
     }
     internal static void InitializeNewRole(SaveData data,AccountRecord account)
@@ -66,6 +65,7 @@ public sealed partial class TitleService(LocalStore store,TimeProvider clock,str
     {
         if(data.FormationReceiptAudit?.Titles is null)return;
         RequireInitialized(account);world.Title.Baseline=Project(account.Titles!,now);
+        world.Profile.Baseline.Role.AvatarId=EffectiveAvatarId(account.Titles!,world,now);
     }
     private static (TitleState,OperateTitleResponse) Apply(TitleState before,EnterWorldResponse world,OperateTitleRequest request,DateTimeOffset now,TitleRulesCatalog rules)
     {
@@ -121,12 +121,12 @@ public sealed partial class TitleService(LocalStore store,TimeProvider clock,str
             foreach(var row in data.FormationReceiptAudit!.CurrentReceipts.Where(x=>x.AccountId==account.AccountId))
             {
                 var record=data.Operations[row.OperationKey];
-                if(record.TitleContext is{} frozen){TitleEffects.ValidateOperationContext(record);if(!Bytes(TitleEffects.Capture(account.AccountId,prior,DateTimeOffset.FromUnixTimeMilliseconds(frozen.CapturedAtMs))).SequenceEqual(Bytes(frozen)))throw new InvalidDataException("Frozen title context differs from actual protected predecessor.");}
+                if(record.TitleContext is{} frozen){TitleEffects.ValidateOperationContext(record);if(!Bytes(TitleEffects.Capture(account.AccountId,prior,DateTimeOffset.FromUnixTimeMilliseconds(frozen.CapturedAtMs)) with{VipShareRatioBasisPoints=frozen.VipShareRatioBasisPoints}).SequenceEqual(Bytes(frozen)))throw new InvalidDataException("Frozen title context differs from actual protected predecessor.");}
                 if(record.SeaTrialReceipt?.TitlesBefore is{} trialTitle&&!Bytes(trialTitle).SequenceEqual(Bytes(prior)))throw new InvalidDataException("Trial frozen title ownership differs from actual protected predecessor.");
                 if(record.SoulCoreReceipt?.TitlesBefore is{} coreTitle&&!Bytes(coreTitle).SequenceEqual(Bytes(prior)))throw new InvalidDataException("Core frozen title ownership differs from actual protected predecessor.");
                 if(record.RecruitU06Receipt?.TitlesBefore is{} recruitTitle&&!Bytes(recruitTitle).SequenceEqual(Bytes(prior)))throw new InvalidDataException("Recruit U06 frozen title ownership differs from actual protected predecessor.");
                 if(record.PartnerRecovery?.TitlesBefore is{} recoveryTitle&&!Bytes(recoveryTitle).SequenceEqual(Bytes(prior)))throw new InvalidDataException("Partner recovery frozen title ownership differs from actual protected predecessor.");
-                if(record.TitleEconomy is{} income&&!Bytes(TitleEffects.Capture(account.AccountId,prior,DateTimeOffset.FromUnixTimeMilliseconds(income.Context.CapturedAtMs))).SequenceEqual(Bytes(income.Context)))throw new InvalidDataException("Title economic context differs from actual preceding protected ownership and badge.");
+                if(record.TitleEconomy is{} income){TitleEffects.Validate(income.Context);if(!Bytes(TitleEffects.Capture(account.AccountId,prior,DateTimeOffset.FromUnixTimeMilliseconds(income.Context.CapturedAtMs)) with{VipShareRatioBasisPoints=income.Context.VipShareRatioBasisPoints}).SequenceEqual(Bytes(income.Context)))throw new InvalidDataException("Title economic context differs from actual preceding protected ownership and badge.");}
                 if(record.ReceiptFormat==BadgeReceiptFormat)
                 {ValidateBadgeReceipt(row.OperationKey,record);if(!Bytes(prior).SequenceEqual(Bytes(record.TitleBadgeReceipt!.Before)))throw new InvalidDataException("Badge receipt predecessor differs from actual protected ownership.");prior=record.TitleBadgeReceipt.After;continue;}
                 if(!IsReceipt(record))continue;ValidateReceipt(row.OperationKey,record);
@@ -139,7 +139,7 @@ public sealed partial class TitleService(LocalStore store,TimeProvider clock,str
     {
         NightMarketBuffEffects.Evaluate(world, now);
         var context=HeartMethodService.Context(inputs.HeartMethods,now,inputs.SoulCore);
-        context=new(context?.State??new DLHH.Protocol.Growth.V1.GrowthState()){SoulCore=context?.SoulCore,Title=TitleEffects.Capture(accountId,state,now)};
+        context=new(context?.State??new DLHH.Protocol.Growth.V1.GrowthState()){SoulCore=context?.SoulCore,Title=TitleEffects.Capture(accountId,state,now,world.Profile.Baseline.VipLevel)};
         _growth.Value.ApplyFormation(world,DLHH.Protocol.PartnerDevelopment.V1.GetPartnerDevelopmentStateResponse.Parser.ParseFrom(inputs.Partners),context);
     }
     public void ValidateSourceReceipts(SaveData data)
@@ -158,6 +158,6 @@ public sealed partial class TitleService(LocalStore store,TimeProvider clock,str
     private static void RequireActive(SaveData data){if(data.FormationReceiptAudit?.Titles is null)throw Reject(ResultCode.RequestConflict,"Titles require explicit backed-up policy migration.");}
     private static void RequireInitialized(AccountRecord account){if(account.World is null)throw Reject(ResultCode.RoleRequired,"Titles require a created role.");if(account.Titles is null)throw new InvalidDataException("Activated title policy has missing account state.");}
     private static byte[] Bytes<T>(T value)=>JsonSerializer.SerializeToUtf8Bytes(value);
-    private static TitleState Copy(TitleState value)=>value with{RawBaseline=value.RawBaseline.ToArray(),Badges=value.Badges is{} badge?new(badge.OwnedIds.ToArray(),badge.EquippedId):null};
+    private static TitleState Copy(TitleState value)=>value with{RawBaseline=value.RawBaseline.ToArray(),Badges=value.Badges is{} badge?new(badge.OwnedIds.ToArray(),badge.EquippedId):null,Profile=CopyProfile(value.Profile)};
     private static CommandRejectedException Reject(ResultCode result,string message)=>new(result,message);
 }

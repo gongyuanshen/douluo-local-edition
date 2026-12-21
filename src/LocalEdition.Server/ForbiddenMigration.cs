@@ -24,7 +24,7 @@ public static class ForbiddenMigration
     {
         var path = Path.GetFullPath(savePath);
         using var lease = LocalStore.AcquireWriterLease(path);
-        var store = LocalStore.Open(path); var data = store.Read();
+        var store = MigrationStoreLoader.OpenForMigration(path, clock); var data = store.Read();
         var service = new ForbiddenService(store, clock, catalogRoot);
         if (data.Forbidden is not null)
         {

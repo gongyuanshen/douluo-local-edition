@@ -6,8 +6,11 @@ public sealed record TitleState(string Version,byte[] RawBaseline)
 {
     [JsonIgnore] public uint SelectedTitleId=>TitleBaseline.Parser.ParseFrom(RawBaseline).ActiveTitleId;
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public TitleBadgeState? Badges {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public RoleProfileState? Profile {get;init;}
 }
 public sealed record TitleBadgeState(uint[] OwnedIds,uint EquippedId);
+public sealed record RoleProfileAvatarUnlock(uint AvatarId,ulong ExpiresAtMs);
+public sealed record RoleProfileState(uint RenameCount,uint AvatarFrameId,RoleProfileAvatarUnlock[] AvatarUnlocks);
 public sealed record TitleStateTransition(TitleState Before,TitleState After,long AtMs);
 public sealed record TitleBadgeReceipt(string Version,string SourceSha256,string PolicySha256,ulong AccountId,byte[] Request,
     TitleState Before,TitleState After,byte[] WorldBefore,byte[] WorldAfter,byte[] Response,long AtMs,WorldPublicationStamp Publication,TitleGrowthInputs Growth);

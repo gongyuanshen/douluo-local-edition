@@ -5,6 +5,7 @@ using DLHH.Protocol.ForbiddenLand.V1;
 using DLHH.Protocol.Resource.V1;
 using DLHH.Protocol.World.V1;
 using Google.Protobuf;
+using LocalEdition.PlayerActions;
 
 namespace LocalEdition.Server;
 
@@ -43,7 +44,8 @@ public sealed partial class ForbiddenService
                 var replay = ExecuteForbiddenLandActionResponse.Parser.ParseFrom(old.Response);
                 replay.Replayed = true; replay.State = world.ForbiddenLand.Baseline.Clone();
                 rewards.Reconcile(replay.Grant, world);
-                return ForbiddenProtocol.WithWallet(replay, accountId, world);
+                var replayed = ForbiddenProtocol.WithWallet(replay, accountId, world);
+                return AttachAssistedFriendIfPresent(data, accountId, request, replayed);
             }
             var accepted = clock.GetUtcNow(); ResourceRecovery.Settle(world, accepted);
             var reducer = new ForbiddenService(this, new ReceiptTime(accepted.ToUnixTimeMilliseconds()), draw);
@@ -54,8 +56,21 @@ public sealed partial class ForbiddenService
                 ForbiddenSourceSha256 = ForbiddenCatalog.ManifestSha256, ForbiddenReceipt = receipt,
                 ResourceRuleVersion = BanxiaResourceCatalog.Version, ResourceSourceSha256 = BanxiaResourceCatalog.ManifestSha256 });
             FormationReceiptPolicy.AddCurrent(data, key, data.Operations[key]);
-            return response;
+            return AttachAssistedFriendIfPresent(data, accountId, request, response);
         });
+    }
+
+    private ExecuteForbiddenLandActionResponse AttachAssistedFriendIfPresent(
+        SaveData data, ulong helperAccountId, ExecuteForbiddenLandActionRequest request, ExecuteForbiddenLandActionResponse response)
+    {
+        if (request.ActionCase != ExecuteForbiddenLandActionRequest.ActionOneofCase.OperatePatrol ||
+            request.OperatePatrol.Operation != OperateForbiddenLandPatrol.Types.Operation.AssistFriend)
+            return response;
+        var target = data.Accounts.SingleOrDefault(row => row.AccountId == request.OperatePatrol.TargetPlayerId);
+        if (target?.World is null || target.Forbidden is not { Opened: true } ||
+            !ForbiddenFriendService.AreFriends(data, helperAccountId, target.AccountId))
+            return response;
+        return ForbiddenAssistWire.WithAssistedFriend(response, BuildPatrolFriendSnapshot(data, helperAccountId, target));
     }
 
     private (ExecuteForbiddenLandActionResponse Response, ForbiddenReceipt Receipt) ReduceForbiddenAction(SaveData data, AccountRecord account, EnterWorldResponse world,
@@ -69,12 +84,13 @@ public sealed partial class ForbiddenService
         var before = Copy(account); before.World = world.ToByteArray();
         var beforeFriends = System.Text.Json.JsonSerializer.Deserialize<ForbiddenFriendGraph>(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(data.Forbidden!.Friends))!;
         var state = world.ForbiddenLand.Baseline; var acquired = new List<ResourceRewardSummary>(); var random = new List<ForbiddenRandomDraw>(); var affected = new List<ForbiddenAffectedAccount>();
+        ForbiddenAssistReceiptRule? assistRule = null;
         switch (request.ActionCase)
         {
             case ExecuteForbiddenLandActionRequest.ActionOneofCase.OperatePatrol when IsCollectAll(request):
                 CollectAllPatrol(account, world, ForbiddenProtocol.CollectAllBindings(request), acquired); break;
             case ExecuteForbiddenLandActionRequest.ActionOneofCase.OperatePatrol when request.OperatePatrol.Operation == OperateForbiddenLandPatrol.Types.Operation.AssistFriend:
-                AssistPatrol(data, account, world, request.OperatePatrol, expected!, acquired, affected); break;
+                assistRule = AssistPatrol(data, account, world, request.OperatePatrol, expected!, acquired, affected); break;
             case ExecuteForbiddenLandActionRequest.ActionOneofCase.OperatePatrol: OperatePatrol(account, world, request.OperatePatrol, expected!, acquired); break;
             case ExecuteForbiddenLandActionRequest.ActionOneofCase.ActivatePrivilege: ActivatePrivilege(account, world, request.ActivatePrivilege, expected!); break;
             case ExecuteForbiddenLandActionRequest.ActionOneofCase.StartPatrol: StartPatrol(account, world, request.StartPatrol); break;
@@ -97,7 +113,7 @@ public sealed partial class ForbiddenService
         var receipt = new ForbiddenReceipt { Command = 138, AccountId = accountId, Sequence = sequence,
             AtMs = clock.GetUtcNow().ToUnixTimeMilliseconds(), Request = request.ToByteArray(), Response = response.ToByteArray(),
             BeforeAccount = before, AfterAccount = Copy(account), FriendsBefore = beforeFriends, RandomDraws = random.ToArray(), AffectedAccounts = affected.ToArray(),
-            BoxRewardIdentity = boxRewardIdentity };
+            BoxRewardIdentity = boxRewardIdentity, AssistRule = assistRule };
         return (response, receipt);
     }
 
