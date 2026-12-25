@@ -2,11 +2,12 @@
 
 本仓库提供基于 `.NET 8` 自研的本地版游戏服务端源码（`src/LocalEdition.Server/` 与共享协议 `client/quality-of-life/`）及 Windows x64 编译安装、独立密钥生成、安卓客户端 APK 重定位自签名工具（`deployment/windows/`）。**不包含任何预设服务器 IP、个人私钥或玩家存档。**
 
-> **新手部署请直接去 [Releases v1.2.0](https://github.com/gongyuanshen/douluo-local-edition/releases/tag/v1.2.0) 下载以下四个文件：**
+> **新手部署请直接去 [Releases v1.2.0](https://github.com/gongyuanshen/douluo-local-edition/releases/tag/v1.2.0) 下载以下文件：**
 > 1. **`Douluo-Full-Deploy-Windows-x64-v1.2.0.zip`**（完整一体化部署包，含服务端完整源码、408 个配表、静态资源、已脱敏的最新通用模板 APK 与全套脚本）
 > 2. **`详细部署教程.txt`**（纯文本保姆级教程，按【第一步】至【第八步】写清环境安装、查 IP、开端口与常见报错排查，下载后用记事本打开照做即可）
 > 3. **`玩法.md`**（服务端代码完成情况与已开发玩法/未开发活动详细清单，也可直接在仓库点击查看 [玩法.md](玩法.md)）
 > 4. **`游戏资源总览清单.md`**（当前版本全量游戏资源与数值上限手册：240 个角色/伙伴、47 套时装传承/24 套图鉴/37 张限时卡、86 个称号、20 特殊头像与 6 头像框、16 阶神翼与 280 种神石、全套装备/神骨/暗器/魂器/魂兵/神核、28 种货币及魂币/钻石/代金券/道具与各养成上限解析、1,709 项背包物品完整列表，也可直接在仓库点击查看 [游戏资源总览清单.md](游戏资源总览清单.md)）
+> 5. **`Douluo-Knowledge-Graph-v1.2.0.zip`**（仅 **451 KB**，面向二改开发者的独立知识图谱与模块百科包，含 `GRAPH_REPORT.md`、`graph.html` 交互图谱与 389 篇 `wiki/` 模块文档；已部署用户直接单独下载解压即可，无需重下完整部署包）
 
 ---
 
@@ -101,15 +102,11 @@ $bt  = "D:\Android\build-tools\35.0.0"
 
 如果你已经下载并部署好服务端，**完全不需要重下整套部署包或覆盖现有目录**，按需任选一种方式即可：
 
-1. **零下载在线看（最省事）**：直接在 GitHub 网页点开上面的 [模块百科索引](graphify-out/wiki/index.md) 或 [架构审计报告](graphify-out/GRAPH_REPORT.md) 阅读。
-2. **仅下载交互图谱 `graph.html` 或报告（无需安装 Git）**：在 PowerShell 中任选一个临时目录执行单文件下载即可用浏览器打开，不会触碰 `D:\DouluoServer` 的任何存档与配置：
-   ```powershell
-   Invoke-WebRequest "https://raw.githubusercontent.com/gongyuanshen/douluo-local-edition/main/graphify-out/graph.html" -OutFile ".\douluo-graph.html"
-   Invoke-WebRequest "https://raw.githubusercontent.com/gongyuanshen/douluo-local-edition/main/graphify-out/GRAPH_REPORT.md" -OutFile ".\GRAPH_REPORT.md"
-   ```
-3. **只下载完整 `graphify-out/` 目录（含全部 390 篇离线百科，约 2.6 MB）**：
+1. **一键下载独立离线包（最推荐，仅 451 KB，无需 Git）**：直接从 [Releases v1.2.0](https://github.com/gongyuanshen/douluo-local-edition/releases/tag/v1.2.0) 下载 **[Douluo-Knowledge-Graph-v1.2.0.zip](https://github.com/gongyuanshen/douluo-local-edition/releases/download/v1.2.0/Douluo-Knowledge-Graph-v1.2.0.zip)**，解压到任意目录（或直接解压到 `D:\DouluoDeploy` 生成 `graphify-out/` 文件夹）即可双击打开 `graphify-out\graph.html` 或翻阅 `graphify-out\wiki\index.md`，不会触碰任何已有存档与配置。
+2. **零下载在线看**：直接在 GitHub 网页点开上面的 [模块百科索引](graphify-out/wiki/index.md) 或 [架构审计报告](graphify-out/GRAPH_REPORT.md) 阅读。
+3. **Git 增量同步或稀疏检出**：
    - 若之前是用 `git clone` 拉的仓库，直接在原目录执行 `git pull origin main` 即可增量同步（`data/`、`secrets/` 与运行存档已被 `.gitignore` 忽略，不会被覆盖）。
-   - 若之前下载的是 Release ZIP（无 `.git`），可用 Git 稀疏检出单独拉取 `graphify-out/` 文件夹：
+   - 若想通过命令行只拉取 `graphify-out/` 单目录，可使用 Git 稀疏检出：
      ```powershell
      git clone --filter=blob:none --no-checkout --depth=1 https://github.com/gongyuanshen/douluo-local-edition.git douluo-graph
      cd douluo-graph
