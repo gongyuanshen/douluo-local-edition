@@ -21,3 +21,14 @@ artifacts/
 *.cross-authority
 *.writer-lock
 .env
+
+# Graphify local runtime state & large raw graph (keep GRAPH_REPORT.md, graph.html, wiki/)
+graphify-out/graph.json
+graphify-out/cache/
+graphify-out/memory/
+graphify-out/reflections/
+graphify-out/manifest.json
+graphify-out/cost.json
+graphify-out/.graphify_*
+graphify-out/.needs_update
+graphify-out/.vocab.txt

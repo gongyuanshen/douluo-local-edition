@@ -89,6 +89,36 @@ $bt  = "D:\Android\build-tools\35.0.0"
 
 ---
 
+## 代码架构知识图谱与模块百科（面向二改开发者）
+
+为方便二改快速理清服务端 755+ 个源码文件、协议定义、后台接口与文档之间的依赖关系，仓库内置了基于本公开仓源码构建的轻量知识图谱产物（共 **15,380 节点 · 56,967 边 · 379 个业务社区**，总计仅约 **2.6 MB**，不含本机路径与大体积原始索引）：
+
+- **在线模块百科（推荐首看）**：[graphify-out/wiki/index.md](graphify-out/wiki/index.md) — 收录 389 篇按玩法模块与核心枢纽（如 `SaveData`、`LocalStore`、`ArenaService`、`GuildService`、`WorldService`、`DragonLegendService`）自动整理的 Markdown 词条，可在 GitHub 网页直接点击跳转，也方便配合 AI 编程助手快速定位修改入口。
+- **架构全景审计报告**：[graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md) — 汇总核心枢纽节点（God Nodes）、跨文档/跨模块隐藏关联与社区内聚度分布。
+- **交互式可视化图谱**：[graphify-out/graph.html](graphify-out/graph.html) — 聚合 379 个社区与 5,470 条跨社区依赖连线，下载后用浏览器直接打开即可搜索、筛选与拖拽探索。
+
+### 已部署用户如何单独获取（无需重新下载整个项目）
+
+如果你已经下载并部署好服务端，**完全不需要重下整套部署包或覆盖现有目录**，按需任选一种方式即可：
+
+1. **零下载在线看（最省事）**：直接在 GitHub 网页点开上面的 [模块百科索引](graphify-out/wiki/index.md) 或 [架构审计报告](graphify-out/GRAPH_REPORT.md) 阅读。
+2. **仅下载交互图谱 `graph.html` 或报告（无需安装 Git）**：在 PowerShell 中任选一个临时目录执行单文件下载即可用浏览器打开，不会触碰 `D:\DouluoServer` 的任何存档与配置：
+   ```powershell
+   Invoke-WebRequest "https://raw.githubusercontent.com/gongyuanshen/douluo-local-edition/main/graphify-out/graph.html" -OutFile ".\douluo-graph.html"
+   Invoke-WebRequest "https://raw.githubusercontent.com/gongyuanshen/douluo-local-edition/main/graphify-out/GRAPH_REPORT.md" -OutFile ".\GRAPH_REPORT.md"
+   ```
+3. **只下载完整 `graphify-out/` 目录（含全部 390 篇离线百科，约 2.6 MB）**：
+   - 若之前是用 `git clone` 拉的仓库，直接在原目录执行 `git pull origin main` 即可增量同步（`data/`、`secrets/` 与运行存档已被 `.gitignore` 忽略，不会被覆盖）。
+   - 若之前下载的是 Release ZIP（无 `.git`），可用 Git 稀疏检出单独拉取 `graphify-out/` 文件夹：
+     ```powershell
+     git clone --filter=blob:none --no-checkout --depth=1 https://github.com/gongyuanshen/douluo-local-edition.git douluo-graph
+     cd douluo-graph
+     git sparse-checkout set graphify-out
+     git checkout
+     ```
+
+---
+
 ## 更多文档与安全说明
 
 - **服务端完成情况、已开发玩法与未开发活动完整清单**：见 [玩法.md](玩法.md)（Releases 附件同提供下载 `玩法.md`）。
@@ -96,4 +126,4 @@ $bt  = "D:\Android\build-tools\35.0.0"
 - **最完整的新手步骤、软件安装指引、防火墙一键命令与报错排查**：见 [Releases v1.2.0](https://github.com/gongyuanshen/douluo-local-edition/releases/tag/v1.2.0) 附件中的 **`详细部署教程.txt`**。
 - **脚本参数、USB 调试模式与存档冷备恢复**：见 [deployment/windows/README.md](deployment/windows/README.md)。
 - **管理后台**：仅限服务器本机浏览器访问 `http://127.0.0.1:44090/admin`，切勿映射至局域网或公网。
-- **仓库纯文本范围**：本 Git 源码树跟踪 793 个自研纯文本文件（`src/LocalEdition.Server/` 759 + `client/quality-of-life/` 12 + `deployment/windows/` 16 + 根文档与构建文件 6），不含二进制、密钥或存档。
+- **仓库纯文本范围**：本 Git 源码树跟踪 793 个自研纯文本源码/构建/文档文件（`src/LocalEdition.Server/` 759 + `client/quality-of-life/` 12 + `deployment/windows/` 16 + 根文档与构建文件 6），另附 `graphify-out/` 下的轻量架构图谱与模块百科（不含二进制、密钥、存档或大体积 `graph.json` 缓存）。
